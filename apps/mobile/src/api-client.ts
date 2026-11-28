@@ -232,6 +232,9 @@ export class MobileApiClient {
   pickupCapabilities():Promise<{pickupRequestsEnabled:boolean}>{
     return this.publicMarketplaceJson("/v1/marketplace/pickup-capabilities");
   }
+  recoverPickupRequest(userId:string,clientRequestId:string):Promise<import("@tradeos/contracts").PickupRecoveryResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests/by-client-request/"+encodeURIComponent(clientRequestId),{method:"GET"});
+  }
   listPickupRequests(userId:string):Promise<PickupRequestList>{
     return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests",{method:"GET"});
   }
