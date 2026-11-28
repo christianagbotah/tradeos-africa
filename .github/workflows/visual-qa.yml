@@ -74,6 +74,7 @@ jobs:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_qa
           PORT: 4000
           TRADEOS_MARKETPLACE_ENABLED: "true"
+          TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
         run: |
           pnpm --filter @tradeos/api dev &
           API_PID=$!
@@ -1098,6 +1099,50 @@ jobs:
 
           const state = await loginContext.storageState();
           await loginContext.close();
+
+          // Customer requests are tested through the real browser and API in isolated QA.
+          for(const width of [390,1280]){
+            const buyerCtx=await browser.newContext({viewport:{width,height:900}});
+            const ownerCtx=await browser.newContext({storageState:state,viewport:{width,height:900}});
+            const buyer=await buyerCtx.newPage(),owner=await ownerCtx.newPage();
+            try{
+              await buyer.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
+              await buyer.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"}).getByRole("button",{name:"View storefront"}).click({timeout:30000});
+              const panel=buyer.getByRole("region",{name:"Pickup requests",exact:true});
+              await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click();
+              await panel.getByLabel("Quantity for Rice 5kg Bag").fill("2");
+              await panel.getByText("Listed subtotal: ₵144.00",{exact:true}).waitFor();
+              await panel.getByRole("button",{name:"Create a customer account",exact:true}).click();
+              await panel.getByLabel("Name",{exact:true}).fill("Synthetic buyer "+width);
+              await panel.getByLabel("Email",{exact:true}).fill("pickup-buyer-"+width+"@tradeos.test");
+              await panel.getByLabel("Password",{exact:true}).fill("Synthetic-QA-1234!");
+              await panel.getByRole("button",{name:"Create account",exact:true}).click();
+              await panel.getByRole("button",{name:"Refresh requests",exact:true}).waitFor();
+              await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+              await panel.getByText(/Request recorded. No stock or final price confirmed/).waitFor({timeout:20000});
+              const reference=await panel.getByText(/^Request [0-9a-f]{8}/).textContent();
+              const prefix=reference.match(/^Request [0-9a-f]{8}/)?.[0];
+              if(!prefix)throw Error("Missing request reference");
+              await owner.goto(WEB+"/marketplace/requests",{waitUntil:"domcontentloaded"});
+              const card=owner.getByRole("article").filter({hasText:prefix});
+              await card.getByRole("button",{name:"Acknowledge",exact:true}).click({timeout:30000});
+              await owner.getByRole("region",{name:"Confirm decision"}).getByRole("button",{name:"Confirm decision"}).click();
+              await card.getByText("Acknowledged",{exact:true}).waitFor({timeout:20000});
+              await panel.getByRole("button",{name:"Refresh requests",exact:true}).click();
+              await panel.getByText(/Acknowledged — availability unconfirmed/).waitFor();
+              for(const [p,label] of [[buyer,"buyer"],[owner,"owner"]]){
+                if(await p.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2))throw Error(label+" horizontal overflow");
+                await assertCleanBody(p,"pickup-"+label+"-"+width);
+                await p.screenshot({path:EVIDENCE+"/pickup-"+label+"-"+width+".png",fullPage:true});screenshotCount++;
+              }
+              await panel.getByRole("button",{name:"Cancel request",exact:true}).click();
+              await panel.getByText(/Cancelled ·/).waitFor({timeout:15000});
+              await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
+              await card.getByText("CANCELLED",{exact:true}).waitFor();
+            }catch(err){failures.push("pickup-flow-"+width+": "+err.message);}
+            finally{await buyerCtx.close();await ownerCtx.close();}
+          }
+
 
           // Merchant UAT regression: exercise client-side navigation (no reload)
           // and the actual scroll lock, including stock-adjustment open/close.

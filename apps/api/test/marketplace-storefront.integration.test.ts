@@ -94,7 +94,9 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   };
   const customer=await buyer(),other=await buyer(),a=await merchant(),b=await merchant(),reviewer=await admin("SUPER_ADMIN");
   expect((await app.inject({method:"GET",url:buyerPath,headers:customer})).statusCode).toBe(404);
+  expect((await app.inject({method:"GET",url:"/v1/marketplace/pickup-capabilities"})).json()).toEqual({pickupRequestsEnabled:false});
   process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED="true";
+  expect((await app.inject({method:"GET",url:"/v1/marketplace/pickup-capabilities"})).json()).toEqual({pickupRequestsEnabled:true});
   const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic pickup",category:"FOOD",locality:"QA community",description:"Pickup only",pickup:true,delivery:false,visit:false,units:[{itemId:a.itemId,unitCode:"plate"}],submitForReview:true}});
   expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
   const approved=await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic pickup storefront reviewed"}});
