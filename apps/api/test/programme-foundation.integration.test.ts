@@ -253,6 +253,19 @@ describe("privacy-limited recorded programme outcomes",()=>{
     }
     const ids:string[]=[];
     for(const actor of actors)ids.push(await f.consent(actor));
+    const businessSummary=async()=>{const result=await f.get(viewer,f.org,"businesses/summary");expect(result.statusCode).toBe(200);expect(result.headers["cache-control"]).toBe("no-store");return result.json();};
+    const withheld={suppressed:true,minimumCellSize:5,participants:null,linked:null};
+    expect(await businessSummary()).toEqual(withheld);
+    expect((await f.get(viewer,f.org,"businesses/summary?participantId="+ids[0])).statusCode).toBe(400);
+    const linkActor=async(actor:typeof f.person,index:number)=>{
+      const created=await app.inject({method:"POST",url:"/v1/onboarding/business",headers:actor.headers,payload:{name:"Fictional enterprise "+index,branchName:"Main",businessType:"SERVICES"}});
+      expect(created.statusCode).toBe(201);
+      expect((await f.post(actor,f.org,"businesses/link",{clientRequestId:randomUUID(),businessId:created.json().business.id,consent:true,consentVersion:"v1"})).statusCode).toBe(201);
+    };
+    for(let i=0;i<5;i++)await linkActor(actors[i]!,i);
+    expect(await businessSummary()).toEqual({suppressed:false,minimumCellSize:5,participants:10,linked:5});
+    for(let i=5;i<10;i++)await linkActor(actors[i]!,i);
+    expect(await businessSummary()).toEqual(withheld);
     const programme=await f.createProgramme(),cohort=await f.createCohort(programme,10),secondCohort=await f.createCohort(programme,10);
     const enrolments:string[]=[];
     for(const participantId of ids.slice(0,5)){
@@ -293,6 +306,7 @@ describe("privacy-limited recorded programme outcomes",()=>{
     expect((await f.get(viewer,f.org,"outcomes?cohortId="+cohort)).statusCode).toBe(400);
     expect((await f.get(viewer,f.org,"participants")).statusCode).toBe(403);
     expect((await f.post(f.person,f.org,"participants/self/withdraw",{clientRequestId:randomUUID()})).statusCode).toBe(200);
+    expect(await businessSummary()).toEqual(withheld);
     const after=(await f.get(viewer,f.org,"outcomes")).json();
     expect(after.participants).toBeNull();
     expect(after.metrics.every((m:{count:number|null;suppressed:boolean})=>m.count===null&&m.suppressed)).toBe(true);

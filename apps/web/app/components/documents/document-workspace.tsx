@@ -50,6 +50,10 @@ export function DocumentWorkspace() {
   scopeRef.current=scope;
   const [editing,setEditing]=useState<Detail|null>(null);
   const formRef=useRef<HTMLDivElement>(null);
+  const [savedTarget,setSavedTarget]=useState<{id:string;created:boolean;sequence:number}|null>(null);
+  const targetSequence=useRef(0),revealedSequence=useRef(0);
+  const [highlightSequence,setHighlightSequence]=useState(0);
+  const savedRow=useRef<HTMLElement|null>(null);
   useActionFeedbackMessages(notice,error);
   const path=session?
     `/v1/commercial-documents?businessId=${encodeURIComponent(session.businessId)}&branchId=${encodeURIComponent(session.branchId)}&limit=100`:null;
@@ -80,7 +84,30 @@ export function DocumentWorkspace() {
     setEditing(null);setLines([newLine()]);setNotes("");setExpires("");setCustomerName("");setCustomerId("");
     requestId.current=null;
   }
-  useEffect(()=>{resetForm();setError(null);setNotice(null);setBusy(false);},[scope]);
+  useEffect(()=>{resetForm();setError(null);setNotice(null);setBusy(false);setSavedTarget(null);setHighlightSequence(0);},[scope]);
+  useEffect(()=>{
+    if(!savedTarget||revealedSequence.current===savedTarget.sequence||!visible.some(d=>d.id===savedTarget.id))return;
+    // Existing success feedback is modal and locks body scrolling. Reveal
+    // only after the backdrop has closed, then start the finite pulse.
+    let frame=0;
+    const reveal=()=>{
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>{
+        if(revealedSequence.current===savedTarget.sequence||document.querySelector(".tos-action-feedback"))return;
+        const row=savedRow.current;if(!row||row.dataset.documentId!==savedTarget.id)return;
+        revealedSequence.current=savedTarget.sequence;
+        observer.disconnect();
+        row.focus({preventScroll:true});
+        row.scrollIntoView({behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:"start",inline:"nearest"});
+        setHighlightSequence(savedTarget.sequence);
+      });
+    };
+    const observer=new MutationObserver(reveal);
+    observer.observe(document.body,{childList:true,subtree:true});
+    reveal();
+    return()=>{observer.disconnect();cancelAnimationFrame(frame);};
+  },[savedTarget,visible]);
+  useEffect(()=>{if(!savedTarget||highlightSequence!==savedTarget.sequence)return;const timeout=window.setTimeout(()=>setSavedTarget(current=>current?.sequence===savedTarget.sequence?null:current),3500);return()=>window.clearTimeout(timeout);},[savedTarget,highlightSequence]);
   async function edit(documentId:string){
     if(!session||busy||!queue.online||!canWrite)return;
     setBusy(true);setError(null);setNotice(null);
@@ -125,6 +152,7 @@ export function DocumentWorkspace() {
       applyDocument(result.document);
       setFilter(current=>current==="ALL"?current:result.document.kind);
       setNotice(`${result.document.documentNumber} ${editing?"updated":"created as a draft"}. Issue it after review.`);
+      setSavedTarget({id:result.document.id,created:!editing,sequence:++targetSequence.current});
       resetForm();refetch();
     }catch(e){if(scopeRef.current===scope)setError(e instanceof Error?e.message:"Unable to save document");}
     finally{if(scopeRef.current===scope)setBusy(false);}
@@ -247,9 +275,10 @@ export function DocumentWorkspace() {
           {loadError?<p className={styles.error} role="alert">{loadError}</p>:null}
           {loading&&!data?<p>Loading documents…</p>:visible.length===0?<p className={styles.hint}>No documents here yet. Create your first quotation.</p>:
             <div className={styles.list}>
-              {visible.map(doc=><article key={doc.id} className={styles.document}>
+              {visible.map(doc=><article key={doc.id} data-document-id={doc.id} data-just-saved={savedTarget?.id===doc.id?"true":undefined} tabIndex={-1} ref={savedTarget?.id===doc.id?savedRow:undefined} className={`${styles.document}${savedTarget?.id===doc.id&&highlightSequence===savedTarget.sequence?" "+styles.justSaved:""}`}>
                 <div className={styles.documentTop}><strong>{doc.documentNumber}</strong>
                   <span className={styles.pill}>{doc.status}</span></div>
+                {savedTarget?.id===doc.id?<span key={savedTarget.sequence} className={styles.savedBadge}>{savedTarget.created?"Just created":"Just updated"}</span>:null}
                 <div>{labelKind(doc.kind)} · {doc.customerName}</div>
                 <div className={styles.documentMeta}>{formatDate(doc.createdAt)} · {formatMoney(doc.totalMinor,doc.currencyCode)}</div>
                 <div className={styles.actions}>

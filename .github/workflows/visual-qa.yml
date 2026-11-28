@@ -73,6 +73,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_qa
           PORT: 4000
+          MEDIA_STORAGE_ROOT: ${{ runner.temp }}/tradeos-visual-qa-media
         run: |
           pnpm --filter @tradeos/api dev &
           API_PID=$!
@@ -142,6 +143,13 @@ jobs:
           });
           const businessId = onboard.business.id;
           const branchId = onboard.branch.id;
+          // Synthetic company mark for both web preview and PDF branding.
+          const {createRequire}=await import("node:module");const {resolve}=await import("node:path");
+          const sharp=createRequire(resolve("apps/api/package.json"))("sharp");
+          const logo=await sharp({create:{width:180,height:80,channels:3,background:"#168456"}}).png().toBuffer();
+          const logoForm=new FormData();logoForm.append("file",new Blob([logo],{type:"image/png"}),"qa-logo.png");
+          const logoResult=await fetch(API+"/v1/businesses/"+businessId+"/logo",{method:"POST",headers:{authorization:"Bearer "+token},body:logoForm});
+          if(!logoResult.ok)throw Error("QA logo upload failed: "+logoResult.status);
 
           // 3. Named money accounts through the public treasury API.
           for (const [name, method, kind] of [
@@ -246,6 +254,16 @@ jobs:
           }
           PROGRAMME_SEED
           psql -h localhost -U tradeos -d tradeos_qa -v ON_ERROR_STOP=1 <<'SQL'
+          -- Synthetic failed delivery fixtures. No real payment or sale is created.
+          WITH seeded AS (
+            INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload)
+            SELECT b.id,br.id,'QA',gen_random_uuid(),'QA_EVENT_REVIEW','{}'::jsonb
+            FROM businesses b JOIN branches br ON br.business_id=b.id
+            CROSS JOIN generate_series(1,2)
+            WHERE b.name='QA Trading Co' AND br.name='Main' RETURNING id
+          )
+          INSERT INTO internal_event_feed_attempts(outbox_event_id,attempt_count,state,last_error_code)
+          SELECT id,8,'REVIEW','DELIVERY_NOT_VERIFIED' FROM seeded;
           INSERT INTO programme_organisations(name) VALUES ('Skills QA 390'),('Skills QA 1280');
           INSERT INTO programme_memberships(organisation_id,user_id,role)
           SELECT o.id,u.id,CASE WHEN u.email LIKE 'programme-admin-%' THEN 'ORG_ADMIN' WHEN u.email LIKE 'programme-coordinator-%' THEN 'COORDINATOR' WHEN u.email LIKE 'programme-mentor-%' THEN 'MENTOR' ELSE 'PARTICIPANT' END
@@ -970,6 +988,11 @@ jobs:
               });
               await p.goto(WEB+href,{waitUntil:"domcontentloaded"});
               await p.locator("#tradeos-commercial-document").waitFor({timeout:30000});
+              const logo=p.getByRole("img",{name:"QA Trading Co logo",exact:true});
+              await logo.waitFor({timeout:15000});
+              await p.waitForFunction(()=>{const image=document.querySelector("#tradeos-commercial-document img");return image?.complete&&image.naturalWidth>0;});
+              const logoBox=await logo.boundingBox(),headerBox=await p.locator("#tradeos-commercial-document header").boundingBox();
+              if(!logoBox||!headerBox||logoBox.x+logoBox.width<headerBox.x+headerBox.width-5)throw Error("Company logo not at top right");
               const prepare=p.getByRole("button",{name:"Prepare PDF",exact:true});
               if(!issued){
                 if(await prepare.count()||await p.getByRole("button",{name:"Share PDF",exact:true}).count())
@@ -987,7 +1010,7 @@ jobs:
                 const {readFile}=await import("node:fs/promises");
                 const bytes=await readFile(await download.path());
                 if(bytes.length<100||bytes.subarray(0,5).toString()!=="%PDF-"||
-                   !download.suggestedFilename().endsWith("-"+size+".pdf"))
+                   !download.suggestedFilename().endsWith("-"+size+".pdf")||!/\/Subtype\s*\/Image\b/.test(bytes.toString("latin1")))
                   throw new Error("Invalid downloaded "+kind+" "+size+" PDF");
                 await prepare.waitFor();
               }
@@ -1006,6 +1029,7 @@ jobs:
           }
 
           for(const kind of ["PROFORMA","QUOTATION"]){
+            await loginPage.setViewportSize({width:kind==="PROFORMA"?390:1280,height:850});
             const name="Browser QA "+kind;
             await loginPage.getByLabel("Document type").selectOption(kind);
             await loginPage.getByLabel("Customer name").fill(name);
@@ -1014,8 +1038,9 @@ jobs:
             const row=loginPage.locator("article").filter({hasText:name});
             await delayedWrite(
               ()=>loginPage.getByRole("button",{name:"Create draft",exact:true}).click(),
-              ()=>row.getByText("DRAFT",{exact:true}).waitFor({timeout:15000})
+              async()=>{await row.getByText("DRAFT",{exact:true}).waitFor({timeout:15000});await row.getByText("Just created",{exact:true}).waitFor();}
             );
+            await loginPage.waitForFunction(()=>{const el=document.querySelector('article[data-just-saved="true"]');if(!el||getComputedStyle(el).animationIterationCount!=="3")return false;const r=el.getBoundingClientRect();return r.top>=0&&r.top<innerHeight-50;},undefined,{timeout:3000});
             const documentHref=await row.getByRole("link",{name:"View",exact:true}).getAttribute("href");
             if(!documentHref?.startsWith("/documents/"))throw new Error("Document detail link missing");
             await verifyCommercialPdf(kind,documentHref,false);
@@ -1049,6 +1074,7 @@ jobs:
             );
             await verifyCommercialPdf(kind,documentHref,false);
           }
+          await loginPage.setViewportSize({width:1280,height:900});
           await loginPage.unrouteAll({behavior:"wait"});
           if(nativeDialogs)throw new Error("Unexpected native browser dialog in commercial document workflow");
           console.log("Browser document create, edit, issue, cancel and immediate refresh checks passed");
@@ -1239,8 +1265,21 @@ jobs:
                     await activity.waitFor({state:"visible"});
                     await activity.getByText("Event delivery",{exact:true}).click();
                     await activity.getByText(/\d+ awaiting delivery · \d+ retrying · \d+ need review/).waitFor({state:"visible",timeout:20000});
+                    await activity.getByText("Review failed events",{exact:true}).click();
+                    const retry=activity.getByRole("button",{name:"Request retry",exact:true}).first();
+                    await retry.waitFor({state:"visible",timeout:20000});
+                    await retry.click();
+                    const reason=activity.getByLabel("Review reason (10–300 characters)");
+                    await reason.fill("short");
+                    const confirm=activity.getByRole("button",{name:"Confirm retry",exact:true});
+                    if(await confirm.isEnabled())throw Error("Short review reason accepted");
+                    await reason.fill("Synthetic event reviewed for delivery retry");
+                    await confirm.click();
+                    await activity.getByText("Retry requested. Delivery has not yet been confirmed.",{exact:true}).waitFor({state:"visible",timeout:20000});
+                    await p.screenshot({path:`${EVIDENCE}/event-review-${w}.png`,fullPage:true});
+                    screenshotCount++;
                     await activity.getByText("Event delivery",{exact:true}).click();
-                    console.log("On-demand activity feed and delivery status verified at "+w);
+                    console.log("On-demand activity feed and audited owner retry verified at "+w);
                   }
                   if (w <= 768) {
                     const scrollWidth = await p.evaluate(() => document.documentElement.scrollWidth);
