@@ -14,6 +14,7 @@ import { createNativeMobilePersistence, createNativeQueueStorage } from "./src/n
 import { MobileRuntime } from "./src/runtime";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
+import { NearMeScreen } from "./src/screens/NearMeScreen";
 import { MoreScreen } from "./src/screens/MoreScreen";
 import { NotificationsScreen } from "./src/screens/NotificationsScreen";
 import { BusinessQuestionsScreen } from "./src/screens/BusinessQuestionsScreen";
@@ -84,6 +85,7 @@ function MobileWorkspace() {
   const [password, setPassword] = useState("");
   const [search, setSearch] = useState("");
   const [feedback,setFeedback]=useState<MobileActionFeedback|null>(null);
+  const [consumerMode,setConsumerMode]=useState(false);
   const checkoutLock=useRef(false);
   const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "providers" | "workspaceSwitch">("dashboard");
 
@@ -211,6 +213,7 @@ function MobileWorkspace() {
   const attendantOnly=ready?.membership.role==="POS_ATTENDANT";
   const activeScreen=attendantOnly?"sell":screen;
   const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",providers:"Payment & SMS integrations",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
+  if(consumerMode&&!attendantOnly&&["SIGNED_OUT","NEEDS_BUSINESS","READY"].includes(snapshot.phase))return <SafeAreaView style={[styles.safeArea,styles.workspaceSafeArea]}><StatusBar barStyle="dark-content"/><NearMeScreen api={api} online={snapshot.online===true} onBack={()=>setConsumerMode(false)}/></SafeAreaView>;
   return (
     <SafeAreaView style={[styles.safeArea,workspaceReady&&styles.workspaceSafeArea]}
       edges={workspaceReady?["top","left","right"]:["top","left","right","bottom"]}>
@@ -234,11 +237,12 @@ function MobileWorkspace() {
             onIdentifier={setIdentifier}
             onPassword={setPassword}
             onLogin={() => { void login(); }}
+            onBrowseNearby={()=>setConsumerMode(true)}
           />
         ) : null}
 
         {snapshot.phase === "NEEDS_BUSINESS" ? (
-          <NeedsBusinessScreen snapshot={snapshot} onLogout={() => { void logout(); }} />
+          <NeedsBusinessScreen snapshot={snapshot} onLogout={() => { void logout(); }} onBrowseNearby={()=>setConsumerMode(true)}/>
         ) : null}
 
         {snapshot.phase === "ERROR" ? (
@@ -375,6 +379,7 @@ function MobileWorkspace() {
                   onGoToCatalog={()=>setScreen("catalog")}
                   onGoToInventory={()=>setScreen("inventory")}
                   onGoToQuestions={() => setScreen("questions")}
+                  onBrowseNearby={()=>{if(!checkoutLock.current&&!snapshot.checkoutBusy)setConsumerMode(true);}}
                 />
               ) : null}
               {activeScreen === "questions" && ready ? (

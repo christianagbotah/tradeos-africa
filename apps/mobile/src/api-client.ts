@@ -176,6 +176,8 @@ export class SessionExpiredError extends MobileApiError {
   }
 }
 
+import type {MarketplaceSearchResponse,MarketplaceDetailResponse} from "@tradeos/contracts";
+
 export class MobileApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -206,6 +208,22 @@ export class MobileApiClient {
     }
     await this.options.persistence.saveSession(payload.session);
     return payload.user;
+  }
+
+  // Anonymous consumer browsing never loads or forwards a merchant session.
+  async searchPublicStorefronts(input:{search?:string;locality?:string;category?:string;after?:string}):Promise<MarketplaceSearchResponse>{
+    const q=new URLSearchParams();
+    for(const [key,value] of Object.entries(input))if(value?.trim())q.set(key,value.trim());
+    return this.publicMarketplaceJson("/v1/marketplace/storefronts?"+q.toString());
+  }
+  getPublicStorefront(id:string):Promise<MarketplaceDetailResponse>{
+    return this.publicMarketplaceJson("/v1/marketplace/storefronts/"+encodeURIComponent(id));
+  }
+  private async publicMarketplaceJson<T>(path:string):Promise<T>{
+    const response=await this.fetchImpl(this.baseUrl+path,{method:"GET",credentials:"omit",headers:{"Accept":"application/json"}});
+    const body=await readJson<T&ApiErrorPayload>(response);
+    if(!response.ok)throw apiError(response.status,body);
+    return body;
   }
 
   getMe(): Promise<MobileMe> {

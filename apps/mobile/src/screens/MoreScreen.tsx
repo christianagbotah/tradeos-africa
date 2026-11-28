@@ -16,6 +16,7 @@ export type MoreScreenProps = {
   onRefreshCatalog: () => void;
   onGoToNotifications: () => void;
   onGoToQuestions: () => void;
+  onBrowseNearby?:()=>void;
   onGoToWorkspaceSwitch:()=>void;
   onGoToProviders:()=>void;
   onGoToBusinessAdmin:()=>void;
@@ -37,7 +38,7 @@ export function MoreScreen({
   onSync,
   onRefreshCatalog,
   onGoToNotifications,
-  onGoToQuestions,
+  onGoToQuestions,onBrowseNearby,
   onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToProviders,onGoToWorkspaceSwitch,
   onLogout,
 }: MoreScreenProps) {
@@ -74,6 +75,7 @@ export function MoreScreen({
           </View>
         </View>
       </HeroCard>
+      {onBrowseNearby?<Button variant="secondary" fullWidth accessibilityLabel="Browse local businesses" onPress={onBrowseNearby}>Explore Near Me</Button>:null}
       <Button variant="secondary" fullWidth accessibilityLabel="Switch business or branch" onPress={onGoToWorkspaceSwitch}>Switch business or branch</Button>
 
       <AndroidUpdatePanel manual online={snapshot.online===true} cart={snapshot.cart.length} pending={queue.pending} failed={queue.failed} blocked={queue.blocked} canDownload={canDownloadUpdate} busy={snapshot.syncing||snapshot.checkoutBusy}/>

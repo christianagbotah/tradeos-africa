@@ -45,6 +45,23 @@ function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 }
 
+describe("Public marketplace discovery",()=>{
+ it("never sends a merchant bearer token or cookies and works without a merchant account",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+    seen.push(String(input));
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    expect(init?.credentials).toBe("omit");
+    return jsonResponse(String(input).includes("?")?{storefronts:[],nextCursor:null}:{storefront:{id:"public-id"},units:[],availability:"CONFIRM_WITH_VENDOR",orderingEnabled:false});
+  }) as typeof fetch);
+  await expect(client.searchPublicStorefronts({locality:"Adenta",search:"Waakye"})).resolves.toEqual({storefronts:[],nextCursor:null});
+  await persistence.saveSession(oldSession);
+  await expect(client.getPublicStorefront("public-id")).resolves.toMatchObject({orderingEnabled:false});
+  expect(seen[0]).toContain("locality=Adenta");expect(seen[1]).toContain("/storefronts/public-id");
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+});
+
 describe("MobileApiClient authentication", () => {
   it("logs in with stable device identity and persists the returned session securely", async () => {
     let body: Record<string, unknown> | null = null;
