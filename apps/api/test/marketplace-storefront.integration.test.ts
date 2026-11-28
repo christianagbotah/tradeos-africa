@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {pickupCashMinor,pickupAvailabilityLabel,decodePickupRecovery,pickupRecoveryKey,pickupRetryFresh} from "@tradeos/contracts";
+import {pickupCashMinor,pickupAvailabilityLabel,decodePickupRecovery,pickupRecoveryKey,pickupRetryFresh,pickupMatchesRecovery} from "@tradeos/contracts";
 import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import {buildApp} from "../src/app.js";
 import {createPool} from "../src/db.js";
@@ -42,6 +42,10 @@ describe("durable pickup recovery",()=>{
   expect(pickupRetryFresh(decodePickupRecovery(JSON.stringify(record))!,now+1799999)).toBe(true);
   expect(pickupRetryFresh(decodePickupRecovery(JSON.stringify(record))!,now+1800000)).toBe(false);
   expect(pickupRetryFresh(decodePickupRecovery(JSON.stringify(record))!,now-1)).toBe(false);
+  const safe=decodePickupRecovery(JSON.stringify(record))!;
+  const posted={id:randomUUID(),storefrontId:input.storefrontId,currencyCode:"GHS",state:"REQUESTED",subtotalMinor:14400,lines:[{unitId:input.lines[0]!.unitId,quantity:2,unitPriceMinor:7200,lineTotalMinor:14400}]};
+  expect(pickupMatchesRecovery(posted,safe)).toBe(true);
+  expect(pickupMatchesRecovery(undefined,safe)).toBe(false);expect(pickupMatchesRecovery({...posted,subtotalMinor:1},safe)).toBe(false);expect(pickupMatchesRecovery({...posted,storefrontId:randomUUID()},safe)).toBe(false);
   for(const lines of [[],[{...input.lines[0],quantity:100}],[{...input.lines[0],expectedPriceMinor:1.1}],[input.lines[0],input.lines[0]]])
    expect(()=>decodePickupRecovery(JSON.stringify({...record,input:{...input,lines}}))).toThrow();
  });
