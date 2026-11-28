@@ -338,3 +338,61 @@ describe("tracked stock holds",()=>{
   expect((await pool.query("SELECT event_kind FROM marketplace_pickup_request_events WHERE request_id=$1 ORDER BY revision",[winner.id])).rows.map(x=>x.event_kind)).toEqual(["STATE_CHANGED","STATE_CHANGED"]);
  },30000);
 });
+
+describe("opt-in verified prepared-food ingredient reservations",()=>{
+ it("shares ingredients with direct sales and other recipes, preserves the held recipe, and posts collection once",async()=>{
+  const oldRecipe=process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED;
+  try{
+   process.env.TRADEOS_MARKETPLACE_ENABLED="true";process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED="true";process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED="true";
+   delete process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED;
+   const a=await merchant(),one=await merchant(),two=await merchant(),reviewer=await admin("SUPER_ADMIN");
+   const post=async(url:string,payload:unknown)=>{const r=await app.inject({method:"POST",url,headers:a.headers,payload});expect(r.statusCode,r.body).toBe(201);return r.json();};
+   const ingredient=(await post("/v1/catalog/items",{businessId:a.businessId,name:"Synthetic rice ingredient",kind:"PRODUCT",trackStock:true,stockUnitCode:"kg",units:[{code:"kg",label:"Kilogram",canPurchase:true,canStock:true,canSell:true,defaultSalePriceMinor:200}]})).item.id;
+   const supplierId=(await post("/v1/suppliers",{businessId:a.businessId,name:"Synthetic food supplier"})).supplier.id;
+   const sync=async(mutationType:string,payload:unknown)=>{
+    const r=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[{clientId:a.deviceKey,clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType,occurredAt:new Date().toISOString(),payload}]}});
+    expect(r.statusCode,r.body).toBe(200);return r.json().mutationResults[0];
+   };
+   expect(await sync("PURCHASE_RECEIVE_CREATE",{supplierId,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId:ingredient,purchaseUnitCode:"kg",quantity:10,unitCostMinor:100}]})).toMatchObject({status:"APPLIED"});
+   const def=(await pool.query("INSERT INTO consumption_definitions(business_id,output_item_id,output_quantity,output_unit_code) VALUES($1,$2,1,'plate') RETURNING id",[a.businessId,a.itemId])).rows[0].id;
+   const component=(await pool.query("INSERT INTO consumption_components(definition_id,component_item_id,stock_unit_code,quantity_per_output) VALUES($1,$2,'kg',2) RETURNING id",[def,ingredient])).rows[0].id;
+   const def2=(await pool.query("INSERT INTO consumption_definitions(business_id,output_item_id,output_quantity,output_unit_code) VALUES($1,$2,1,'plate') RETURNING id",[a.businessId,a.privateId])).rows[0].id;
+   await pool.query("INSERT INTO consumption_components(definition_id,component_item_id,stock_unit_code,quantity_per_output) VALUES($1,$2,'kg',3)",[def2,ingredient]);
+   const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic recipe shop",category:"FOOD",locality:"QA community",pickup:true,delivery:false,visit:false,units:[{itemId:a.itemId,unitCode:"plate"},{itemId:a.privateId,unitCode:"plate"},{itemId:ingredient,unitCode:"kg"}],submitForReview:true}});
+   expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
+   expect((await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic reviewed recipe shop"}})).statusCode).toBe(200);
+   const menu=async()=>{const r=await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid});expect(r.statusCode,r.body).toBe(200);return r.json().units;};
+   expect((await menu()).find((x:{name:string})=>x.name==="Waakye").availableQuantity).toBeNull();
+   process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED="true";
+   const products=await menu(),food=products.find((x:{name:string})=>x.name==="Waakye").id,other=products.find((x:{name:string})=>x.name==="Private unlisted item").id,direct=products.find((x:{name:string})=>x.name==="Synthetic rice ingredient").id;
+   const capacity=async(id:string)=>(await menu()).find((x:{id:string})=>x.id===id).availableQuantity;
+   expect(await capacity(food)).toBe(5);expect(await capacity(other)).toBe(3);expect(await capacity(direct)).toBe(10);
+   const buyerPath="/v1/marketplace/pickup-requests",inbox="/v1/marketplace/merchant/pickup-requests";
+   const request=(headers:typeof a.headers,lines:{unitId:string;quantity:number;expectedPriceMinor:number}[])=>app.inject({method:"POST",url:buyerPath,headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines}});
+   const line=(unitId:string,quantity:number,expectedPriceMinor=1000)=>({unitId,quantity,expectedPriceMinor});
+   const mixed=await request(one.headers,[line(food,3),line(other,2)]);expect(mixed.statusCode,mixed.body).toBe(409);
+   expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_stock_holds WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
+   const race=await Promise.all([request(one.headers,[line(food,3)]),request(two.headers,[line(other,2)])]);expect(race.map(x=>x.statusCode).sort()).toEqual([200,409]);
+   const firstWon=race[0]!.statusCode===200,accepted=race[firstWon?0:1]!.json().request,loser=firstWon?two:one;
+   expect(await capacity(food)).toBe(2);expect(await capacity(other)).toBe(1);expect(await capacity(direct)).toBe(4);
+   const held=async()=>Number((await pool.query("SELECT marketplace_active_stock_holds($1,$2,$3,'kg') AS qty",[a.businessId,a.branchId,ingredient])).rows[0].qty);
+   expect(await held()).toBe(6);
+   const heldDefinition=firstWon?def:def2;
+   await expect(pool.query("UPDATE consumption_definitions SET output_quantity=2 WHERE id=$1",[heldDefinition])).rejects.toMatchObject({code:"23514",constraint:"marketplace_recipe_basis_guard"});
+   await expect(pool.query("UPDATE consumption_components SET quantity_per_output=4 WHERE definition_id=$1",[heldDefinition])).rejects.toMatchObject({code:"23514",constraint:"marketplace_recipe_basis_guard"});
+   const walkin=async(quantity:number)=>sync("SALE_CREATE",{currencyCode:"GHS",paymentMethod:"CASH",lines:[{itemId:ingredient,saleUnitCode:"kg",quantity,expectedUnitPriceMinor:200}]});
+   expect(await walkin(5)).toMatchObject({status:"REJECTED",errorCode:"INSUFFICIENT_STOCK"});
+   expect(await walkin(4)).toMatchObject({status:"APPLIED"});
+   expect(await capacity(food)).toBe(0);expect(await capacity(other)).toBe(0);
+   expect((await request(loser.headers,[line(food,1)])).statusCode).toBe(409);
+   const ack=await app.inject({method:"POST",url:inbox+"/"+accepted.id+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"ACKNOWLEDGED"}});expect(ack.statusCode,ack.body).toBe(200);
+   const complete=()=>app.inject({method:"POST",url:inbox+"/"+accepted.id+"/complete-cash"+a.scope,headers:a.headers,payload:{expectedRevision:2,expectedTotalMinor:accepted.subtotalMinor,cashReceivedMinor:accepted.subtotalMinor,confirmCashReceived:true}});
+   const results=await Promise.all([complete(),complete()]);expect(results.map(x=>x.statusCode)).toEqual([200,200]);expect(results.map(x=>x.json().replayed).sort()).toEqual([false,true]);
+   expect(await held()).toBe(0);expect(await capacity(direct)).toBe(0);
+   expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_completions WHERE request_id=$1",[accepted.id])).rows[0].n).toBe(1);
+   expect((await pool.query("SELECT COALESCE(sum(line_cost_minor),0)::int AS cost FROM sale_lines WHERE business_id=$1",[a.businessId])).rows[0].cost).toBe(1000);
+   // The original held output is now terminal: subsequent recipe edits are permitted.
+   await pool.query("UPDATE consumption_components SET quantity_per_output=4 WHERE id=$1",[component]);
+  }finally{if(oldRecipe===undefined)delete process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED;else process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED=oldRecipe;}
+ },30000);
+});
