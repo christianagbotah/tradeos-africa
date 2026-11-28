@@ -5,7 +5,7 @@ import {withTransaction,type DatabasePool,type DatabaseClient} from "../db.js";
 import {marketplaceEnabled} from "./storefronts.js";
 import {UnitConverter} from "@tradeos/domain";
 import {quantityUnits} from "../commerce/valuation.js";
-import {MarketplaceStockConflict,planPickupStock,stockDecimal} from "./stock-availability.js";
+import {MarketplaceStockConflict,planPickupStock,stockDecimal,lockPickupCatalog} from "./stock-availability.js";
 import {applySaleMutationInTransaction,SaleMutationError,type SaleMutationPayload} from "../commerce/sales.js";
 import {CashbookError} from "../commerce/cashbook.js";
 import {PriceRuleError} from "../commerce/price-rules.js";
@@ -105,7 +105,8 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   const r=(await c.query<OrderRow>(`INSERT INTO marketplace_pickup_requests(storefront_id,business_id,branch_id,buyer_user_id,client_request_id,request_hash,storefront_name,locality,currency_code,subtotal_minor,expires_at,stock_hold_expires_at)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp()+interval '30 minutes',statement_timestamp()+interval '30 minutes') RETURNING *,false AS expired`,[sid,s.business_id,s.branch_id,a.userId,key,hash,s.display_name,s.locality,code,total.toString()])).rows[0]!;
   for(const l of snapshot)await c.query("INSERT INTO marketplace_pickup_request_lines(request_id,public_unit_id,item_name,unit_label,quantity,unit_price_minor,line_total_minor) VALUES($1,$2,$3,$4,$5,$6,$7)",[r.id,l.public_unit_id,l.item_name,l.unit_label,l.quantity,l.unit_price_minor,l.line_total_minor]);
-  for(const item of planned)await c.query("INSERT INTO marketplace_stock_holds(request_id,business_id,branch_id,item_id,stock_unit_code,quantity) VALUES($1,$2,$3,$4,$5,$6)",[r.id,s.business_id,s.branch_id,item.itemId,item.unit,stockDecimal(item.quantity)]);
+  for(const item of planned.holds)await c.query("INSERT INTO marketplace_stock_holds(request_id,business_id,branch_id,item_id,stock_unit_code,quantity) VALUES($1,$2,$3,$4,$5,$6)",[r.id,s.business_id,s.branch_id,item.itemId,item.unit,stockDecimal(item.quantity)]);
+  for(const output of planned.recipeOutputs)await c.query("INSERT INTO marketplace_pickup_recipe_outputs(request_id,business_id,branch_id,output_item_id) VALUES($1,$2,$3,$4)",[r.id,s.business_id,s.branch_id,output]);
   await audit(c,r,a);const result=await view(c,r);if(!result.stockReserved)throw conflict();return {request:result,replayed:false};
  }));
  app.get(buyerPath,(req,reply)=>handle(req,reply,async(c,a)=>{
@@ -170,19 +171,20 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   if(!holds.rows.length)throw conflict();
   // Hold every affected stock lock before changing state. The transaction
   // excludes only its own hold; a failed sale restores it automatically.
-  await c.query("SELECT id FROM catalog_items WHERE business_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",[b,holds.rows.map(h=>h.item_id)]);
+  const outputs=(await c.query<{output_item_id:string}>("SELECT output_item_id FROM marketplace_pickup_recipe_outputs WHERE request_id=$1 AND business_id=$2 AND branch_id=$3 ORDER BY output_item_id",[r.id,b,br])).rows.map(x=>x.output_item_id);
+  await lockPickupCatalog(c,s,snapshot.map(l=>l.public_unit_id),[...holds.rows.map(h=>h.item_id),...outputs]);
   const saleLines:SaleMutationPayload["lines"]=[];
   for(const l of snapshot){
    await liveLine(c,s,{unitId:l.public_unit_id,quantity:l.quantity,expectedPriceMinor:Number(l.unit_price_minor)});
    const unit=(await c.query<{item_id:string;unit_code:string}>("SELECT item_id,unit_code FROM marketplace_storefront_units WHERE storefront_id=$1 AND business_id=$2 AND id=$3",[s.id,b,l.public_unit_id])).rows[0];
-   if(!unit||!holds.rows.some(h=>h.item_id===unit.item_id))throw conflict();
+   if(!unit||!holds.rows.some(h=>h.item_id===unit.item_id)&&!outputs.includes(unit.item_id))throw conflict();
    saleLines.push({itemId:unit.item_id,saleUnitCode:unit.unit_code,quantity:l.quantity,expectedUnitPriceMinor:Number(l.unit_price_minor)});
   }
   const updated=(await c.query<OrderRow>(`UPDATE marketplace_pickup_requests SET state='COMPLETED',revision=revision+1,updated_at=clock_timestamp()
    WHERE id=$1 AND state='ACKNOWLEDGED' AND expires_at>clock_timestamp() AND stock_hold_expires_at>clock_timestamp() RETURNING *,false AS expired`,[r.id])).rows[0];
   if(!updated)throw conflict();
-  const planned=await planPickupStock(c,s,snapshot.map(l=>({unitId:l.public_unit_id,quantity:l.quantity})));
-  if(planned.length!==holds.rows.length||planned.some(p=>!holds.rows.some(h=>h.item_id===p.itemId&&h.stock_unit_code===p.unit&&h.quantity===stockDecimal(p.quantity))))throw conflict();
+  const planned=await planPickupStock(c,s,snapshot.map(l=>({unitId:l.public_unit_id,quantity:l.quantity})),true);
+  if(planned.recipeOutputs.join(",")!==outputs.join(",")||planned.holds.length!==holds.rows.length||planned.holds.some(p=>!holds.rows.some(h=>h.item_id===p.itemId&&h.stock_unit_code===p.unit&&h.quantity===stockDecimal(p.quantity))))throw conflict();
   const sale=await applySaleMutationInTransaction(c,{businessId:b,branchId:br,clientMutationId:"marketplace-pickup:"+randomUUID(),occurredAt:updated.updated_at.toISOString()},
    {currencyCode:r.currency_code.trim(),cashierStaffId:actor.staff_id,cashierMembershipId:actor.membership_id,lines:saleLines,payments:[{method:"CASH",amountMinor:total}]});
   if(sale.idempotentReplay||sale.status!=="COMPLETED"||sale.totalMinor!==total)throw conflict();
