@@ -142,6 +142,13 @@ jobs:
           });
           const businessId = onboard.business.id;
           const branchId = onboard.branch.id;
+          // Synthetic company mark for both web preview and PDF branding.
+          const {createRequire}=await import("node:module");const {resolve}=await import("node:path");
+          const sharp=createRequire(resolve("apps/api/package.json"))("sharp");
+          const logo=await sharp({create:{width:180,height:80,channels:3,background:"#168456"}}).png().toBuffer();
+          const logoForm=new FormData();logoForm.append("file",new Blob([logo],{type:"image/png"}),"qa-logo.png");
+          const logoResult=await fetch(API+"/v1/businesses/"+businessId+"/logo",{method:"POST",headers:{authorization:"Bearer "+token},body:logoForm});
+          if(!logoResult.ok)throw Error("QA logo upload failed: "+logoResult.status);
 
           // 3. Named money accounts through the public treasury API.
           for (const [name, method, kind] of [
@@ -980,6 +987,11 @@ jobs:
               });
               await p.goto(WEB+href,{waitUntil:"domcontentloaded"});
               await p.locator("#tradeos-commercial-document").waitFor({timeout:30000});
+              const logo=p.getByRole("img",{name:"QA Trading Co logo",exact:true});
+              await logo.waitFor({timeout:15000});
+              await p.waitForFunction(()=>{const image=document.querySelector("#tradeos-commercial-document img");return image?.complete&&image.naturalWidth>0;});
+              const logoBox=await logo.boundingBox(),headerBox=await p.locator("#tradeos-commercial-document header").boundingBox();
+              if(!logoBox||!headerBox||logoBox.x+logoBox.width<headerBox.x+headerBox.width-5)throw Error("Company logo not at top right");
               const prepare=p.getByRole("button",{name:"Prepare PDF",exact:true});
               if(!issued){
                 if(await prepare.count()||await p.getByRole("button",{name:"Share PDF",exact:true}).count())
@@ -997,7 +1009,7 @@ jobs:
                 const {readFile}=await import("node:fs/promises");
                 const bytes=await readFile(await download.path());
                 if(bytes.length<100||bytes.subarray(0,5).toString()!=="%PDF-"||
-                   !download.suggestedFilename().endsWith("-"+size+".pdf"))
+                   !download.suggestedFilename().endsWith("-"+size+".pdf")||!/\/Subtype\s*\/Image\b/.test(bytes.toString("latin1")))
                   throw new Error("Invalid downloaded "+kind+" "+size+" PDF");
                 await prepare.waitFor();
               }
@@ -1016,6 +1028,7 @@ jobs:
           }
 
           for(const kind of ["PROFORMA","QUOTATION"]){
+            await loginPage.setViewportSize({width:kind==="PROFORMA"?390:1280,height:850});
             const name="Browser QA "+kind;
             await loginPage.getByLabel("Document type").selectOption(kind);
             await loginPage.getByLabel("Customer name").fill(name);
@@ -1024,7 +1037,7 @@ jobs:
             const row=loginPage.locator("article").filter({hasText:name});
             await delayedWrite(
               ()=>loginPage.getByRole("button",{name:"Create draft",exact:true}).click(),
-              ()=>row.getByText("DRAFT",{exact:true}).waitFor({timeout:15000})
+              async()=>{await row.getByText("DRAFT",{exact:true}).waitFor({timeout:15000});await row.getByText("Just created",{exact:true}).waitFor();await row.evaluate(el=>{if(getComputedStyle(el).animationIterationCount!=="3")throw Error("Saved record must pulse three times");});await loginPage.waitForFunction(()=>{const el=document.querySelector('article[data-just-saved="true"]');if(!el)return false;const r=el.getBoundingClientRect();return r.top>=0&&r.top<innerHeight-50;},{timeout:3000});}
             );
             const documentHref=await row.getByRole("link",{name:"View",exact:true}).getAttribute("href");
             if(!documentHref?.startsWith("/documents/"))throw new Error("Document detail link missing");
@@ -1059,6 +1072,7 @@ jobs:
             );
             await verifyCommercialPdf(kind,documentHref,false);
           }
+          await loginPage.setViewportSize({width:1280,height:900});
           await loginPage.unrouteAll({behavior:"wait"});
           if(nativeDialogs)throw new Error("Unexpected native browser dialog in commercial document workflow");
           console.log("Browser document create, edit, issue, cancel and immediate refresh checks passed");
