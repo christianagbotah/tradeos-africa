@@ -1,11 +1,11 @@
-import { withTransaction, type DatabasePool } from '../db.js';
+import { withTransaction, type DatabasePool,type DatabaseClient } from '../db.js';
 import { CashbookError, recordCashbookEntry, type CashMethod } from './cashbook.js';
 import { addSignedMinor, signedMinor } from './valuation.js';
 import type { SaleMutationContext } from './sales.js';
 export interface TreasuryPayload { sourceAccountId?:string; destinationAccountId?:string; moneyAccountId?:string; amountMinor?:number; type?:string; periodStart?:string; periodEnd?:string; observedBalanceMinor?:number; reconciliationId?:string; note?:string; actorStaffId?:string; actorRole?:string }
-export async function applyTreasuryMutation(pool:DatabasePool, context:SaleMutationContext, payload:TreasuryPayload, mutationType:string) {
+export async function applyTreasuryMutation(pool:DatabasePool, context:SaleMutationContext, payload:TreasuryPayload, mutationType:string,transaction?:DatabaseClient) {
  if (!payload || typeof payload !== 'object' || !payload.actorStaffId || (payload.note !== undefined && (typeof payload.note !== 'string' || payload.note.length>1000))) throw new CashbookError('Invalid treasury payload');
- return withTransaction(pool, async client => {
+ const apply=async (client:DatabaseClient)=>{
   await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`,[`${context.businessId}:${context.clientMutationId}`]);
   if (!(await client.query(`SELECT br.id FROM branches br JOIN staff s ON s.business_id=br.business_id WHERE br.id=$1 AND br.business_id=$2 AND br.is_active AND s.id=$3 AND s.is_active`,[context.branchId,context.businessId,payload.actorStaffId])).rowCount) throw new CashbookError('Active branch and actor required');
   if (mutationType==='MONEY_RECONCILIATION_RESOLVE') {
@@ -55,7 +55,8 @@ export async function applyTreasuryMutation(pool:DatabasePool, context:SaleMutat
   const event=JSON.stringify({moneyAccountId:a.id,type:payload.type,periodStart:payload.periodStart,periodEnd:payload.periodEnd,expectedBalanceMinor:expected,observedBalanceMinor:payload.observedBalanceMinor,differenceMinor:difference,status:row.status});
   await writeTreasuryEvent(client,context,payload.actorStaffId!,'MONEY_RECONCILIATION_CREATED','MONEY_RECONCILIATION',row.id,event,row.branch_id);
   return {id:row.id,expectedBalanceMinor:expected,differenceMinor:difference,status:row.status,idempotentReplay:false};
- });
+ };
+ return transaction?apply(transaction):withTransaction(pool,apply);
 }
 
 

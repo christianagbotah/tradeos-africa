@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { BusinessBriefingPanel } from "./business-briefing-panel";
+import { BusinessEventFeedPanel } from "./business-event-feed-panel";
 import { BusinessQuestionPanel } from "./business-question-panel";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -180,6 +181,7 @@ export function DashboardCommandCenter() {
 
       {/* Detailed intelligence follows the everyday sales overview. */}
       <BusinessBriefingPanel />
+      <BusinessEventFeedPanel />
 
       {role === "VIEWER" ? (
         <div className="tos-callout tos-callout--info">

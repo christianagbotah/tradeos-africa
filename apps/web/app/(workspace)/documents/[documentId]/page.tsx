@@ -15,7 +15,7 @@ type Kind="QUOTATION"|"PROFORMA";
 type Status="DRAFT"|"ISSUED"|"CANCELLED";
 type Document={
   id:string;businessId:string;branchId:string;documentNumber:string;kind:Kind;
-  status:Status;customerName:string;customerPhone:string|null;
+  status:Status;companyLogoUrl?:string|null;customerName:string;customerPhone:string|null;
   customerEmail:string|null;currencyCode:string;notes:string;
   expiresAt:string|null;issuedAt:string|null;createdAt:string;
   subtotalMinor:number;taxMinor:number;totalMinor:number;
@@ -42,7 +42,8 @@ export default function CommercialDocumentDetail() {
   const {data,loading,error}=useApiFetch<{document:Document}>(path);
   const candidate=data?.document;
   const document=candidate&&candidate.businessId===session?.businessId&&candidate.id===params.documentId?candidate:undefined;
-  const business=businessContext?.business;
+  const business=businessContext?.business?.id===session?.businessId?businessContext?.business:undefined;
+  const logoUrl=document?.companyLogoUrl&&/^\/v1\/media\/[0-9a-f-]{36}$/i.test(document.companyLogoUrl)?document.companyLogoUrl:null;
   const branch=businessContext?.branches.find(b=>b.id===document?.branchId);
   const tz=branch?.timezone||business?.timezone||"Africa/Accra";
   const money=(minor:number)=>formatMoney(minor,document?.currencyCode??session?.currencyCode??"GHS");
@@ -115,11 +116,12 @@ export default function CommercialDocumentDetail() {
     </div>
     <article id="tradeos-commercial-document" className={`tos-print-document ${styles.document}`}>
       <header className={styles.header}>
-        <h1>{business?.name||session?.businessName||"Business"}</h1>
+        <div className={styles.brandHeader}><div className={styles.brandDetails}><h1>{business?.name||session?.businessName||"Business"}</h1>
         {branch?<p>{branch.name} branch</p>:null}
         <p>{[branch?.addressLine1||business?.addressLine1,
           branch?.city||business?.city].filter(Boolean).join(", ")}</p>
-        {(branch?.phone||business?.phone)?<p>Tel: {branch?.phone||business?.phone}</p>:null}
+        {(branch?.phone||business?.phone)?<p>Tel: {branch?.phone||business?.phone}</p>:null}</div>
+        {logoUrl?<img key={logoUrl} className={styles.companyLogo} src={logoUrl} alt={`${business?.name??"Company"} logo`} onError={e=>{e.currentTarget.hidden=true;}}/>:null}</div>
         <div className={styles.documentHeading}>
           <h2>{isQuote?"QUOTATION":"PROFORMA INVOICE"}</h2>
           <span>{document.status}{expiry?" · EXPIRED":""}</span>
