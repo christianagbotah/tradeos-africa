@@ -1,7 +1,7 @@
 "use client";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import type {MarketplaceDetailResponse,PickupRequest,PickupRequestInput,PickupRequestList,PickupRequestResponse} from "@tradeos/contracts";
-import {parseMarketplaceStockChanges,pickupQuantityLimit,reconcilePickupQuantities,type MarketplaceStockChange} from "@tradeos/contracts";
+import {parseMarketplaceStockChanges,pickupQuantityLimit,pickupAvailabilityLabel,reconcilePickupQuantities,type MarketplaceStockChange} from "@tradeos/contracts";
 import {generateUuid} from "../../lib/offline-sync";
 import styles from "./near-me.module.css";
 const path="/v1/marketplace/pickup-requests";
@@ -48,7 +48,7 @@ export function PickupPanel({detail,onRefreshStock}:{detail:MarketplaceDetailRes
   if(!detail||busy||pending||u.kind==="SERVICE"||!detail.storefront.pickup)return;
   if(cart&&cart.items.length&&cart.store.id!==detail.storefront.id){setError("Finish or clear your other shop cart first.");return;}
   const max=limit(u),current=cart?.items.find(l=>l.unitId===u.id)?.quantity??0;
-  if(current>=max){setError(max===0?u.name+" is out of stock or availability is unverified.":"Only "+max+" available for "+u.name+".");return;}
+  if(current>=max){setError(max===0?u.name+" is out of stock or availability is unverified.":(max===99?"Maximum 99 per request for ":"Only "+max+" available for ")+u.name+".");return;}
   setError("");setCart(old=>{
    const items=old?.store.id===detail.storefront.id?old.items:[],line=items.find(x=>x.unitId===u.id);
    if(line)return {store:detail.storefront,items:items.map(x=>x.unitId===u.id?{...x,quantity:Math.min(max,x.quantity+1),maxQuantity:max}:x)};
@@ -56,7 +56,7 @@ export function PickupPanel({detail,onRefreshStock}:{detail:MarketplaceDetailRes
    return {store:detail.storefront,items:[...items,{unitId:u.id,name:u.name,unitLabel:u.unitLabel,priceMinor:u.priceMinor,quantity:1,maxQuantity:max}]};
   });
  }
- function changeQuantity(l:CartLine,q:number){if(!Number.isInteger(q)||q<1)return;const max=l.maxQuantity;if(q>max)setError("Only "+max+" available for "+l.name+". Quantity adjusted.");else setError("");setCart(c=>c?{...c,items:c.items.map(x=>x.unitId===l.unitId?{...x,quantity:Math.min(q,max)}:x).filter(x=>x.quantity>0)}:c);}
+ function changeQuantity(l:CartLine,q:number){if(!Number.isInteger(q)||q<1)return;const max=l.maxQuantity;if(q>max)setError((max===99?"Maximum 99 per request for ":"Only "+max+" available for ")+l.name+". Quantity adjusted.");else setError("");setCart(c=>c?{...c,items:c.items.map(x=>x.unitId===l.unitId?{...x,quantity:Math.min(q,max)}:x).filter(x=>x.quantity>0)}:c);}
  const total=cart?.items.reduce((n,l)=>n+l.quantity*l.priceMinor,0)??0,quantity=cart?.items.reduce((n,l)=>n+l.quantity,0)??0;
  function send(){if(!session||!cart?.items.length||!Number.isSafeInteger(total)||quantity>200||lock.current||pending&&pending.userId!==session.userId)return;
   const input=pending?.input??{storefrontId:cart.store.id,clientRequestId:generateUuid(),currencyCode:cart.store.currencyCode,lines:cart.items.map(l=>({unitId:l.unitId,quantity:l.quantity,expectedPriceMinor:l.priceMinor}))};
@@ -66,7 +66,7 @@ export function PickupPanel({detail,onRefreshStock}:{detail:MarketplaceDetailRes
  if(!enabled)return null;
  return <section className={styles.card} aria-label="Pickup requests">
  <h2>Pickup requests</h2><p className={styles.notice}>Stock is checked and temporarily reserved on submission. Final price and payment are not confirmed.</p>
- {detail?.storefront.pickup?<div className={styles.menu}>{detail.units.filter(u=>u.kind!=="SERVICE").map(u=><div className={styles.actions} key={u.id}><span>{u.name} · {u.unitLabel} · {limit(u)>0?limit(u)+" available":u.availableQuantity===null?"Availability unverified":"Out of stock"}</span><button className={styles.secondary} disabled={busy||!!pending||limit(u)===0} onClick={()=>add(u)}>Add {u.name}</button></div>)}</div>:null}
+ {detail?.storefront.pickup?<div className={styles.menu}>{detail.units.filter(u=>u.kind!=="SERVICE").map(u=><div className={styles.actions} key={u.id}><span>{u.name} · {u.unitLabel} · {pickupAvailabilityLabel(u.availableQuantity==null?null:limit(u))}</span><button className={styles.secondary} disabled={busy||!!pending||limit(u)===0} onClick={()=>add(u)}>Add {u.name}</button></div>)}</div>:null}
  {cart&&cart.items.length>0?<><h3>{cart.store.name} · Cart</h3><ul className={styles.menu}>{cart.items.map(l=><li key={l.unitId}><div><strong>{l.name} · {l.unitLabel}</strong><label>Quantity <input aria-label={"Quantity for "+l.name} type="number" min={1} max={l.maxQuantity} value={l.quantity} disabled={busy||!!pending} onChange={e=>changeQuantity(l,Number(e.target.value))}/></label></div><div><strong>{money(l.quantity*l.priceMinor,cart.store.currencyCode)}</strong><button className={styles.secondary} disabled={busy||!!pending} onClick={()=>setCart(c=>c?{...c,items:c.items.filter(x=>x.unitId!==l.unitId)}:c)}>Remove</button></div></li>)}</ul>
  <strong>Listed subtotal: {money(total,cart.store.currencyCode)}</strong>
  <div className={styles.actions}><button className={styles.secondary} disabled={busy||!!pending||detail?.storefront.id!==cart.store.id} onClick={()=>onRefreshStock(cart.store.id)}>Refresh stock</button><button className={styles.secondary} disabled={busy||!!pending} onClick={()=>setCart(null)}>Clear cart</button><button className={styles.primary} disabled={busy||!session||quantity>200||!Number.isSafeInteger(total)} onClick={send}>{pending?"Retry same request":"Send pickup request"}</button></div>
@@ -77,7 +77,7 @@ export function PickupPanel({detail,onRefreshStock}:{detail:MarketplaceDetailRes
  <label className={styles.field}>Password<input required type="password" minLength={register?8:1} value={secret} onChange={e=>setSecret(e.target.value)} autoComplete={register?"new-password":"current-password"}/></label>
  <button className={styles.primary} disabled={busy}>{register?"Create account":"Sign in"}</button><button className={styles.secondary} disabled={busy} type="button" onClick={()=>{setRegister(!register);setSecret("");}}>{register?"Already have an account?":"Create a customer account"}</button></form>:<>
  <div className={styles.actions}><strong>{session.name}</strong><button className={styles.secondary} disabled={busy} onClick={()=>void run(()=>refresh(session))}>Refresh requests</button>
- <button className={styles.secondary} disabled={busy} onClick={()=>void run(async()=>{try{await request("/v1/auth/logout","POST",{},session);}finally{setSession(null);setOrders([]);setSecret("");}})}>Sign out / sign in again</button></div>
+ <button className={styles.secondary} disabled={busy} onClick={()=>void run(async()=>{try{await request("/v1/auth/logout","POST",{},session);}finally{setSession(null);setOrders([]);setSecret("");setIdentifier("");setName("");setCart(null);setPending(null);setLimits({});setNotice("Signed out. Check your request history after signing in again; signing out does not cancel submitted requests.");}})}>Sign out / sign in again</button></div>
  {orders.length?<div className={styles.grid}>{orders.map(r=><article key={r.id} className={styles.card}><strong>{r.storefrontName}</strong><span>{labels[r.state]} · {money(r.subtotalMinor,r.currencyCode)}</span><small>Request {r.id.slice(0,8)}{r.state==="COMPLETED"?" · Collected":" · expires "+new Date(r.expiresAt).toLocaleString()}</small>{r.collection?<p>Merchant recorded cash collection of {money(r.collection.amountMinor,r.currencyCode)} on {new Date(r.collection.receivedAt).toLocaleString()}.</p>:null}{r.stockReserved&&r.stockHoldExpiresAt?<p>Stock held until {new Date(r.stockHoldExpiresAt).toLocaleString()}. Final price and payment not confirmed.</p>:r.stockHoldExpiresAt&&r.state!=="COMPLETED"?<p>Stock hold ended.</p>:null}<ul>{r.lines.map(l=><li key={l.unitId}>{l.name} × {l.quantity}</li>)}</ul>
  {["REQUESTED","ACKNOWLEDGED"].includes(r.state)?<button className={styles.secondary} disabled={busy} onClick={()=>void run(async()=>{const data=await request<PickupRequestResponse>(path+"/"+r.id+"/cancel","POST",{expectedRevision:r.revision},session);setOrders(old=>old.map(x=>x.id===r.id?data.request:x));onRefreshStock(r.storefrontId);})}>Cancel request</button>:null}</article>)}</div>:<p>No pickup requests yet.</p>}</>}
  {error?<p role="alert" className={styles.notice}>{error}</p>:null}{notice?<p role="status" className={styles.notice}>{notice}</p>:null}
