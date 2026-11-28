@@ -1,4 +1,4 @@
-import {UnitConverter} from "@tradeos/domain";
+import {UnitConverter,UnitConversionError} from "@tradeos/domain";
 import {quantityUnits} from "../commerce/valuation.js";
 import type {DatabaseClient} from "../db.js";
 import type {MarketplaceStockChange} from "@tradeos/contracts";
@@ -36,20 +36,19 @@ async function bases(c:DatabaseClient,s:Scope,unitIds:string[],lock:boolean){
  const result=new Map<string,Basis>(),cache=new Map<string,{converter:UnitConverter;available:bigint}>();
  for(const row of rows.rows){
   if(row.kind!=="PRODUCT"||!row.track_stock||!row.stock_unit_code||row.has_recipe)continue;
-  try{
-   let item=cache.get(row.item_id);
+  let item=cache.get(row.item_id);
    if(!item){
     const rules=await c.query<{from_unit_code:string;to_unit_code:string;factor:string}>("SELECT from_unit_code,to_unit_code,factor FROM item_unit_conversions WHERE item_id=$1 ORDER BY from_unit_code,to_unit_code",[row.item_id]);
     const balance=await c.query<{quantity:string}>(`SELECT GREATEST(COALESCE(sum(quantity_delta),0)-marketplace_active_stock_holds($1,$2,$3,$4),0)::numeric(24,8)::text AS quantity
       FROM inventory_movements WHERE business_id=$1 AND branch_id=$2 AND item_id=$3 AND stock_unit_code=$4 AND location_type='AVAILABLE'`,[s.business_id,s.branch_id,row.item_id,row.stock_unit_code]);
-    item={converter:new UnitConverter(rules.rows.map(x=>({from:x.from_unit_code,to:x.to_unit_code,factor:Number(x.factor)}))),available:decimal(balance.rows[0]?.quantity??"0")};
+    let converter:UnitConverter;try{converter=new UnitConverter(rules.rows.map(x=>({from:x.from_unit_code,to:x.to_unit_code,factor:Number(x.factor)})));}catch(e){if(e instanceof UnitConversionError)continue;throw e;}
+    item={converter,available:decimal(balance.rows[0]?.quantity??"0")};
     cache.set(row.item_id,item);
    }
    const converter=item.converter,stockUnit=row.stock_unit_code;
    const needed=(q:number)=>quantityUnits(converter.convert(q,row.unit_code,stockUnit));
-   if(needed(1)<=0n)continue;
+   try{if(needed(1)<=0n)continue;}catch(e){if(e instanceof UnitConversionError||e instanceof Error&&e.message==="Unsafe stock quantity")continue;throw e;}
    result.set(row.id,{itemId:row.item_id,unit:stockUnit,available:item.available,needed});
-  }catch(e){if(e instanceof Error&&"code" in e)throw e;/* unverifiable conversion: cannot order */}
  }
  return result;
 }
