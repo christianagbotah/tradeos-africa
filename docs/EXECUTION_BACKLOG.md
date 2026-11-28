@@ -14,9 +14,11 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [x] Expose pending/rejected queue state and safe review guidance across merchant interfaces (#303).
 - [x] Run combined-main CI and signed runtime candidate build for #301/#303/#304 (60815bdf; CI 46138381658, signed candidate 46138381650, runtime pilot 46138411594 all successful). Deployment/UAT remain separate gates.
 - [x] Merge atomic new return/refund posting and acknowledgement with malformed-input and replay regression coverage (#306).
-- [ ] Integrate atomic exchange (#308) and purchase/credit payment (#310) posting and acknowledgement; finish cashbook and other financial mutations, historical RECEIVED recovery and cross-client verification.
+- [x] Merge atomic exchange (#308) and purchase receipts/customer/supplier credit payments (#310 integrated through #308); combined PR CI passed.
+- [ ] Finish cashbook and supplier returns (#311), stock/treasury/operating intervals (#312), historical RECEIVED reconciliation and cross-client verification.
 - [x] Merge transactional local consumer primitive (#307); existing internal business activity feed is a real durable destination, not a new external notification provider.
-- [ ] Integrate retry-aware internal feed worker, bounded backoff, poison isolation and scoped merchant status (#309); complete authorized review/requeue workflow, activation and reconciliation (#218).
+- [x] Merge retry-aware internal feed worker, bounded backoff, poison isolation and on-demand merchant status panel (#309); all PR checks passed.
+- [ ] Finish owner-only review/requeue API (#313), merchant review UI, real activation and reconciliation (#218).
 - [ ] Verify provider reservation expiry and reconciliation, webhook signature/replay checks, settlement consistency and payment exceptions (#134).
 - [ ] Test offline restart, account/branch changes, duplicate IDs, disconnected cashiers, multi-device races and no cross-tenant exposure on web, Android, iOS and desktop.
 
@@ -82,3 +84,14 @@ Next: finish fresh CI and review of #305–307/#285; define actual registered ou
 - Independent third-party automated review was unavailable; its skipped check is not a substantive review.
 
 Next: finish CI for #308–310, integrate in dependency order, preserve exact-main artifact identity, continue remaining cashbook/inventory/financial mutation safety, provider finality, operator review/requeue, native UAT and reviewed migration admission. Keep deployment gates enforced. No acceptance box is closed solely on the basis of a source commit.
+
+### Checkpoint — 2026-11-28, fourth development pass
+- #310 merged into #308 at 00d53f47; fresh combined PR domain/native/visual/runtime tests passed. #308 merged into main at b3cfe626; #309 corrected activity-panel load and all PR checks passed, merged at 1bb96702.
+- #311 initial API suite: 590 tests passed, one invalid-branch response regression. Fixed receipt-claim rejection behavior at 23ecff99 while retaining rollback/retry for unexpected posting failures. Retargeted to main, full CI running.
+- #312 (c5ead480) extends atomic posting/receipt transaction to stock adjustments, money transfers/reconciliation and day/shift operations, with synthetic fault injection. Stacked on #311; artifact smoke passed, remaining CI pending.
+- #313 (d81bec66) implements owner-only reviewed bounded requeue API, locks event and ownership, preserves prior attempts in audit, tests authorization/concurrent retry/real destination delivery. Build smoke passed; full CI pending. No production worker activation.
+- #314 (82873f07) prepares an exact-checksum 0070 migration admission review checker and negative tests. The active installed approval policy remains deliberately unchanged. Independent review and coordinated root upgrade still required.
+- Signed runtime build 46165178622 for 1bb96702 succeeded; installed read-only intake verified attestation/checksum and extracted runtime, held on migration admission and backup freshness. Offsite recovery remains unverified. No live migration, event posting, or runtime promotion performed.
+- No external paid review service activated. Source diffs and CI are not independent sign-off.
+
+Next: finish #311–314 CI, integrate dependency stack and final exact-main candidate; complete owner review UI and scoped staging reconciliation; obtain separately reviewed root migration admission and backup/offsite evidence, then controlled release. Native physical-device acceptance, provider cancellation finality and remaining commerce/SME UAT stay open.
