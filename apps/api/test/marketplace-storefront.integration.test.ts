@@ -1,4 +1,5 @@
 import {randomUUID} from "node:crypto";
+import {pickupCashMinor,pickupAvailabilityLabel} from "@tradeos/contracts";
 import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import {buildApp} from "../src/app.js";
 import {createPool} from "../src/db.js";
@@ -30,6 +31,13 @@ async function admin(role:"SUPER_ADMIN"|"SUPPORT"){
  const r=await app.inject({method:"POST",url:"/api/admin/session/login",payload:{identifier:email,password,platform:"WEB",deviceKey:tag}});
  expect(r.statusCode,r.body).toBe(200);const raw=r.headers["set-cookie"];return {cookie:(Array.isArray(raw)?raw[0]:raw)!.split(";")[0]!};
 }
+describe("pickup quantity and cash presentation",()=>{
+ it("distinguishes the order cap from actual stock and parses cash without rounding",()=>{
+  expect(pickupAvailabilityLabel(99)).toBe("99+ available (max 99 per request)");expect(pickupAvailabilityLabel(2)).toBe("2 available");expect(pickupAvailabilityLabel(0)).toBe("Out of stock");expect(pickupAvailabilityLabel(null)).toBe("Availability unverified");
+  expect(pickupCashMinor("72.00")).toBe(7200);expect(pickupCashMinor("0.01")).toBe(1);expect(pickupCashMinor("1.2")).toBe(120);
+  for(const invalid of ["","0","-1","1.234","1e2","1,000","NaN","99999999999999.99"])expect(pickupCashMinor(invalid)).toBeNull();
+ });
+});
 describe("opt-in marketplace storefronts",()=>{
  it("gates publishing, isolates tenants, exposes only explicitly approved current units, and pauses immediately",async()=>{
   const path="/v1/marketplace/merchant/storefront",publicPath="/v1/marketplace/storefronts",adminPath="/api/admin/marketplace/storefronts";
