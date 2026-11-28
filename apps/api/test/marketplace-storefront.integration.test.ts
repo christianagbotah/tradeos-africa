@@ -281,6 +281,13 @@ describe("tracked stock holds",()=>{
   expect(completed[0]!.json().request).toMatchObject({state:"COMPLETED",revision:3,stockReserved:false,finalTotalConfirmed:true,collection:{method:"CASH",amountMinor:6000}});
   const buyerView=await app.inject({method:"GET",url:buyerPath+"/"+collectId,headers:loser.headers});
   expect(buyerView.body).not.toContain(saleId);expect(buyerView.json().request.state).toBe("COMPLETED");
+  expect(buyerView.json().request.merchantSaleId).toBeUndefined();
+  const ownerInbox=await app.inject({method:"GET",url:inbox+a.scope,headers:a.headers});
+  expect(ownerInbox.statusCode,ownerInbox.body).toBe(200);
+  expect(ownerInbox.json().requests.find((r:{id:string})=>r.id===collectId)).toMatchObject({merchantSaleId:saleId,state:"COMPLETED"});
+  const foreignInbox=await app.inject({method:"GET",url:inbox+a.scope,headers:loser.headers});
+  expect(foreignInbox.statusCode).toBe(403);expect(foreignInbox.body).not.toContain(saleId);
+  const buyerList=await app.inject({method:"GET",url:buyerPath,headers:loser.headers});expect(buyerList.body).not.toContain(saleId);
   expect(await held()).toBe(0);
   expect(await publicNow()).toBe(0);
   expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_completions WHERE request_id=$1 AND sale_id=$2",[collectId,saleId])).rows[0].n).toBe(1);

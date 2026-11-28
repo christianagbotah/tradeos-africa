@@ -56,13 +56,13 @@ async function liveLine(c:DatabaseClient,s:Store,x:Selection):Promise<Line>{
  return {public_unit_id:row.id,item_name:row.item_name,unit_label:row.unit_label,quantity:x.quantity,unit_price_minor:row.price_minor,line_total_minor:total.toString()};
 }
 async function lines(c:DatabaseClient,requestId:string){return (await c.query<Line>("SELECT * FROM marketplace_pickup_request_lines WHERE request_id=$1 ORDER BY public_unit_id",[requestId])).rows;}
-async function view(c:DatabaseClient,r:OrderRow){
+async function view(c:DatabaseClient,r:OrderRow,merchantView=false){
  const active=!!r.stock_hold_expires_at&&["REQUESTED","ACKNOWLEDGED"].includes(r.state)&&!r.expired&&(await c.query("SELECT 1 FROM marketplace_pickup_requests WHERE id=$1 AND revision=$2 AND state IN ('REQUESTED','ACKNOWLEDGED') AND stock_hold_expires_at>clock_timestamp() AND expires_at>clock_timestamp()",[r.id,r.revision])).rowCount===1;
- const completion=r.state==="COMPLETED"?(await c.query<{amount_minor:string;received_at:Date}>("SELECT amount_minor,received_at FROM marketplace_pickup_completions WHERE request_id=$1",[r.id])).rows[0]:undefined;
+ const completion=r.state==="COMPLETED"?(await c.query<{amount_minor:string;received_at:Date;sale_id:string}>("SELECT amount_minor,received_at,sale_id FROM marketplace_pickup_completions WHERE request_id=$1 AND business_id=$2 AND branch_id=$3",[r.id,r.business_id,r.branch_id])).rows[0]:undefined;
  return {id:r.id,storefrontId:r.storefront_id,storefrontName:r.storefront_name,locality:r.locality,currencyCode:r.currency_code.trim(),subtotalMinor:Number(r.subtotal_minor),revision:r.revision,
  state:r.expired&&["REQUESTED","ACKNOWLEDGED"].includes(r.state)?"EXPIRED":r.state,createdAt:r.created_at.toISOString(),expiresAt:r.expires_at.toISOString(),updatedAt:r.updated_at.toISOString(),
  lines:(await lines(c,r.id)).map(l=>({unitId:l.public_unit_id,name:l.item_name,unitLabel:l.unit_label,quantity:l.quantity,unitPriceMinor:Number(l.unit_price_minor),lineTotalMinor:Number(l.line_total_minor)})),
- fulfillment:"PICKUP_REQUEST",stockReserved:active,stockHoldExpiresAt:r.stock_hold_expires_at?.toISOString()??null,paymentEnabled:false,finalTotalConfirmed:!!completion,...(completion?{collection:{method:"CASH",amountMinor:Number(completion.amount_minor),receivedAt:completion.received_at.toISOString()}}:{})};
+ fulfillment:"PICKUP_REQUEST",stockReserved:active,stockHoldExpiresAt:r.stock_hold_expires_at?.toISOString()??null,paymentEnabled:false,finalTotalConfirmed:!!completion,...(completion?{collection:{method:"CASH",amountMinor:Number(completion.amount_minor),receivedAt:completion.received_at.toISOString()},...(merchantView?{merchantSaleId:completion.sale_id}:{})}:{})};
 }
 async function fetchOrder(c:DatabaseClient,oid:string,filter:string,params:string[],lock=false){
  const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE r.id=$1 AND "+filter+(lock?" FOR UPDATE OF r":""),[oid,...params]);
@@ -112,7 +112,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
  app.get(merchantPath,(req,reply)=>handle(req,reply,async(c,a)=>{
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
   const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE business_id=$1 AND branch_id=$2 ORDER BY (state='REQUESTED' AND expires_at>now()) DESC,created_at DESC,id DESC LIMIT 50",[b,br]);
-  return {requests:await Promise.all(r.rows.map(x=>view(c,x))),stockHoldsEnabled:false,cashCollectionEnabled:process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED==="true"};
+  return {requests:await Promise.all(r.rows.map(x=>view(c,x,true))),stockHoldsEnabled:false,cashCollectionEnabled:process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED==="true"};
  }));
  app.get(merchantPath+"/summary",(req,reply)=>handle(req,reply,async(c,a)=>{
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
@@ -152,7 +152,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   if(r.state==="COMPLETED"&&r.revision===expected+1){
    const prior=await c.query<{sale_id:string;amount_minor:string}>("SELECT sale_id,amount_minor FROM marketplace_pickup_completions WHERE request_id=$1 AND business_id=$2 AND branch_id=$3",[r.id,b,br]);
    if(!prior.rows[0]||Number(prior.rows[0].amount_minor)!==total)throw conflict();
-   return {request:await view(c,r),saleId:prior.rows[0].sale_id,replayed:true};
+   return {request:await view(c,r,true),saleId:prior.rows[0].sale_id,replayed:true};
   }
   if(r.state!=="ACKNOWLEDGED"||r.revision!==expected||r.expired||!r.stock_hold_expires_at)throw conflict();
   const s=await liveStore(c,r.storefront_id);if(s.currency_code.trim()!==r.currency_code.trim())throw conflict();
@@ -179,7 +179,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   if(sale.idempotentReplay||sale.status!=="COMPLETED"||sale.totalMinor!==total)throw conflict();
   await c.query("INSERT INTO marketplace_pickup_completions(request_id,business_id,branch_id,sale_id,amount_minor,actor_user_id,received_at) VALUES($1,$2,$3,$4,$5,$6,$7)",[r.id,b,br,sale.saleId,total,a.userId,updated.updated_at]);
   await audit(c,updated,a);
-  return {request:await view(c,updated),saleId:sale.saleId,replayed:false};
+  return {request:await view(c,updated,true),saleId:sale.saleId,replayed:false};
  }));
 
  app.post<{Params:{requestId:string}}>(merchantPath+"/:requestId/reserve",{bodyLimit:1024},(req,reply)=>handle(req,reply,async(c,a)=>{

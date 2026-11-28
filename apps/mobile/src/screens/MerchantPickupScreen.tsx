@@ -5,6 +5,7 @@ import type {MobileApiClient} from "../api-client";
 import {Button} from "../components/Button";
 import {Card} from "../components/Card";
 import {Banner} from "../components/Banner";
+import {PdfDeliveryPanel} from "./PdfDeliveryPanel";
 import {colors,spacing,typography} from "../theme";
 type Decision="ACKNOWLEDGED"|"DECLINED"|"RESERVE"|"COMPLETE_CASH";
 type Props={api:MobileApiClient;userId:string;businessId:string;branchId:string;role:string;online:boolean;onBack:()=>void};
@@ -13,6 +14,7 @@ const stateLabel={REQUESTED:"Awaiting review",ACKNOWLEDGED:"Acknowledged",DECLIN
 export function MerchantPickupScreen({api,userId,businessId,branchId,role,online,onBack}:Props){
  const [data,setData]=useState<PickupRequestList|null>(null),[selected,setSelected]=useState<{request:PickupRequest;decision:Decision}|null>(null);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const [receipt,setReceipt]=useState<string|null>(null);
  const [cash,setCash]=useState("");const cashValid=selected?.decision==="COMPLETE_CASH"&&pickupCashMinor(cash)===selected.request.subtotalMinor;
  const lock=useRef(false),generation=useRef(0),live=useRef(true),connected=useRef(online);connected.current=online;
  async function refresh(){
@@ -22,7 +24,7 @@ export function MerchantPickupScreen({api,userId,businessId,branchId,role,online
   catch(e){if(live.current&&seq===generation.current){setData(null);setError(e instanceof Error?e.message:"Inbox unavailable");}}
   finally{if(live.current&&seq===generation.current)setLoading(false);}
  }
- useEffect(()=>{live.current=true;setData(null);setSelected(null);if(online&&role==="OWNER")void refresh();return()=>{live.current=false;generation.current++;};},[api,userId,businessId,branchId,role,online]);
+ useEffect(()=>{live.current=true;setData(null);setSelected(null);setReceipt(null);if(online&&role==="OWNER")void refresh();return()=>{live.current=false;generation.current++;};},[api,userId,businessId,branchId,role,online]);
  async function confirm(){
   if(!selected||role!=="OWNER"||!connected.current||!live.current||lock.current)return;
   if(selected.decision==="COMPLETE_CASH"&&!cashValid){setError("Enter the exact cash received.");return;}
@@ -48,11 +50,13 @@ export function MerchantPickupScreen({api,userId,businessId,branchId,role,online
    {r.stockReserved&&r.stockHoldExpiresAt?<Banner tone="info" message={"Stock held until "+new Date(r.stockHoldExpiresAt).toLocaleString()}/>:r.stockHoldExpiresAt&&r.state!=="COMPLETED"?<Text style={styles.meta}>Stock hold ended</Text>:null}
    {r.lines.map(l=><Text key={l.unitId} style={styles.name}>{l.name} · {l.unitLabel} × {l.quantity}</Text>)}
    <View style={styles.actions}>
+    {r.state==="COMPLETED"&&r.merchantSaleId?<Button variant="secondary" size="compact" accessibilityLabel={"Receipt for "+r.id.slice(0,8)} onPress={()=>setReceipt(old=>old===r.id?null:r.id)}>{receipt===r.id?"Hide receipt":"View receipt"}</Button>:null}
     {data.cashCollectionEnabled&&r.state==="ACKNOWLEDGED"&&r.stockReserved&&r.subtotalMinor>0?<Button size="compact" disabled={busy||loading} accessibilityLabel="Record cash collection" onPress={()=>{setCash("");setSelected({request:r,decision:"COMPLETE_CASH"});}}>Record cash collection</Button>:null}
     {r.state==="REQUESTED"?<Button variant="primary" size="compact" disabled={busy||loading} accessibilityLabel={"Acknowledge "+r.id.slice(0,8)} onPress={()=>setSelected({request:r,decision:"ACKNOWLEDGED"})}>Acknowledge</Button>:null}
     {data.stockHoldsEnabled&&r.state==="ACKNOWLEDGED"&&!r.stockHoldExpiresAt?<Button size="compact" disabled={busy||loading} accessibilityLabel={"Hold stock "+r.id.slice(0,8)} onPress={()=>setSelected({request:r,decision:"RESERVE"})}>Hold stock</Button>:null}
     {["REQUESTED","ACKNOWLEDGED"].includes(r.state)?<Button variant="secondary" size="compact" disabled={busy||loading} accessibilityLabel={"Decline "+r.id.slice(0,8)} onPress={()=>setSelected({request:r,decision:"DECLINED"})}>Decline</Button>:null}
    </View>
+   {receipt===r.id&&r.state==="COMPLETED"&&r.merchantSaleId?<><Text style={styles.meta} selectable>Receipt {r.merchantSaleId.slice(0,8).toUpperCase()}</Text><PdfDeliveryPanel key={r.merchantSaleId} api={api} kind="receipt" businessId={businessId} branchId={branchId} id={r.merchantSaleId} online={online}/></>:null}
   </Card>):data&&!loading?<Text style={styles.meta}>No customer requests.</Text>:null}
   {selected?<Card padding="comfortable"><Text style={styles.heading}>{selected.decision==="COMPLETE_CASH"?"Confirm cash physically received":selected.decision==="RESERVE"?"Hold tracked stock for up to 30 minutes?":selected.decision==="DECLINED"?"Decline this request?":"Acknowledge this request?"}</Text><Text style={styles.meta}>Request {selected.request.id.slice(0,8)}. {selected.decision==="COMPLETE_CASH"?"This records cash already received and posts a POS sale only after final stock and price checks. No electronic payment.":"This does not confirm payment or a completed sale."}</Text>
    {selected.decision==="COMPLETE_CASH"?<><Text style={styles.name}>Amount due: {money(selected.request.subtotalMinor,selected.request.currencyCode)}</Text><TextInput accessibilityLabel="Cash received" keyboardType="decimal-pad" value={cash} onChangeText={setCash} editable={!busy} placeholder="Cash received" style={styles.cashInput}/></>:null}
