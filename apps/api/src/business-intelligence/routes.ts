@@ -14,7 +14,7 @@ import { unsupportedBranchRanking } from "./question-periods.js";
 import { resolveBusinessFollowUp } from "./question-followups.js";
 import { classifyBusinessQuestion } from "./question-service.js";
 import { listBusinessNotifications, acknowledgeBusinessNotification, BusinessNotificationError } from "./notification-service.js";
-import { listBusinessEventFeed, readInternalFeedDeliveryStatus } from "../commerce/internal-event-feed.js";
+import { listBusinessEventFeed, readInternalFeedDeliveryStatus,listInternalFeedReview,requeueInternalFeedReview } from "../commerce/internal-event-feed.js";
 import type { BusinessNotificationKind } from "@tradeos/contracts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,6 +53,20 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
     }catch(error){
       return sendBusinessIntelligenceError(request,reply,error,"BUSINESS_ACTIVITY_STATUS_READ_FAILED");
     }
+  });
+
+  app.get<{Querystring:Query}>("/v1/intelligence/activity-feed/review",async(request,reply)=>{
+    try{
+      const scope=await ownerAutomationScope(pool,request.headers.authorization,request.query);
+      return reply.header("Cache-Control","private, no-store, max-age=0").send(await listInternalFeedReview(pool,scope));
+    }catch(error){return sendBusinessIntelligenceError(request,reply,error,"EVENT_REVIEW_READ_FAILED");}
+  });
+  app.post<{Querystring:Query;Params:{eventId:string};Body:{reason?:unknown}}>("/v1/intelligence/activity-feed/review/:eventId/requeue",async(request,reply)=>{
+    try{
+      const scope=await ownerAutomationScope(pool,request.headers.authorization,request.query);
+      const eventId=validUuid(request.params.eventId,"eventId");
+      return reply.header("Cache-Control","private, no-store, max-age=0").send(await requeueInternalFeedReview(pool,{...scope,eventId,reason:request.body?.reason}));
+    }catch(error){return sendBusinessIntelligenceError(request,reply,error,"EVENT_REQUEUE_FAILED");}
   });
 
   app.get<{ Querystring: Query }>("/v1/intelligence/notifications", async (request, reply) => {
