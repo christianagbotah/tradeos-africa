@@ -76,6 +76,7 @@ jobs:
           TRADEOS_MARKETPLACE_ENABLED: "true"
           TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
           TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED: "true"
+          TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED: "true"
         run: |
           pnpm --filter @tradeos/api dev &
           API_PID=$!
@@ -1167,11 +1168,27 @@ jobs:
                 await assertCleanBody(p,"pickup-"+label+"-"+width);
                 await p.screenshot({path:EVIDENCE+"/pickup-"+label+"-"+width+".png",fullPage:true});screenshotCount++;
               }
-              await panel.getByRole("button",{name:"Cancel request",exact:true}).click();
-              await panel.getByText(/Cancelled ·/).waitFor({timeout:15000});
-              await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
-              await card.getByText("CANCELLED",{exact:true}).waitFor();
-              await card.getByText("Stock hold ended",{exact:true}).waitFor();
+              if(width===390){
+                await panel.getByRole("button",{name:"Cancel request",exact:true}).click();
+                await panel.getByText(/Cancelled ·/).waitFor({timeout:15000});
+                await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
+                await card.getByText("CANCELLED",{exact:true}).waitFor();
+                await card.getByText("Stock hold ended",{exact:true}).waitFor();
+              }else{
+                await card.getByRole("button",{name:"Record cash collection",exact:true}).click();
+                const confirmation=owner.getByRole("region",{name:"Confirm decision"});
+                const cash=confirmation.getByRole("textbox",{name:"Cash received"});
+                const confirm=confirmation.getByRole("button",{name:"Confirm received cash and post sale"});
+                await cash.fill("70");
+                if(!await confirm.isDisabled())throw Error("Incorrect cash amount can be confirmed");
+                await cash.fill("72.00");await confirm.click();
+                await card.getByText("COMPLETED",{exact:true}).waitFor({timeout:20000});
+                await owner.getByText(/Cash collection recorded in POS/).waitFor();
+                await panel.getByRole("button",{name:"Refresh requests",exact:true}).click();
+                await panel.getByText(/Collected ·/).waitFor();
+                await panel.getByText(/Merchant recorded cash collection of ₵72.00/).waitFor();
+                if(await panel.getByRole("button",{name:"Cancel request",exact:true}).count())throw Error("Completed request can still be cancelled");
+              }
             }catch(err){failures.push("pickup-flow-"+width+": "+err.message);}
             finally{if(rivalRequestId&&rivalToken){await buyer.request.post(WEB+"/v1/marketplace/pickup-requests/"+rivalRequestId+"/cancel",{headers:{Authorization:"Bearer "+rivalToken},data:{expectedRevision:1}}).catch(()=>{});}await buyerCtx.close();await ownerCtx.close();}
           }
