@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from "react";
-import {AccessibilityInfo,ActivityIndicator,Animated,Pressable,ScrollView,StyleSheet,Text,View} from "react-native";
+import {AccessibilityInfo,ActivityIndicator,Animated,Image,Pressable,ScrollView,StyleSheet,Text,View} from "react-native";
 import * as Crypto from "expo-crypto";
 import {MobileApiError,type MobileApiClient,type MobileDocument,type MobileDocumentSummary,type MobileCatalogItem} from "../api-client";
 import {buildDocumentInput,canReadDocuments,canWriteDocuments,canCancelDocuments,documentMatchesScope,editDocumentDraft,reconcileDocuments,type DocumentDraft} from "../document-workspace";
@@ -11,7 +11,7 @@ import {Banner} from "../components/Banner";
 import {formatMoney} from "../lib/format";
 import type {MobileActionFeedback} from "../action-feedback";
 import {colors,spacing,typography} from "../theme";
-type Props={api:Pick<MobileApiClient,"getDocuments"|"getDocument"|"getCatalog"|"saveDocument"|"changeDocumentStatus"|"downloadDocumentPdf">;businessId:string;branchId:string;role:string;online:boolean;currencyCode:string;onFeedback:(feedback:MobileActionFeedback)=>void;onBack:()=>void};
+type Props={api:Pick<MobileApiClient,"getDocuments"|"getDocument"|"getCatalog"|"saveDocument"|"changeDocumentStatus"|"downloadDocumentPdf"|"managedMediaUrl">;businessId:string;branchId:string;role:string;online:boolean;currencyCode:string;onFeedback:(feedback:MobileActionFeedback)=>void;onBack:()=>void};
 export function DocumentsScreen({api,businessId,branchId,role,online,currencyCode,onFeedback,onBack}:Props){
  const read=canReadDocuments(role),write=canWriteDocuments(role);
  const [rows,setRows]=useState<MobileDocumentSummary[]>([]),[catalog,setCatalog]=useState<MobileCatalogItem[]>([]);
@@ -95,7 +95,7 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
     <Button variant="secondary" disabled={busy} accessibilityLabel="Close draft" onPress={()=>{setDraft(null);setUncertain(false);void refresh();}}>Close draft</Button>
   </Card>:null}
   {selected&&!draft?<Animated.View key={selected.id} onLayout={event=>{if(saved?.id===selected.id){const y=event.nativeEvent.layout.y;requestAnimationFrame(()=>scroll.current?.scrollTo({y:Math.max(0,y-spacing.s2),animated:!reduceMotion}));}}} style={saved?.id===selected.id?{borderWidth:2,borderRadius:16,borderColor:colors.positive,backgroundColor:pulse.interpolate({inputRange:[0,1],outputRange:[colors.canvas,colors.positiveSoft]})}:undefined}><Card style={[styles.card,saved?.id===selected.id?{backgroundColor:"transparent"}:undefined]}>
-    <View style={styles.row}><Text style={[styles.heading,styles.flex]}>{selected.documentNumber}</Text><Button variant="secondary" size="compact" disabled={busy} accessibilityLabel="Close document" onPress={()=>{setSelected(null);setAction(null);}}>Close</Button></View>
+    <View style={styles.row}><Text style={[styles.heading,styles.flex]}>{selected.documentNumber}</Text>{api.managedMediaUrl(selected.companyLogoUrl)?<Image source={{uri:api.managedMediaUrl(selected.companyLogoUrl)!}} style={{width:88,height:56}} resizeMode="contain" accessibilityLabel="Company logo"/>:null}<Button variant="secondary" size="compact" disabled={busy} accessibilityLabel="Close document" onPress={()=>{setSelected(null);setAction(null);}}>Close</Button></View>
     {saved?.id===selected.id?<Text accessibilityLiveRegion="polite" style={styles.saved}>{saved.created?"Just created":"Just updated"}</Text>:null}
     <Text style={styles.muted}>{selected.kind} · {selected.status} · {selected.customerName}</Text>
     {selected.lines.map(l=><View key={l.id} style={styles.row}><View style={styles.flex}><Text style={styles.heading}>{l.itemName}</Text><Text style={styles.muted}>{l.quantity} {l.saleUnitCode} @ {formatMoney(l.unitNetMinor,selected.currencyCode)}</Text></View><Text style={styles.heading}>{formatMoney(l.lineTotalMinor,selected.currencyCode)}</Text></View>)}
