@@ -36,6 +36,50 @@ try{
    await oil.waitFor({timeout:20000});
    if(!await oil.isDisabled()||!await eggs.isDisabled())throw Error("Out-of-stock or held egg tray is orderable");
    await page.screenshot({path:join(output,"demo-grocery-"+width+".png"),fullPage:true});
+   const quotes=page.getByRole("region",{name:"Delivery quotations",exact:true});
+   const locality=width===390?"Demo Madina":"Demo Adenta";
+   const rice=quotes.getByLabel("Delivery quantity for Rice 5kg bag",{exact:true});
+   await rice.waitFor({timeout:20000});
+   if(!await quotes.getByLabel("Delivery quantity for Cooking oil 1L",{exact:true}).isDisabled())throw Error("Sold-out item is available for enquiry");
+   await rice.fill("2");
+   await quotes.getByLabel("Destination community",{exact:true}).fill(locality);
+   const submit=quotes.getByRole("button",{name:"Request delivery quotation",exact:true});
+   if(!await submit.isDisabled())throw Error("Quote consent bypass");
+   await quotes.getByRole("checkbox").check();
+   await submit.click();
+   const requested=quotes.getByRole("article").filter({hasText:locality});
+   await requested.getByText("Awaiting quotation",{exact:true}).waitFor({timeout:20000});
+   await requested.getByText("Listed subtotal: ₵144.00",{exact:true}).waitFor();
+   const merchantCtx=await browser.newContext({viewport:{width,height:900}});
+   try{
+    const merchant=await merchantCtx.newPage();
+    await merchant.goto(web+"/",{waitUntil:"domcontentloaded"});
+    await merchant.locator(".tos-input").first().fill("vendor.groceries@marketplace-demo.test",{timeout:30000});
+    await merchant.locator('input[type="password"]').fill(password);
+    await merchant.locator('button[type="submit"]').click();
+    await merchant.waitForURL("**/dashboard",{timeout:30000});
+    await merchant.goto(web+"/marketplace/delivery-quotes",{waitUntil:"domcontentloaded"});
+    const card=merchant.getByRole("article").filter({has:merchant.getByRole("heading",{name:locality,exact:true})});
+    await card.getByRole("button",{name:"Prepare estimate",exact:true}).click({timeout:30000});
+    const editor=merchant.getByRole("region",{name:"Confirm delivery quotation"});
+    await editor.getByLabel("Estimated delivery fee",{exact:true}).fill("12.50");
+    await editor.getByText("Estimated subtotal with delivery: ₵156.50",{exact:true}).waitFor();
+    await editor.getByRole("button",{name:"Send estimate",exact:true}).click();
+    await card.getByText("Estimate sent",{exact:true}).waitFor({timeout:20000});
+    if(await merchant.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Merchant quotation overflow");
+    await merchant.screenshot({path:join(output,"demo-merchant-quote-"+width+".png"),fullPage:true});
+   }finally{await merchantCtx.close();}
+   await quotes.getByRole("button",{name:"Refresh quotations",exact:true}).click();
+   await requested.getByText("Estimate received",{exact:true}).waitFor({timeout:20000});
+   await requested.getByText("Estimated subtotal with delivery: ₵156.50",{exact:true}).waitFor();
+   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Customer quotation overflow");
+   await page.screenshot({path:join(output,"demo-customer-quote-"+width+".png"),fullPage:true});
+   page.once("dialog",dialog=>dialog.accept());
+   await requested.getByRole("button",{name:"Cancel quotation",exact:true}).click();
+   await requested.getByText("Cancelled",{exact:true}).waitFor({timeout:20000});
+   await panel.getByRole("button",{name:"Sign out / sign in again",exact:true}).click();
+   await panel.getByRole("heading",{name:"Customer sign in",exact:true}).waitFor({timeout:20000});
+   if(await quotes.getByRole("article").count())throw Error("Quotation history leaked after sign-out");
   }finally{await ctx.close();}
  }
  for(const [email,heading] of [["courier.owner@marketplace-demo.test","Delivery personnel"],["rider.kofi@marketplace-demo.test","My delivery availability"]]){
