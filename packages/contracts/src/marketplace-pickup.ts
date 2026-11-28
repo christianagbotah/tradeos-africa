@@ -5,6 +5,11 @@ export function parseMarketplaceStockChanges(value:unknown):MarketplaceStockChan
  return value.filter((v):v is MarketplaceStockChange=>!!v&&typeof v==="object"&&typeof v.unitId==="string"&&Number.isInteger(v.availableQuantity)&&v.availableQuantity>=0&&v.availableQuantity<=99&&(v.reason==="UNVERIFIED"||v.reason==="INSUFFICIENT_STOCK"));
 }
 export function pickupQuantityLimit(value:number|null|undefined){return typeof value==="number"&&Number.isSafeInteger(value)?Math.max(0,Math.min(99,value)):0;}
+/** The public limit is capped at 99 per line, not a disclosed physical balance. */
+export function pickupAvailabilityLabel(value:number|null|undefined):string{
+ const limit=pickupQuantityLimit(value);
+ return value==null?"Availability unverified":limit===0?"Out of stock":limit===99?"99+ available (max 99 per request)":limit+" available";
+}
 export function reconcilePickupQuantities<T extends {unitId:string;quantity:number;maxQuantity:number}>(lines:T[],changes:MarketplaceStockChange[]){
  const limits=new Map(changes.map(c=>[c.unitId,c.availableQuantity]));
  return lines.map(l=>limits.has(l.unitId)?{...l,maxQuantity:limits.get(l.unitId)!,quantity:Math.min(l.quantity,limits.get(l.unitId)!)}:l).filter(l=>l.quantity>0);
