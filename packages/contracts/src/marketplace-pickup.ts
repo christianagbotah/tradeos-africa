@@ -35,3 +35,35 @@ export interface PickupRequestInput {
 export interface PickupRequestResponse {request:PickupRequest;replayed?:boolean;saleId?:string}
 export interface PickupRequestList {requests:PickupRequest[];stockHoldsEnabled?:boolean;cashCollectionEnabled?:boolean}
 export interface PickupRequestSummary {businessId:string;branchId:string;pendingCount:number;checkedAt:string}
+
+/** Durable retry journal: only public listing IDs, quantities and prices.
+ * Never persist a login token, name, email, phone or internal merchant ID.
+ * A fresh retry requires explicit user action; old entries are lookup-only.
+ */
+export interface PickupRecoveryRecord {version:1;createdAt:number;input:PickupRequestInput}
+const pickupUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function pickupRecoveryKey(userId:string):string{
+ if(!pickupUuid.test(userId))throw Error("Invalid pickup recovery account");
+ return "tradeos.pickup-recovery.v1."+userId.toLowerCase();
+}
+export function decodePickupRecovery(raw:string|null):PickupRecoveryRecord|null{
+ if(raw===null)return null;
+ if(raw.length>8192)throw Error("Pickup recovery record is invalid");
+ let value:unknown;try{value=JSON.parse(raw);}catch{throw Error("Pickup recovery record is invalid");}
+ const record=value as Partial<PickupRecoveryRecord>|null;
+ const input=record?.input;
+ if(!record||record.version!==1||!Number.isSafeInteger(record.createdAt)||record.createdAt!<=0||!input||
+  typeof input.storefrontId!=="string"||!pickupUuid.test(input.storefrontId)||typeof input.clientRequestId!=="string"||!pickupUuid.test(input.clientRequestId)||
+  typeof input.currencyCode!=="string"||!/^[A-Z]{3}$/.test(input.currencyCode)||!Array.isArray(input.lines)||input.lines.length<1||input.lines.length>20)throw Error("Pickup recovery record is invalid");
+ const lines=input.lines.map(l=>{
+  if(!l||typeof l.unitId!=="string"||!pickupUuid.test(l.unitId)||!Number.isSafeInteger(l.quantity)||l.quantity<1||l.quantity>99||!Number.isSafeInteger(l.expectedPriceMinor)||l.expectedPriceMinor<0)throw Error("Pickup recovery line is invalid");
+  return {unitId:l.unitId,quantity:l.quantity,expectedPriceMinor:l.expectedPriceMinor};
+ });
+ if(new Set(lines.map(l=>l.unitId.toLowerCase())).size!==lines.length||lines.reduce((n,l)=>n+l.quantity,0)>200||
+  !Number.isSafeInteger(lines.reduce((n,l)=>n+l.quantity*l.expectedPriceMinor,0)))throw Error("Pickup recovery total is invalid");
+ return {version:1,createdAt:record.createdAt!,input:{storefrontId:input.storefrontId,clientRequestId:input.clientRequestId,currencyCode:input.currencyCode,lines}};
+}
+export function pickupRetryFresh(record:PickupRecoveryRecord,now=Date.now()):boolean{
+ return Number.isSafeInteger(now)&&now>=record.createdAt&&now-record.createdAt<30*60*1000;
+}
+export interface PickupRecoveryResponse {request:PickupRequest|null}
