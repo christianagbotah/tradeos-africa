@@ -457,3 +457,74 @@ describe("delivery quote enquiries remain separate from orders",()=>{
   }finally{if(before===undefined)delete process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED;else process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED=before;}
  },30000);
 });
+
+
+describe("delivery order requests share stock with pickup and POS",()=>{
+ it("requires exact estimate consent, atomically competes for availability and releases holds without posting money",async()=>{
+  const flags=["TRADEOS_MARKETPLACE_ENABLED","TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED","TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED","TRADEOS_MARKETPLACE_DELIVERY_ORDER_REQUESTS_ENABLED"] as const;
+  const before=flags.map(k=>process.env[k]);
+  try{
+   for(const k of flags)process.env[k]="true";
+   const qp="/v1/marketplace/delivery-quotes",qm="/v1/marketplace/merchant/delivery-quotes",op="/v1/marketplace/delivery-order-requests",om="/v1/marketplace/merchant/delivery-order-requests";
+   const buyer=async()=>{const tag=randomUUID(),r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic delivery buyer",email:tag+"@tradeos.test",password,platform:"WEB",deviceKey:tag,appVersion:"test"}});expect(r.statusCode,r.body).toBe(201);return {authorization:"Bearer "+r.json().session.accessToken};};
+   const customer=await buyer(),other=await buyer(),third=await buyer(),a=await merchant(),b=await merchant(),reviewer=await admin("SUPER_ADMIN");
+   delete process.env.TRADEOS_MARKETPLACE_DELIVERY_ORDER_REQUESTS_ENABLED;
+   expect((await app.inject({method:"GET",url:op,headers:customer})).statusCode).toBe(404);
+   expect((await app.inject({method:"GET",url:"/v1/marketplace/delivery-order-capabilities"})).json()).toMatchObject({deliveryOrderRequestsEnabled:false,paymentEnabled:false,dispatchEnabled:false});
+   process.env.TRADEOS_MARKETPLACE_DELIVERY_ORDER_REQUESTS_ENABLED="true";
+   const tracked=await app.inject({method:"POST",url:"/v1/catalog/items",headers:a.headers,payload:{businessId:a.businessId,name:"Synthetic delivery inventory",kind:"PRODUCT",trackStock:true,stockUnitCode:"piece",units:[{code:"piece",label:"Piece",canSell:true,canStock:true,canPurchase:true,defaultSalePriceMinor:1000}],openingStock:{branchId:a.branchId,quantity:5}}});
+   expect(tracked.statusCode,tracked.body).toBe(201);const item=tracked.json().item.id;
+   const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic shared inventory shop",category:"FOOD",locality:"QA community",description:"Shared stock fixture",pickup:true,delivery:true,visit:false,units:[{itemId:item,unitCode:"piece"}],submitForReview:true}});
+   expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
+   const review=await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic stock fixture reviewed"}});
+   expect(review.statusCode,review.body).toBe(200);
+   const detail=async()=>(await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json(),unitId=(await detail()).units[0].id;
+   const line={unitId,quantity:4,expectedPriceMinor:1000};
+   async function estimate(headers:typeof customer){
+    const req=await app.inject({method:"POST",url:qp,headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",destinationLocality:"Madina",shareLocalityConsent:true,lines:[line]}});
+    expect(req.statusCode,req.body).toBe(200);const q=req.json().quote;
+    const answer=await app.inject({method:"POST",url:qm+"/"+q.id+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"QUOTED",deliveryMinor:500}});
+    expect(answer.statusCode,answer.body).toBe(200);
+    return {quoteId:q.id,expectedQuoteRevision:2,clientRequestId:randomUUID(),currencyCode:"GHS",expectedEstimateMinor:4500,confirmEstimateAndTemporaryHold:true};
+   }
+   const one=await estimate(customer),two=await estimate(other);
+   const submit=(payload:unknown,headers=customer)=>app.inject({method:"POST",url:op,headers,payload});
+   expect((await submit({...one,confirmEstimateAndTemporaryHold:false})).statusCode).toBe(400);
+   expect((await submit({...one,expectedEstimateMinor:1})).statusCode).toBe(409);
+   expect((await submit(one,other)).statusCode).toBe(404);
+   expect((await detail()).units[0].availableQuantity).toBe(5);
+   const contested=await Promise.all([submit(one),submit(two,other)]);
+   expect(contested.map(r=>r.statusCode).sort()).toEqual([200,409]);
+   const winning=contested[0]!.statusCode===200?0:1,winningHeaders=winning===0?customer:other,losingHeaders=winning===0?other:customer,winningInput=winning===0?one:two,losingInput=winning===0?two:one;
+   const order=contested[winning]!.json().order;
+   expect(order).toMatchObject({state:"REQUESTED",quoteId:winningInput.quoteId,acceptedEstimateMinor:4500,stockReserved:true,finalTotalConfirmed:false,merchantConfirmed:false,dispatchEnabled:false,paymentEnabled:false});
+   const repeated=await submit(winningInput,winningHeaders);expect(repeated.statusCode,repeated.body).toBe(200);expect(repeated.json()).toMatchObject({order:{id:order.id},replayed:true});
+   expect((await submit({...winningInput,clientRequestId:randomUUID()},winningHeaders)).statusCode).toBe(409);
+   const lookup=op+"/by-client-request/"+winningInput.clientRequestId;
+   expect((await app.inject({method:"GET",url:lookup,headers:winningHeaders})).json()).toMatchObject({order:{id:order.id}});
+   expect((await app.inject({method:"GET",url:lookup,headers:losingHeaders})).json()).toMatchObject({order:null});
+   expect((await app.inject({method:"GET",url:om+a.scope,headers:b.headers})).statusCode).toBe(403);
+   expect((await app.inject({method:"GET",url:om+a.scope,headers:a.headers})).json().orders).toHaveLength(1);
+   expect((await detail()).units[0].availableQuantity).toBe(1);
+   const held=async()=>Number((await pool.query("SELECT marketplace_active_stock_holds($1,$2,$3,'piece') AS n",[a.businessId,a.branchId,item])).rows[0].n);
+   expect(await held()).toBe(4);
+   const pickup=()=>app.inject({method:"POST",url:"/v1/marketplace/pickup-requests",headers:third,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines:[{...line,quantity:2}]}});
+   expect((await pickup()).statusCode).toBe(409);
+   await expect(pool.query("INSERT INTO inventory_movements(business_id,branch_id,item_id,stock_unit_code,quantity_delta,location_type,reason,reference_type,reference_id,idempotency_key,occurred_at) VALUES($1,$2,$3,'piece',-2,'AVAILABLE','ADJUSTMENT','TEST',$4,$5,now())",[a.businessId,a.branchId,item,randomUUID(),randomUUID()])).rejects.toMatchObject({code:"23514",constraint:"marketplace_stock_hold_guard"});
+   await expect(pool.query("UPDATE catalog_items SET is_active=false WHERE id=$1",[item])).rejects.toMatchObject({code:"23514",constraint:"marketplace_stock_basis_guard"});
+   await expect(pool.query("UPDATE marketplace_delivery_quote_lines SET quantity=1,line_total_minor=1000 WHERE request_id=$1",[winningInput.quoteId])).rejects.toMatchObject({code:"23514"});
+   expect((await app.inject({method:"POST",url:qp+"/"+winningInput.quoteId+"/cancel",headers:winningHeaders,payload:{expectedRevision:2}})).statusCode).toBe(409);
+   const cancel=()=>app.inject({method:"POST",url:op+"/"+order.id+"/cancel",headers:winningHeaders,payload:{expectedRevision:1}});
+   expect((await app.inject({method:"POST",url:op+"/"+order.id+"/cancel",headers:losingHeaders,payload:{expectedRevision:1}})).statusCode).toBe(404);
+   const cancelled=await Promise.all([cancel(),cancel()]);expect(cancelled.map(r=>r.statusCode)).toEqual([200,200]);expect(cancelled[0]!.json().order).toMatchObject({state:"CANCELLED",stockReserved:false,revision:2});
+   expect(await held()).toBe(0);expect((await detail()).units[0].availableQuantity).toBe(5);
+   const reservedPickup=await pickup();expect(reservedPickup.statusCode,reservedPickup.body).toBe(200);expect(await held()).toBe(2);
+   expect((await submit(losingInput,losingHeaders)).statusCode).toBe(409);
+   const released=await app.inject({method:"POST",url:"/v1/marketplace/pickup-requests/"+reservedPickup.json().request.id+"/cancel",headers:third,payload:{expectedRevision:1}});expect(released.statusCode,released.body).toBe(200);expect(await held()).toBe(0);
+   const second=await submit(losingInput,losingHeaders);expect(second.statusCode,second.body).toBe(200);expect(await held()).toBe(4);
+   const declined=await app.inject({method:"POST",url:om+"/"+second.json().order.id+"/decline"+a.scope,headers:a.headers,payload:{expectedRevision:1}});expect(declined.statusCode,declined.body).toBe(200);expect(declined.json().order).toMatchObject({state:"DECLINED",stockReserved:false});expect(await held()).toBe(0);
+   expect((await pool.query("SELECT state FROM marketplace_delivery_order_events WHERE order_id=$1 ORDER BY revision",[order.id])).rows.map(r=>r.state)).toEqual(["REQUESTED","CANCELLED"]);
+   for(const table of ["sales","payments","cashbook_entries"])expect((await pool.query("SELECT count(*)::int AS n FROM "+table+" WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
+  }finally{for(const [i,k] of flags.entries()){const v=before[i];if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+ },30000);
+});
