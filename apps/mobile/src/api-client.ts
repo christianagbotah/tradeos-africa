@@ -176,7 +176,7 @@ export class SessionExpiredError extends MobileApiError {
   }
 }
 
-import type {MarketplaceSearchResponse,MarketplaceDetailResponse} from "@tradeos/contracts";
+import type {MarketplaceSearchResponse,MarketplaceDetailResponse,PickupRequestInput,PickupRequestList,PickupRequestResponse} from "@tradeos/contracts";
 
 export class MobileApiClient {
   private readonly baseUrl: string;
@@ -224,6 +224,36 @@ export class MobileApiClient {
     const body=await readJson<T&ApiErrorPayload>(response);
     if(!response.ok)throw apiError(response.status,body);
     return body;
+  }
+
+  pickupCapabilities():Promise<{pickupRequestsEnabled:boolean}>{
+    return this.publicMarketplaceJson("/v1/marketplace/pickup-capabilities");
+  }
+  listPickupRequests(userId:string):Promise<PickupRequestList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests",{method:"GET"});
+  }
+  submitPickupRequest(userId:string,input:PickupRequestInput):Promise<PickupRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests",{method:"POST",body:JSON.stringify(input)});
+  }
+  cancelPickupRequest(userId:string,requestId:string,expectedRevision:number):Promise<PickupRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests/"+encodeURIComponent(requestId)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  // Pin each consumer operation to the already signed-in identity. Never retry a
+  // request using credentials from a changed account or overwrite merchant storage.
+  private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{
+    const session=await this.options.persistence.loadSession();
+    if(!session)throw new SessionExpiredError();
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},session.accessToken);
+    const me=await readJson<MobileMe & ApiErrorPayload>(identity);
+    if(!identity.ok||me.user?.id!==userId)throw new SessionExpiredError();
+    const current=await this.options.persistence.loadSession();
+    if(current?.accessToken!==session.accessToken)throw new SessionExpiredError();
+    const response=await this.fetchAuthorized(path,init,session.accessToken);
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    const after=await this.options.persistence.loadSession();
+    if(after?.accessToken!==session.accessToken||response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
   }
 
   getMe(): Promise<MobileMe> {

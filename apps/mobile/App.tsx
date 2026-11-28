@@ -213,7 +213,8 @@ function MobileWorkspace() {
   const attendantOnly=ready?.membership.role==="POS_ATTENDANT";
   const activeScreen=attendantOnly?"sell":screen;
   const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",providers:"Payment & SMS integrations",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
-  if(consumerMode&&!attendantOnly&&["SIGNED_OUT","NEEDS_BUSINESS","READY"].includes(snapshot.phase))return <SafeAreaView style={[styles.safeArea,styles.workspaceSafeArea]}><StatusBar barStyle="dark-content"/><NearMeScreen api={api} online={snapshot.online===true} onBack={()=>setConsumerMode(false)}/></SafeAreaView>;
+  const consumerUserId=snapshot.bootstrap?.status==="READY"||snapshot.bootstrap?.status==="NEEDS_BUSINESS"?snapshot.bootstrap.user.id:null;
+  if(consumerMode&&!attendantOnly&&["SIGNED_OUT","NEEDS_BUSINESS","READY"].includes(snapshot.phase))return <SafeAreaView style={[styles.safeArea,styles.workspaceSafeArea]}><StatusBar barStyle="dark-content"/><NearMeScreen key={consumerUserId??"guest"} api={api} userId={consumerUserId} online={snapshot.online===true} onBack={()=>setConsumerMode(false)}/></SafeAreaView>;
   return (
     <SafeAreaView style={[styles.safeArea,workspaceReady&&styles.workspaceSafeArea]}
       edges={workspaceReady?["top","left","right"]:["top","left","right","bottom"]}>

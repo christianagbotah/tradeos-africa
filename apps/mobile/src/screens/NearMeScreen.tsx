@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from "react";
+import {NativePickupPanel} from "./NativePickupPanel";
 import {ScrollView,StyleSheet,Text,View,Pressable} from "react-native";
 import {MARKETPLACE_CATEGORIES,type MarketplaceDetailResponse,type PublicStorefront} from "@tradeos/contracts";
 import type {MobileApiClient} from "../api-client";
@@ -10,7 +11,7 @@ import {colors,spacing,radius,typography} from "../theme";
 const categoryLabel=(key:string)=>MARKETPLACE_CATEGORIES.find(([id])=>id===key)?.[1]??"Local business";
 const price=(minor:number,currency:string)=>(currency==="GHS"?"₵":currency+" ")+(minor/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
 const fulfilment=(s:PublicStorefront)=>[s.pickup?"Pickup":null,s.delivery?"Delivery offered":null,s.visit?"Visit":null].filter(Boolean).join(" · ");
-export function NearMeScreen({api,online,onBack}:{api:MobileApiClient;online:boolean;onBack:()=>void}){
+export function NearMeScreen({api,online,onBack,userId}:{api:MobileApiClient;online:boolean;onBack:()=>void;userId:string|null}){
  const [term,setTerm]=useState(""),[locality,setLocality]=useState(""),[category,setCategory]=useState("");
  const [filters,setFilters]=useState({search:"",locality:"",category:""}),[rows,setRows]=useState<PublicStorefront[]>([]),[cursor,setCursor]=useState<string|null>(null);
  const [detail,setDetail]=useState<MarketplaceDetailResponse|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
@@ -64,6 +65,7 @@ export function NearMeScreen({api,online,onBack}:{api:MobileApiClient;online:boo
    {online?rows.map(s=><Card key={s.id} padding="comfortable"><Text style={styles.meta}>{categoryLabel(s.category)} · {s.locality}</Text><Text style={styles.heading}>{s.name}</Text><Text style={styles.body}>{s.description}</Text><Text style={styles.meta}>{fulfilment(s)}</Text><Button variant="secondary" disabled={loading} accessibilityLabel={"View "+s.name} onPress={()=>void open(s)}>View storefront</Button></Card>):null}
    {cursor&&online?<Button variant="secondary" disabled={loading} accessibilityLabel="Load more businesses" onPress={()=>void search(filters,cursor)}>Load more</Button>:null}
   </>}
+  <NativePickupPanel key={userId??"guest"} api={api} userId={userId} online={online} detail={detail} onBack={onBack}/>
  </ScrollView>;
 }
 const styles=StyleSheet.create({
