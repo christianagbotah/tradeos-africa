@@ -1106,6 +1106,7 @@ jobs:
             const buyerCtx=await browser.newContext({viewport:{width,height:900}});
             const ownerCtx=await browser.newContext({storageState:state,viewport:{width,height:900}});
             const buyer=await buyerCtx.newPage(),owner=await ownerCtx.newPage();
+            let rivalRequestId=null,rivalToken=null;
             try{
               await buyer.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
               await buyer.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"}).getByRole("button",{name:"View storefront"}).click({timeout:30000});
@@ -1125,9 +1126,27 @@ jobs:
               await panel.getByLabel("Password",{exact:true}).fill("Synthetic-QA-1234!");
               await panel.getByRole("button",{name:"Create account",exact:true}).click();
               await panel.getByRole("button",{name:"Refresh requests",exact:true}).waitFor();
+              const stores=await (await buyer.request.get(WEB+"/v1/marketplace/storefronts?search="+encodeURIComponent("Synthetic Nearby Grocery"))).json();
+              const store=stores.storefronts.find(x=>x.name==="Synthetic Nearby Grocery");
+              if(!store)throw Error("Missing synthetic storefront");
+              const menu=await (await buyer.request.get(WEB+"/v1/marketplace/storefronts/"+store.id)).json();
+              const rice=menu.units.find(x=>x.name==="Rice 5kg Bag");
+              if(!rice||rice.availableQuantity<2)throw Error("Synthetic stock unavailable");
+              const reg=await buyer.request.post(WEB+"/v1/auth/register",{data:{displayName:"Synthetic competing customer",email:"stock-rival-"+width+"@tradeos.test",password:"Synthetic-QA-1234!",platform:"WEB",deviceKey:"stock-rival-"+width,appVersion:"test"}});
+              if(!reg.ok())throw Error("Rival registration failed "+reg.status());
+              rivalToken=(await reg.json()).session.accessToken;
+              const hold=await buyer.request.post(WEB+"/v1/marketplace/pickup-requests",{headers:{Authorization:"Bearer "+rivalToken},data:{storefrontId:store.id,clientRequestId:require("node:crypto").randomUUID(),currencyCode:"GHS",lines:[{unitId:rice.id,quantity:rice.availableQuantity-1,expectedPriceMinor:rice.priceMinor}]}});
+              if(!hold.ok())throw Error("Rival reservation failed "+hold.status());
+              rivalRequestId=(await hold.json()).request.id;
+              await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+              await panel.getByRole("alert").filter({hasText:/only 1 available/}).waitFor({timeout:20000});
+              if(await quantity.inputValue()!=="1")throw Error("Stale cart was not corrected to one");
+              await panel.getByText("Listed subtotal: ₵72.00",{exact:true}).waitFor();
               await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
               await panel.getByText(/Request recorded. Stock held temporarily/).waitFor({timeout:20000});
               await panel.getByText(/Stock held until/).waitFor({timeout:20000});
+              await panel.getByText(/Rice 5kg Bag · bag · Out of stock/).waitFor({timeout:15000});
+              if(!await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).isDisabled())throw Error("Sold-out product still orderable");
               const reference=await panel.getByText(/^Request [0-9a-f]{8}/).textContent();
               const prefix=reference.match(/^Request [0-9a-f]{8}/)?.[0];
               if(!prefix)throw Error("Missing request reference");
@@ -1154,7 +1173,7 @@ jobs:
               await card.getByText("CANCELLED",{exact:true}).waitFor();
               await card.getByText("Stock hold ended",{exact:true}).waitFor();
             }catch(err){failures.push("pickup-flow-"+width+": "+err.message);}
-            finally{await buyerCtx.close();await ownerCtx.close();}
+            finally{if(rivalRequestId&&rivalToken){await buyer.request.post(WEB+"/v1/marketplace/pickup-requests/"+rivalRequestId+"/cancel",{headers:{Authorization:"Bearer "+rivalToken},data:{expectedRevision:1}}).catch(()=>{});}await buyerCtx.close();await ownerCtx.close();}
           }
 
 
