@@ -19,6 +19,7 @@ export type MoreScreenProps = {
   onBrowseNearby?:()=>void;
   onGoToPickupRequests?:()=>void;
   onGoToDeliveryQuotes?:()=>void;
+  onGoToDeliveryOrders?:()=>void;
   onGoToDeliveryRoster?:()=>void;
   onGoToWorkspaceSwitch:()=>void;
   onGoToProviders:()=>void;
@@ -41,7 +42,7 @@ export function MoreScreen({
   onSync,
   onRefreshCatalog,
   onGoToNotifications,
-  onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryRoster,
+  onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryOrders,onGoToDeliveryRoster,
   onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToProviders,onGoToWorkspaceSwitch,
   onLogout,
 }: MoreScreenProps) {
@@ -80,6 +81,7 @@ export function MoreScreen({
       </HeroCard>
       {onBrowseNearby?<Button variant="secondary" fullWidth accessibilityLabel="Browse local businesses" onPress={onBrowseNearby}>Explore Near Me</Button>:null}
       {ready.membership.role==="OWNER"&&onGoToPickupRequests?<Button variant="secondary" fullWidth accessibilityLabel="Open customer pickup requests" onPress={onGoToPickupRequests}>Customer pickup requests</Button>:null}
+      {ready.membership.role==="OWNER"&&onGoToDeliveryOrders?<Button variant="secondary" fullWidth accessibilityLabel="Open delivery order requests" onPress={onGoToDeliveryOrders}>Delivery order requests</Button>:null}
       {ready.membership.role==="OWNER"&&onGoToDeliveryQuotes?<Button variant="secondary" fullWidth accessibilityLabel="Open delivery quotations" onPress={onGoToDeliveryQuotes}>Delivery quotations</Button>:null}
       {["OWNER","STAFF"].includes(ready.membership.role)&&onGoToDeliveryRoster?<Button variant="secondary" fullWidth accessibilityLabel="Open delivery personnel" onPress={onGoToDeliveryRoster}>{ready.membership.role==="OWNER"?"Delivery personnel":"My delivery availability"}</Button>:null}
       <Button variant="secondary" fullWidth accessibilityLabel="Switch business or branch" onPress={onGoToWorkspaceSwitch}>Switch business or branch</Button>
