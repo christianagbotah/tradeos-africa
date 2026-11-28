@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {pickupCashMinor,pickupAvailabilityLabel} from "@tradeos/contracts";
+import {pickupCashMinor,pickupAvailabilityLabel,decodePickupRecovery,pickupRecoveryKey,pickupRetryFresh} from "@tradeos/contracts";
 import {afterAll,beforeAll,describe,expect,it} from "vitest";
 import {buildApp} from "../src/app.js";
 import {createPool} from "../src/db.js";
@@ -31,6 +31,21 @@ async function admin(role:"SUPER_ADMIN"|"SUPPORT"){
  const r=await app.inject({method:"POST",url:"/api/admin/session/login",payload:{identifier:email,password,platform:"WEB",deviceKey:tag}});
  expect(r.statusCode,r.body).toBe(200);const raw=r.headers["set-cookie"];return {cookie:(Array.isArray(raw)?raw[0]:raw)!.split(";")[0]!};
 }
+describe("durable pickup recovery",()=>{
+ it("preserves exact public request input, isolates buyer keys and rejects unsafe drafts",()=>{
+  const uid=randomUUID(),other=randomUUID(),now=1700000000000;
+  const input={storefrontId:randomUUID(),clientRequestId:randomUUID(),currencyCode:"GHS",lines:[{unitId:randomUUID(),quantity:2,expectedPriceMinor:7200}]};
+  const record={version:1,createdAt:now,input};
+  expect(decodePickupRecovery(JSON.stringify({...record,accessToken:"not persisted",input:{...input,email:"ignored@example.test"}}))).toEqual(record);
+  expect(pickupRecoveryKey(uid)).not.toBe(pickupRecoveryKey(other));expect(()=>pickupRecoveryKey("invalid")).toThrow();
+  expect(decodePickupRecovery(null)).toBeNull();expect(()=>decodePickupRecovery("{")).toThrow();
+  expect(pickupRetryFresh(decodePickupRecovery(JSON.stringify(record))!,now+1799999)).toBe(true);
+  expect(pickupRetryFresh(decodePickupRecovery(JSON.stringify(record))!,now+1800000)).toBe(false);
+  expect(pickupRetryFresh(decodePickupRecovery(JSON.stringify(record))!,now-1)).toBe(false);
+  for(const lines of [[],[{...input.lines[0],quantity:100}],[{...input.lines[0],expectedPriceMinor:1.1}],[input.lines[0],input.lines[0]]])
+   expect(()=>decodePickupRecovery(JSON.stringify({...record,input:{...input,lines}}))).toThrow();
+ });
+});
 describe("pickup quantity and cash presentation",()=>{
  it("distinguishes the order cap from actual stock and parses cash without rounding",()=>{
   expect(pickupAvailabilityLabel(99)).toBe("99+ available (max 99 per request)");expect(pickupAvailabilityLabel(2)).toBe("2 available");expect(pickupAvailabilityLabel(0)).toBe("Out of stock");expect(pickupAvailabilityLabel(null)).toBe("Availability unverified");
