@@ -74,9 +74,45 @@ try{
    await requested.getByText("Estimated subtotal with delivery: ₵156.50",{exact:true}).waitFor();
    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Customer quotation overflow");
    await page.screenshot({path:join(output,"demo-customer-quote-"+width+".png"),fullPage:true});
-   page.once("dialog",dialog=>dialog.accept());
-   await requested.getByRole("button",{name:"Cancel quotation",exact:true}).click();
-   await requested.getByText("Cancelled",{exact:true}).waitFor({timeout:20000});
+   const orderPanel=page.getByRole("region",{name:"Delivery order requests",exact:true});
+   const candidate=orderPanel.getByRole("article").filter({hasText:locality});
+   await candidate.getByRole("button",{name:"Review estimate and request hold",exact:true}).click({timeout:20000});
+   const confirmOrder=orderPanel.getByRole("region",{name:"Confirm estimate acceptance",exact:true});
+   const accept=confirmOrder.getByRole("button",{name:"Accept estimate and request stock hold",exact:true});
+   if(!await accept.isDisabled())throw Error("Delivery estimate acceptance bypasses consent");
+   await confirmOrder.getByRole("checkbox").check();
+   await accept.click();
+   const orderCard=orderPanel.getByRole("article").filter({hasText:locality});
+   await orderCard.getByText("Awaiting merchant review",{exact:true}).waitFor({timeout:20000});
+   await orderCard.getByText(/Stock held until/).waitFor();
+   await orderCard.getByText("Accepted estimate: ₵156.50",{exact:true}).waitFor();
+   await requested.getByText(/Delivery order request created/).waitFor();
+   if(await requested.getByRole("button",{name:"Cancel quotation",exact:true}).count())throw Error("Consumed quote can still be cancelled from UI");
+   await page.screenshot({path:join(output,"demo-customer-order-"+width+".png"),fullPage:true});
+   if(width===390){
+    await orderCard.getByRole("button",{name:"Cancel delivery request",exact:true}).click();
+    await orderPanel.getByRole("region",{name:"Confirm delivery cancellation",exact:true}).getByRole("button",{name:"Confirm cancellation",exact:true}).click();
+    await orderCard.getByText("Cancelled",{exact:true}).waitFor({timeout:20000});
+   }else{
+    const orderMerchantCtx=await browser.newContext({viewport:{width,height:900}});
+    try{
+     const merchant=await orderMerchantCtx.newPage();
+     await merchant.goto(web+"/",{waitUntil:"domcontentloaded"});
+     await merchant.locator(".tos-input").first().fill("vendor.groceries@marketplace-demo.test",{timeout:30000});
+     await merchant.locator('input[type="password"]').fill(password);
+     await merchant.locator('button[type="submit"]').click();
+     await merchant.waitForURL("**/dashboard",{timeout:30000});
+     await merchant.goto(web+"/marketplace/delivery-orders",{waitUntil:"domcontentloaded"});
+     const card=merchant.getByRole("article").filter({has:merchant.getByRole("heading",{name:locality,exact:true})});
+     await card.getByRole("button",{name:"Decline delivery request",exact:true}).click({timeout:30000});
+     await merchant.getByRole("region",{name:"Confirm delivery decline"}).getByRole("button",{name:"Confirm decline",exact:true}).click();
+     await card.getByText("Declined",{exact:true}).waitFor({timeout:20000});
+     await merchant.screenshot({path:join(output,"demo-merchant-order-"+width+".png"),fullPage:true});
+    }finally{await orderMerchantCtx.close();}
+    await orderPanel.getByRole("button",{name:"Refresh delivery orders",exact:true}).click();
+    await orderCard.getByText("Declined",{exact:true}).waitFor({timeout:20000});
+   }
+   await orderCard.getByText("No active stock hold.",{exact:true}).waitFor();
    if(width===390){
     await rice.fill("1");
     await quotes.getByLabel("Destination community",{exact:true}).fill("Demo Recovery");
