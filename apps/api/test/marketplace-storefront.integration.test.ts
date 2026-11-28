@@ -98,7 +98,9 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   expect((await app.inject({method:"GET",url:"/v1/marketplace/pickup-capabilities"})).json()).toEqual({pickupRequestsEnabled:false});
   process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED="true";
   expect((await app.inject({method:"GET",url:"/v1/marketplace/pickup-capabilities"})).json()).toEqual({pickupRequestsEnabled:true});
-  const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic pickup",category:"FOOD",locality:"QA community",description:"Pickup only",pickup:true,delivery:false,visit:false,units:[{itemId:a.itemId,unitCode:"plate"}],submitForReview:true}});
+  const tracked=await app.inject({method:"POST",url:"/v1/catalog/items",headers:a.headers,payload:{businessId:a.businessId,name:"Synthetic pickup item",kind:"PRODUCT",trackStock:true,stockUnitCode:"plate",units:[{code:"plate",label:"Plate",canSell:true,canStock:true,canPurchase:true,defaultSalePriceMinor:1000}],openingStock:{branchId:a.branchId,quantity:5}}});
+  expect(tracked.statusCode,tracked.body).toBe(201);const trackedId=tracked.json().item.id;
+  const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic pickup",category:"FOOD",locality:"QA community",description:"Pickup only",pickup:true,delivery:false,visit:false,units:[{itemId:trackedId,unitCode:"plate"}],submitForReview:true}});
   expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
   const approved=await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic pickup storefront reviewed"}});
   expect(approved.statusCode,approved.body).toBe(200);
@@ -122,8 +124,8 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   expect(pending.json()).toMatchObject({businessId:a.businessId,branchId:a.branchId,pendingCount:1});
   expect((await app.inject({method:"GET",url:inbox+"/summary"+a.scope,headers:b.headers})).statusCode).toBe(403);
   expect((await app.inject({method:"GET",url:inbox+"/summary"+b.scope,headers:b.headers})).json().pendingCount).toBe(0);
-  expect(order).toMatchObject({state:"REQUESTED",revision:1,subtotalMinor:2000,stockReserved:false,paymentEnabled:false,finalTotalConfirmed:false,lines:[{quantity:2,unitPriceMinor:1000,lineTotalMinor:2000}]});
-  for(const secret of ["buyerUserId","businessId","branchId",a.businessId,a.branchId,a.itemId])expect(first.body).not.toContain(secret);
+  expect(order).toMatchObject({state:"REQUESTED",revision:1,subtotalMinor:2000,stockReserved:true,paymentEnabled:false,finalTotalConfirmed:false,lines:[{quantity:2,unitPriceMinor:1000,lineTotalMinor:2000}]});
+  for(const secret of ["buyerUserId","businessId","branchId",a.businessId,a.branchId,trackedId])expect(first.body).not.toContain(secret);
   expect((await submit({...payload,lines:[{unitId,quantity:3,expectedPriceMinor:1000}]})).statusCode).toBe(409);
   expect((await app.inject({method:"GET",url:buyerPath+"/"+oid,headers:other})).statusCode).toBe(404);
   expect((await app.inject({method:"GET",url:buyerPath,headers:other})).json().requests).toEqual([]);
@@ -132,11 +134,11 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   expect((await app.inject({method:"GET",url:inbox+a.scope,headers:a.headers})).json().requests[0].id).toBe(oid);
   const decide=(decision:string,revision:number,headers=a.headers,scope=a.scope)=>app.inject({method:"POST",url:inbox+"/"+oid+"/decision"+scope,headers,payload:{decision,expectedRevision:revision}});
   expect((await decide("ACKNOWLEDGED",1,b.headers,b.scope)).statusCode).toBe(404);
-  await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1100 WHERE item_id=$1",[a.itemId]);
+  await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1100 WHERE item_id=$1",[trackedId]);
   expect((await decide("ACKNOWLEDGED",1)).statusCode).toBe(409);
-  await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1000 WHERE item_id=$1",[a.itemId]);
+  await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1000 WHERE item_id=$1",[trackedId]);
   const acknowledged=await decide("ACKNOWLEDGED",1);expect(acknowledged.statusCode,acknowledged.body).toBe(200);
-  expect(acknowledged.json().request).toMatchObject({state:"ACKNOWLEDGED",revision:2,stockReserved:false,paymentEnabled:false});
+  expect(acknowledged.json().request).toMatchObject({state:"ACKNOWLEDGED",revision:2,stockReserved:true,paymentEnabled:false});
   expect((await decide("ACKNOWLEDGED",1)).json().replayed).toBe(true);
   const cancel=(headers=customer,expectedRevision=2)=>app.inject({method:"POST",url:buyerPath+"/"+oid+"/cancel",headers,payload:{expectedRevision}});
   expect((await cancel(other)).statusCode).toBe(404);
@@ -184,24 +186,28 @@ describe("tracked stock holds",()=>{
   const menu=(await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json().units;
   const fishUnit=menu.find((u:{name:string})=>u.name==="Synthetic tracked fish").id,foodUnit=menu.find((u:{name:string})=>u.name==="Waakye").id;
   const buyerPath="/v1/marketplace/pickup-requests",inbox="/v1/marketplace/merchant/pickup-requests";
-  const submit=async(headers:typeof a.headers,unitId:string,quantity:number,expectedPriceMinor:number)=>{
-   const res=await app.inject({method:"POST",url:buyerPath,headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines:[{unitId,quantity,expectedPriceMinor}]}});
-   expect(res.statusCode,res.body).toBe(200);const id=res.json().request.id;
-   const ack=await app.inject({method:"POST",url:inbox+"/"+id+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"ACKNOWLEDGED"}});
-   expect(ack.statusCode,ack.body).toBe(200);return {id,headers};
-  };
-  const r1=await submit(one.headers,fishUnit,3,2000),r2=await submit(two.headers,fishUnit,3,2000),food=await submit(one.headers,foodUnit,1,1000);
-  const hold=(id:string,headers=a.headers)=>app.inject({method:"POST",url:inbox+"/"+id+"/reserve"+a.scope,headers,payload:{expectedRevision:2}});
-  expect((await hold(r1.id,one.headers)).statusCode).toBe(403);
-  expect((await hold(food.id)).json().error).toBe("MARKETPLACE_STOCK_HOLD_UNSUPPORTED");
-  delete process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;
-  expect((await hold(r1.id)).statusCode).toBe(404);
-  process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED="true";
-  const results=await Promise.all([hold(r1.id),hold(r2.id)]);
+  // Independent carts see the same five sale units; only one can reserve three.
+  expect(menu.find((u:{id:string})=>u.id===fishUnit).availableQuantity).toBe(5);
+  expect(menu.find((u:{id:string})=>u.id===foodUnit).availableQuantity).toBeNull();
+  const request=(headers:typeof a.headers,unitId:string,quantity:number,expectedPriceMinor=2000,key=randomUUID())=>app.inject({method:"POST",url:buyerPath,headers,payload:{storefrontId:sid,clientRequestId:key,currencyCode:"GHS",lines:[{unitId,quantity,expectedPriceMinor}]}});
+  const unverified=await request(one.headers,foodUnit,1,1000);
+  expect(unverified.statusCode,unverified.body).toBe(409);
+  expect(unverified.json().stockChanges).toEqual([{unitId:foodUnit,availableQuantity:0,reason:"UNVERIFIED"}]);
+  const over=await request(one.headers,fishUnit,6);
+  expect(over.statusCode,over.body).toBe(409);
+  expect(over.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:5,reason:"INSUFFICIENT_STOCK"}]);
+  const key1=randomUUID(),key2=randomUUID();
+  const results=await Promise.all([request(one.headers,fishUnit,3,2000,key1),request(two.headers,fishUnit,3,2000,key2)]);
   expect(results.map(x=>x.statusCode).sort()).toEqual([200,409]);
-  const winner=results[0]!.statusCode===200?r1:r2,loser=winner===r1?r2:r1;
-  expect(results.find(x=>x.statusCode===200)!.json().request).toMatchObject({id:winner.id,revision:3,stockReserved:true,paymentEnabled:false,finalTotalConfirmed:false});
-  expect((await hold(winner.id)).json().replayed).toBe(true);
+  const firstWon=results[0]!.statusCode===200;
+  const winner={id:results[firstWon?0:1]!.json().request.id,headers:firstWon?one.headers:two.headers,key:firstWon?key1:key2};
+  const loser={headers:firstWon?two.headers:one.headers,key:firstWon?key2:key1};
+  expect(results[firstWon?0:1]!.json().request).toMatchObject({id:winner.id,state:"REQUESTED",revision:1,stockReserved:true,paymentEnabled:false,finalTotalConfirmed:false});
+  expect(results[firstWon?1:0]!.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:2,reason:"INSUFFICIENT_STOCK"}]);
+  expect((await request(winner.headers,fishUnit,3,2000,winner.key)).json().replayed).toBe(true);
+  const publicNow=async()=>((await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json().units.find((u:{id:string})=>u.id===fishUnit).availableQuantity);
+  expect(await publicNow()).toBe(2);
+  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_requests WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(1);
   const held=async()=>Number((await pool.query("SELECT marketplace_active_stock_holds($1,$2,$3,'portion') AS qty",[a.businessId,a.branchId,fish])).rows[0].qty);
   expect(await held()).toBe(6);
   const stock=await app.inject({method:"GET",url:"/v1/inventory"+a.scope,headers:a.headers});
@@ -211,23 +217,36 @@ describe("tracked stock holds",()=>{
   expect(detail.statusCode,detail.body).toBe(200);expect(detail.json().item).toMatchObject({available:10,reservedForPickup:6,sellableAvailable:4});
   const sale=(quantity:number)=>sync("SALE_CREATE",{currencyCode:"GHS",paymentMethod:"CASH",lines:[{itemId:fish,saleUnitCode:"large",quantity,expectedUnitPriceMinor:2000}]});
   expect(await sale(3)).toMatchObject({status:"REJECTED",errorCode:"INSUFFICIENT_STOCK"});
-  expect(await sale(2)).toMatchObject({status:"APPLIED"});
+  expect(await sale(1)).toMatchObject({status:"APPLIED"});
+  // The loser had two available on screen; a walk-in bought one.
+  expect(await publicNow()).toBe(1);
+  const stale=await request(loser.headers,fishUnit,2,2000,loser.key);
+  expect(stale.statusCode,stale.body).toBe(409);
+  expect(stale.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:1,reason:"INSUFFICIENT_STOCK"}]);
+  expect(await sale(1)).toMatchObject({status:"APPLIED"});
+  expect(await publicNow()).toBe(0);
+  const soldOut=await request(loser.headers,fishUnit,1,2000,loser.key);
+  expect(soldOut.statusCode,soldOut.body).toBe(409);
+  expect(soldOut.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:0,reason:"INSUFFICIENT_STOCK"}]);
   // Journal-level protection also catches legacy writers and stock adjustments.
   await expect(pool.query("INSERT INTO inventory_movements(business_id,branch_id,item_id,stock_unit_code,quantity_delta,location_type,reason,reference_type,reference_id,idempotency_key,occurred_at) VALUES($1,$2,$3,'portion',-1,'AVAILABLE','ADJUSTMENT','TEST',$4,$5,now())",[a.businessId,a.branchId,fish,randomUUID(),randomUUID()])).rejects.toMatchObject({code:"23514",constraint:"marketplace_stock_hold_guard"});
   await expect(pool.query("UPDATE catalog_items SET is_active=false WHERE id=$1",[fish])).rejects.toMatchObject({code:"23514",constraint:"marketplace_stock_basis_guard"});
-  const cancel=await app.inject({method:"POST",url:buyerPath+"/"+winner.id+"/cancel",headers:winner.headers,payload:{expectedRevision:3}});
+  const cancel=await app.inject({method:"POST",url:buyerPath+"/"+winner.id+"/cancel",headers:winner.headers,payload:{expectedRevision:1}});
   expect(cancel.statusCode,cancel.body).toBe(200);expect(cancel.json().request.stockReserved).toBe(false);expect(await held()).toBe(0);
-  expect((await hold(loser.id)).statusCode).toBe(200);expect(await held()).toBe(6);
-  await pool.query("UPDATE marketplace_pickup_requests SET stock_hold_expires_at=now()-interval '1 second' WHERE id=$1",[loser.id]);
+  expect(await publicNow()).toBe(3);
+  const retry=await request(loser.headers,fishUnit,3,2000,loser.key);
+  expect(retry.statusCode,retry.body).toBe(200);const retryId=retry.json().request.id;
+  expect(await held()).toBe(6);
+  await pool.query("UPDATE marketplace_pickup_requests SET stock_hold_expires_at=now()-interval '1 second' WHERE id=$1",[retryId]);
   expect(await held()).toBe(0);
-  expect((await app.inject({method:"GET",url:buyerPath+"/"+loser.id,headers:loser.headers})).json().request.stockReserved).toBe(false);
+  expect((await app.inject({method:"GET",url:buyerPath+"/"+retryId,headers:loser.headers})).json().request).toMatchObject({stockReserved:false,state:"EXPIRED"});
   expect(await sale(3)).toMatchObject({status:"APPLIED"});
   const totals=(await pool.query(`SELECT
    (SELECT count(*)::int FROM sales WHERE business_id=$1 AND status='COMPLETED') AS sales,
    (SELECT count(*)::int FROM payments WHERE business_id=$1 AND status='SUCCEEDED') AS payments,
    (SELECT COALESCE(sum(line_cost_minor),0)::int FROM sale_lines WHERE business_id=$1) AS cogs,
    (SELECT quantity::int FROM inventory_valuations WHERE business_id=$1 AND branch_id=$2 AND item_id=$3 AND location_type='AVAILABLE') AS remaining`,[a.businessId,a.branchId,fish])).rows[0];
-  expect(totals).toEqual({sales:2,payments:2,cogs:5000,remaining:0});
-  expect((await pool.query("SELECT event_kind FROM marketplace_pickup_request_events WHERE request_id=$1 ORDER BY revision",[winner.id])).rows.map(x=>x.event_kind)).toEqual(["STATE_CHANGED","STATE_CHANGED","STOCK_RESERVED","STATE_CHANGED"]);
+  expect(totals).toEqual({sales:3,payments:3,cogs:5000,remaining:0});
+  expect((await pool.query("SELECT event_kind FROM marketplace_pickup_request_events WHERE request_id=$1 ORDER BY revision",[winner.id])).rows.map(x=>x.event_kind)).toEqual(["STATE_CHANGED","STATE_CHANGED"]);
  },30000);
 });
