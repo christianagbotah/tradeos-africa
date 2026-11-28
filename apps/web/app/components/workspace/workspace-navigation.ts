@@ -194,7 +194,7 @@ export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefine
   ];
 
   return [
-    { id: "stock", title: "Sales & stock", items: linksFor(["documents", "pricing", "catalog", "marketplace", "delivery-roster", "inventory", "returns", "purchases", "purchase-orders"]) },
+    { id: "stock", title: "Sales & stock", items: linksFor(["documents", "pricing", "catalog", "marketplace", "marketplace/delivery", "inventory", "returns", "purchases", "purchase-orders"]) },
     { id: "insights", title: "Operations & insights", items: linksFor(["cashbook", "operations", "reports"]) },
     { id: "account", title: "Business & account", items: accountLinks },
   ].filter((group) => group.items.length > 0);
