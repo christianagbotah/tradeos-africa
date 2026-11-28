@@ -15,10 +15,12 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [x] Run combined-main CI and signed runtime candidate build for #301/#303/#304 (60815bdf; CI 46138381658, signed candidate 46138381650, runtime pilot 46138411594 all successful). Deployment/UAT remain separate gates.
 - [x] Merge atomic new return/refund posting and acknowledgement with malformed-input and replay regression coverage (#306).
 - [x] Merge atomic exchange (#308) and purchase receipts/customer/supplier credit payments (#310 integrated through #308); combined PR CI passed.
-- [ ] Finish cashbook and supplier returns (#311), stock/treasury/operating intervals (#312), historical RECEIVED reconciliation and cross-client verification.
+- [x] Merge atomic expense, cashbook adjustment and supplier return posting (#311); corrected CI passed.
+- [ ] Integrate stock/treasury/operating intervals (#312); complete historical RECEIVED reconciliation and cross-client verification.
 - [x] Merge transactional local consumer primitive (#307); existing internal business activity feed is a real durable destination, not a new external notification provider.
 - [x] Merge retry-aware internal feed worker, bounded backoff, poison isolation and on-demand merchant status panel (#309); all PR checks passed.
-- [ ] Finish owner-only review/requeue API (#313), merchant review UI, real activation and reconciliation (#218).
+- [x] Merge owner-only review/requeue API (#313); all PR checks passed.
+- [ ] Integrate merchant review UI (#315), real activation and reconciliation (#218).
 - [ ] Verify provider reservation expiry and reconciliation, webhook signature/replay checks, settlement consistency and payment exceptions (#134).
 - [ ] Test offline restart, account/branch changes, duplicate IDs, disconnected cashiers, multi-device races and no cross-tenant exposure on web, Android, iOS and desktop.
 
@@ -27,7 +29,7 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [ ] Verify inventory bulk/unit conversion, recipes/yields, valuation, shrinkage, stock transfers and branch-level reconciliation.
 - [ ] Verify suppliers, purchasing/partial receipts, returns/refunds/exchanges, damaged items and full accounting reversals; approval and audit trails.
 - [ ] Reconcile ledgers, shifts, cashbook, expense, revenue, COGS, profit, taxes, reports and exports against synthetic fixtures.
-- [ ] Exercise SME modes: market food, salons/barbers, hardware/cement, bars and restaurant KDS (#226).
+- [ ] Exercise SME modes: market food, salons/barbers, hardware/cement, bars and restaurant KDS (#226); #318 adds a real synthetic food-vendor cash/stock ledger rehearsal.
 
 ## P1 — merchant interfaces and clients
 - [ ] Review and integrate responsive redesign (#285, #282, #283 and #276–281); resolve conflicts with current synchronization changes; fresh CI and real device UAT.
@@ -43,7 +45,7 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [x] Participant-owned business onboarding/linking and privacy-limited activation reporting (#297; integrated through #305).
 - [x] Aggregate outcomes with small-cell suppression, role controls and withdrawal handling (#298; integrated through #305).
 - [x] Consolidate stacked programme branches, consent and synthetic isolation checks through #305; combined-main CI and signed runtime build passed.
-- [ ] Obtain separate migration admission and real provisioning/activation approval; complete authenticated staging UAT.
+- [ ] Integrate aggregate privacy correction (#316); obtain separate migration admission and real provisioning/activation approval; complete authenticated staging UAT.
 - [ ] Verify native/desktop parity, accessibility, data retention/export, consent revocation, provisioning controls and no unauthorized merchant data access before real activation.
 
 ## P1 — SaaS, integrations, AI and administration
@@ -95,3 +97,16 @@ Next: finish CI for #308–310, integrate in dependency order, preserve exact-ma
 - No external paid review service activated. Source diffs and CI are not independent sign-off.
 
 Next: finish #311–314 CI, integrate dependency stack and final exact-main candidate; complete owner review UI and scoped staging reconciliation; obtain separately reviewed root migration admission and backup/offsite evidence, then controlled release. Native physical-device acceptance, provider cancellation finality and remaining commerce/SME UAT stay open.
+
+### Checkpoint — 2026-11-28, fifth development pass
+- #311 all current-head domain/native/visual/artifact checks passed (older duplicate runs cancelled); merged 7a8ba00d. #314 review-only migration proposal all checks passed; merged 2a966cc5; default admission policy unchanged.
+- #312 corrected legacy test to require exact shift-opening replay and explicitly reject changed payload; domain/native/build passed at a8778f68. Merged current main into feature branch 4ca9c3fd for full combined visual and domain QA; keep pending until exact-head CI.
+- #313 fixed PostgreSQL audit UUID/text type inference at f6924302; domain/native/visual/artifact passed; merged b08fee68. No worker activation.
+- #315 (165bd254) implements scoped owner review and explicit reason/confirmation UI, exhausted-cycle blocking and synthetic browser tests; retargeted to main after #313 merge. Fresh CI required.
+- #316 (a3e5b638) fixes programme business activation zero/all-linked privacy, complementary-cell suppression, unsupported filters and authenticated 0/10, 5/10, 10/10 regression. Build passed; remaining tests pending.
+- #317 (d5ed3c15) draft candidate for 0070 cutover: exact reviewed policy, target count bound across fresh backup, preflight, recheck and schema verification, legacy default gate unchanged, reviewed root intake/activation installation remains mandatory. Do not merge/install without separate independent review.
+- #318 (16b25ae4) real synthetic food-vendor checkout/stock/cash ledger integration: 22 walk-in baskets, seller price points, tracked fish and eggs, replay, COGS, insufficient stock. No assertion of untracked food ingredient costs or physical-device acceptance. CI pending.
+- Main 7a8ba00d signed artifact 46166895277 and runtime pilot 46166895169 passed. Fresh root local backup verified three isolated restores; installed signed intake reverified attestation/checksums and held on migration admission. Offsite evidence remains unavailable due to shared backup preflight dependency; coordinate separately, do not alter other projects from TradeOS. No live database, worker or runtime activation.
+- Independent paid review remains unavailable; no new service activated.
+
+Next: verify #312/#315/#316/#318 current-head CI and integrate; #317 independent review, root intake upgrade and expanded-schema rollback rehearsal; final signed exact-main artifact, offsite recovery, controlled migration and deployment. Continue SME hardware conversions, recipes, deposits/reservations and device UAT; provider finality remains open.
