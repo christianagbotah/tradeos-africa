@@ -246,6 +246,16 @@ jobs:
           }
           PROGRAMME_SEED
           psql -h localhost -U tradeos -d tradeos_qa -v ON_ERROR_STOP=1 <<'SQL'
+          -- Synthetic failed delivery fixtures. No real payment or sale is created.
+          WITH seeded AS (
+            INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload)
+            SELECT b.id,br.id,'QA',gen_random_uuid(),'QA_EVENT_REVIEW','{}'::jsonb
+            FROM businesses b JOIN branches br ON br.business_id=b.id
+            CROSS JOIN generate_series(1,2)
+            WHERE b.name='QA Trading Co' AND br.name='Main' RETURNING id
+          )
+          INSERT INTO internal_event_feed_attempts(outbox_event_id,attempt_count,state,last_error_code)
+          SELECT id,8,'REVIEW','DELIVERY_NOT_VERIFIED' FROM seeded;
           INSERT INTO programme_organisations(name) VALUES ('Skills QA 390'),('Skills QA 1280');
           INSERT INTO programme_memberships(organisation_id,user_id,role)
           SELECT o.id,u.id,CASE WHEN u.email LIKE 'programme-admin-%' THEN 'ORG_ADMIN' WHEN u.email LIKE 'programme-coordinator-%' THEN 'COORDINATOR' WHEN u.email LIKE 'programme-mentor-%' THEN 'MENTOR' ELSE 'PARTICIPANT' END
@@ -1239,8 +1249,21 @@ jobs:
                     await activity.waitFor({state:"visible"});
                     await activity.getByText("Event delivery",{exact:true}).click();
                     await activity.getByText(/\d+ awaiting delivery · \d+ retrying · \d+ need review/).waitFor({state:"visible",timeout:20000});
+                    await activity.getByText("Review failed events",{exact:true}).click();
+                    const retry=activity.getByRole("button",{name:"Request retry",exact:true}).first();
+                    await retry.waitFor({state:"visible",timeout:20000});
+                    await retry.click();
+                    const reason=activity.getByLabel("Review reason (10–300 characters)");
+                    await reason.fill("short");
+                    const confirm=activity.getByRole("button",{name:"Confirm retry",exact:true});
+                    if(await confirm.isEnabled())throw Error("Short review reason accepted");
+                    await reason.fill("Synthetic event reviewed for delivery retry");
+                    await confirm.click();
+                    await activity.getByText("Retry requested. Delivery has not yet been confirmed.",{exact:true}).waitFor({state:"visible",timeout:20000});
+                    await p.screenshot({path:`${EVIDENCE}/event-review-${w}.png`,fullPage:true});
+                    screenshotCount++;
                     await activity.getByText("Event delivery",{exact:true}).click();
-                    console.log("On-demand activity feed and delivery status verified at "+w);
+                    console.log("On-demand activity feed and audited owner retry verified at "+w);
                   }
                   if (w <= 768) {
                     const scrollWidth = await p.evaluate(() => document.documentElement.scrollWidth);
