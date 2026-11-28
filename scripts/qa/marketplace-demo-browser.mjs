@@ -49,11 +49,13 @@ try{
    await page.waitForURL("**/dashboard",{timeout:30000});
    await page.goto(web+"/marketplace/delivery",{waitUntil:"domcontentloaded"});
    await page.getByRole("heading",{name:heading,exact:true}).waitFor({timeout:30000});
-   await page.getByText("Demo Kofi Rider",{exact:true}).waitFor({timeout:20000});
    if(email.startsWith("courier")){
-    await page.getByText("Demo Yeboah Tricycle",{exact:true}).waitFor();
-    await page.getByRole("button",{name:"Edit Demo Kofi Rider",exact:true}).waitFor();
+    const kofi=page.getByRole("article").filter({has:page.getByRole("button",{name:"Edit Demo Kofi Rider",exact:true})});
+    await kofi.getByText("Demo Kofi Rider",{exact:true}).waitFor({timeout:20000});
+    const yeboah=page.getByRole("article").filter({has:page.getByRole("button",{name:"Edit Demo Yeboah Tricycle",exact:true})});
+    await yeboah.getByText("Demo Yeboah Tricycle",{exact:true}).waitFor({timeout:20000});
    }else{
+    await page.getByRole("heading",{name:"Demo Kofi Rider",exact:true}).waitFor({timeout:20000});
     await page.getByRole("button",{name:"Off duty",exact:true}).click();
     await page.getByRole("status").filter({hasText:"Duty status saved."}).waitFor({timeout:20000});
     await page.getByRole("button",{name:"Available",exact:true}).click();
