@@ -11,19 +11,19 @@ import {Banner} from "../components/Banner";
 import {formatMoney} from "../lib/format";
 import type {MobileActionFeedback} from "../action-feedback";
 import {colors,spacing,typography} from "../theme";
-type Props={api:Pick<MobileApiClient,"getDocuments"|"getDocument"|"getCatalog"|"saveDocument"|"changeDocumentStatus"|"downloadDocumentPdf"|"managedMediaUrl">;businessId:string;branchId:string;role:string;online:boolean;currencyCode:string;onFeedback:(feedback:MobileActionFeedback)=>void;onBack:()=>void};
-export function DocumentsScreen({api,businessId,branchId,role,online,currencyCode,onFeedback,onBack}:Props){
+type Props={api:Pick<MobileApiClient,"getDocuments"|"getDocument"|"getCatalog"|"saveDocument"|"changeDocumentStatus"|"downloadDocumentPdf"|"managedMediaUrl">;businessId:string;branchId:string;role:string;online:boolean;currencyCode:string;feedbackOpen?:boolean;onFeedback:(feedback:MobileActionFeedback)=>void;onBack:()=>void};
+export function DocumentsScreen({api,businessId,branchId,role,online,currencyCode,feedbackOpen=false,onFeedback,onBack}:Props){
  const read=canReadDocuments(role),write=canWriteDocuments(role);
  const [rows,setRows]=useState<MobileDocumentSummary[]>([]),[catalog,setCatalog]=useState<MobileCatalogItem[]>([]);
  const [selected,setSelected]=useState<MobileDocument|null>(null),[draft,setDraft]=useState<DocumentDraft|null>(null);
  const [search,setSearch]=useState(""),[itemSearch,setItemSearch]=useState(""),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
  const [action,setAction]=useState<"issue"|"cancel"|null>(null),[uncertain,setUncertain]=useState(false);
  const sequence=useRef(0),detailSeq=useRef(0),lock=useRef(false),live=useRef(true);
- const scroll=useRef<ScrollView>(null),pulse=useRef(new Animated.Value(0)).current;
+ const scroll=useRef<ScrollView>(null),pulse=useRef(new Animated.Value(0)).current,selectedY=useRef<number|null>(null);
  const [saved,setSaved]=useState<{id:string;created:boolean}|null>(null);
  const [reduceMotion,setReduceMotion]=useState(true);
  useEffect(()=>{let active=true;void AccessibilityInfo.isReduceMotionEnabled().then(value=>{if(active)setReduceMotion(value);}).catch(()=>{});const sub=AccessibilityInfo.addEventListener("reduceMotionChanged",setReduceMotion);return()=>{active=false;sub.remove();};},[]);
- useEffect(()=>{if(!saved)return;pulse.setValue(0);const animation=Animated.loop(Animated.sequence([Animated.timing(pulse,{toValue:1,duration:350,useNativeDriver:false}),Animated.timing(pulse,{toValue:0,duration:350,useNativeDriver:false})]),{iterations:3});if(!reduceMotion)animation.start();const timeout=setTimeout(()=>setSaved(null),3500);return()=>{animation.stop();clearTimeout(timeout);pulse.setValue(0);};},[saved,pulse,reduceMotion]);
+ useEffect(()=>{if(!saved||feedbackOpen)return;if(selectedY.current!==null)scroll.current?.scrollTo({y:Math.max(0,selectedY.current-spacing.s2),animated:!reduceMotion});pulse.setValue(0);const animation=Animated.loop(Animated.sequence([Animated.timing(pulse,{toValue:1,duration:350,useNativeDriver:false}),Animated.timing(pulse,{toValue:0,duration:350,useNativeDriver:false})]),{iterations:3});if(!reduceMotion)animation.start();const timeout=setTimeout(()=>setSaved(null),3500);return()=>{animation.stop();clearTimeout(timeout);pulse.setValue(0);};},[saved,pulse,reduceMotion,feedbackOpen]);
  useEffect(()=>{live.current=true;return()=>{live.current=false;++sequence.current;++detailSeq.current;}},[]);
  const refresh=useCallback(async()=>{
    const n=++sequence.current;
@@ -58,7 +58,7 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
      const response=await api.saveDocument(input,draft.revision);
      if(!live.current)return;
      if(draft.revision&&response.document.id!==draft.revision.id)throw new Error("Unexpected document.");
-     apply(response.document);setSaved({id:response.document.id,created:!draft.revision});onFeedback({tone:"success",title:"Document saved",message:"The server confirmed the draft and calculated its total."});void refresh();
+     selectedY.current=null;apply(response.document);setSaved({id:response.document.id,created:!draft.revision});onFeedback({tone:"success",title:"Document saved",message:"The server confirmed the draft and calculated its total."});void refresh();
    }catch(e){if(live.current){
      setError(e instanceof MobileApiError&&e.statusCode===409?"Document changed or its request conflicts. Review the existing document before retrying.":e instanceof Error?e.message:"Could not confirm the document.");
      if(!(e instanceof MobileApiError&&[400,403,422].includes(e.statusCode)))setUncertain(true);
@@ -94,7 +94,7 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
     <Button loading={busy} disabled={uncertain&&!!draft.revision} accessibilityLabel="Save document draft" onPress={()=>void save()}>{uncertain?"Retry same draft":"Save draft"}</Button>
     <Button variant="secondary" disabled={busy} accessibilityLabel="Close draft" onPress={()=>{setDraft(null);setUncertain(false);void refresh();}}>Close draft</Button>
   </Card>:null}
-  {selected&&!draft?<Animated.View key={selected.id} onLayout={event=>{if(saved?.id===selected.id){const y=event.nativeEvent.layout.y;requestAnimationFrame(()=>scroll.current?.scrollTo({y:Math.max(0,y-spacing.s2),animated:!reduceMotion}));}}} style={saved?.id===selected.id?{borderWidth:2,borderRadius:16,borderColor:colors.positive,backgroundColor:pulse.interpolate({inputRange:[0,1],outputRange:[colors.canvas,colors.positiveSoft]})}:undefined}><Card style={[styles.card,saved?.id===selected.id?{backgroundColor:"transparent"}:undefined]}>
+  {selected&&!draft?<Animated.View key={selected.id} onLayout={event=>{const y=event.nativeEvent.layout.y;selectedY.current=y;if(saved?.id===selected.id&&!feedbackOpen)requestAnimationFrame(()=>scroll.current?.scrollTo({y:Math.max(0,y-spacing.s2),animated:!reduceMotion}));}} style={saved?.id===selected.id&&!feedbackOpen?{borderWidth:2,borderRadius:16,borderColor:colors.positive,backgroundColor:pulse.interpolate({inputRange:[0,1],outputRange:[colors.canvas,colors.positiveSoft]})}:undefined}><Card style={[styles.card,saved?.id===selected.id&&!feedbackOpen?{backgroundColor:"transparent"}:undefined]}>
     <View style={styles.row}><Text style={[styles.heading,styles.flex]}>{selected.documentNumber}</Text>{api.managedMediaUrl(selected.companyLogoUrl)?<Image source={{uri:api.managedMediaUrl(selected.companyLogoUrl)!}} style={{width:88,height:56}} resizeMode="contain" accessibilityLabel="Company logo"/>:null}<Button variant="secondary" size="compact" disabled={busy} accessibilityLabel="Close document" onPress={()=>{setSelected(null);setAction(null);}}>Close</Button></View>
     {saved?.id===selected.id?<Text accessibilityLiveRegion="polite" style={styles.saved}>{saved.created?"Just created":"Just updated"}</Text>:null}
     <Text style={styles.muted}>{selected.kind} · {selected.status} · {selected.customerName}</Text>
