@@ -3,7 +3,7 @@ export interface PickupRequest {
  id:string;storefrontId:string;storefrontName:string;locality:string;currencyCode:string;subtotalMinor:number;revision:number;state:PickupRequestState;
  createdAt:string;expiresAt:string;updatedAt:string;
  lines:{unitId:string;name:string;unitLabel:string;quantity:number;unitPriceMinor:number;lineTotalMinor:number}[];
- fulfillment:"PICKUP_REQUEST";stockReserved:false;paymentEnabled:false;finalTotalConfirmed:false;
+ fulfillment:"PICKUP_REQUEST";stockReserved:boolean;stockHoldExpiresAt:string|null;paymentEnabled:false;finalTotalConfirmed:false;
 }
 export interface PickupRequestInput {
  storefrontId:string;clientRequestId:string;currencyCode:string;

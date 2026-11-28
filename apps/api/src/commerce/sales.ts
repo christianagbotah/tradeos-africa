@@ -422,7 +422,7 @@ interface StockUse {
 
 async function assertStockAvailable(client:DatabaseClient,input:Pick<StockUse,"businessId"|"branchId"|"itemId"|"itemName"|"unit"|"quantity">):Promise<void> {
   const balance = await client.query<{ quantity: string | number }>(
-    `SELECT COALESCE(SUM(quantity_delta),0) AS quantity FROM inventory_movements
+    `SELECT COALESCE(SUM(quantity_delta),0)-marketplace_active_stock_holds($1,$2,$3,$4) AS quantity FROM inventory_movements
      WHERE business_id=$1 AND branch_id=$2 AND item_id=$3 AND stock_unit_code=$4 AND location_type='AVAILABLE'`,
     [input.businessId, input.branchId, input.itemId, input.unit],
   );
