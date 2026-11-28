@@ -21,7 +21,7 @@ Every demo login uses the operator-supplied demo-only password and an address en
 | rider.kofi, rider.akua, rider.samuel, rider.yeboah | Four courier staff | Greater Accra |
 | reviewer | Synthetic platform reviewer | Admin login only |
 
-Eight approved storefronts, 30 published product/service units, six buyer logins and 24 merchant customer records. Ingredient-backed waakye sizes share actual rice/beans inventory. Sold-out oil, two egg trays reserved by another buyer, ordinary packaged products, vehicle-specific wash prices, laundry units and salon service prices. Six real API-created pickups cover requested, acknowledged, completed (two), declined and cancelled states; two collections exercise the existing POS and accounting transaction. Rider logins and memberships use the existing staff authorization model, not a fabricated delivery role. Motorbike, van and tricycle labels are descriptive fixture metadata; real rider profile, booking, dispatch, GPS tracking and delivery proof remain backlog tasks.
+Eight approved storefronts, 30 published product/service units, six buyer logins and 24 merchant customer records. Ingredient-backed waakye sizes share actual rice/beans inventory. Sold-out oil, two egg trays reserved by another buyer, ordinary packaged products, vehicle-specific wash prices, laundry units and salon service prices. Six real API-created pickups cover requested, acknowledged, completed (two), declined and cancelled states; two collections exercise the existing POS and accounting transaction. Rider logins use the existing staff authorization model and now have branch-scoped delivery roster profiles with actual vehicle types, service areas and expiring duty status. Kofi and Akua start available, Samuel unavailable, and Yeboah off duty. Booking, dispatch, GPS tracking and delivery proof remain backlog tasks.
 
 ## Run
 
@@ -43,7 +43,7 @@ pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts
 
 Optional `TRADEOS_DEMO_REPORT_PATH` writes a new non-secret JSON summary (refuses overwrite). The script refuses non-loopback targets, other database names, missing confirmation/password and a populated demo database. It creates no public production accounts and does not start the worker schedulers. If a partial run fails, preserve it for diagnosis and use a fresh disposable database for another attempt.
 
-For manual browser/native QA, use the same isolated database and a local API instance with marketplace, pickup, cash collection and recipe pickup flags enabled. Do not enable live payment, delivery or external notification workers. Login as the desired buyer/vendor with the operator's demo password. The GitHub `marketplace-demo-seed.yml` workflow provisions a disposable database, verifies the real workflows and uploads a non-secret fixture summary. CI credentials are randomly generated and are not published. The CI instance is ephemeral, not a remotely accessible demo site.
+For manual browser/native QA, use the same isolated database and a local API instance with marketplace, pickup, cash collection, recipe pickup and delivery roster flags enabled. Do not enable live payment, delivery or external notification workers. Login as the desired buyer/vendor with the operator's demo password. The GitHub `marketplace-demo-seed.yml` workflow provisions a disposable database, verifies the real workflows and uploads a non-secret fixture summary. CI credentials are randomly generated and are not published. The CI instance is ephemeral, not a remotely accessible demo site.
 
 ## Suggested acceptance scenarios
 
@@ -52,5 +52,5 @@ For manual browser/native QA, use the same isolated database and a local API ins
 - Submit competing waakye orders; share the same tracked ingredient capacity.
 - Login as the vendor and inspect pending requests, acknowledge, collect exact cash and reopen a receipt.
 - Switch to a different buyer; ensure merchant internal receipt IDs and other buyers' requests remain inaccessible.
-- Inspect service menus and courier staff access. Do not claim delivery assignment or live tracking is functional until those workflows are implemented.
+- Inspect service menus and courier staff access. Sign in as courier.owner and open Delivery personnel to manage profiles. Sign in as rider.kofi to change only their own availability. Availability expires after 30 minutes. Do not claim delivery assignment or live tracking is functional until those workflows are implemented.
 - Pending holds expire normally after 30 minutes; completed/cancelled/declined history persists.
