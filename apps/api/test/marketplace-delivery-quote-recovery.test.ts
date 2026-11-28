@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {decodeDeliveryQuoteRecovery,deliveryQuoteRecoveryKey,deliveryQuoteMatchesRecovery,deliveryQuoteMatchesInput,deliveryEstimateMinor,type DeliveryQuote,type DeliveryQuoteInput} from "@tradeos/contracts";
+import {decodeDeliveryOrderRecovery,deliveryOrderRecoveryKey,deliveryOrderMatchesInput,deliveryOrderMatchesRecovery,type DeliveryOrderRequestInput,decodeDeliveryQuoteRecovery,deliveryQuoteRecoveryKey,deliveryQuoteMatchesRecovery,deliveryQuoteMatchesInput,deliveryEstimateMinor,type DeliveryQuote,type DeliveryQuoteInput} from "@tradeos/contracts";
 const id="11111111-1111-4111-8111-111111111111",store="22222222-2222-4222-8222-222222222222",unit="33333333-3333-4333-8333-333333333333";
 const input:DeliveryQuoteInput={storefrontId:store,clientRequestId:id,currencyCode:"GHS",destinationLocality:"Madina",shareLocalityConsent:true,lines:[{unitId:unit,quantity:2,expectedPriceMinor:1000}]};
 const record={version:1 as const,clientRequestId:id,storefrontId:store,createdAt:1700000000000};
@@ -24,5 +24,23 @@ describe("delivery quote recovery",()=>{
  it("supports zero delivery charge, rejects fractional minor units and overflow",()=>{
   expect(deliveryEstimateMinor("0")).toBe(0);expect(deliveryEstimateMinor("12.50")).toBe(1250);
   for(const value of ["","-1","1.234","1e2","NaN","99999999999999.99"])expect(deliveryEstimateMinor(value)).toBeNull();
+ });
+});
+
+describe("delivery order recovery and acknowledgement",()=>{
+ it("stores lookup-only identifiers and verifies the accepted estimate",()=>{
+  const orderRecord={version:1 as const,clientRequestId:id,quoteId:store,createdAt:record.createdAt};
+  const request:DeliveryOrderRequestInput={quoteId:store,expectedQuoteRevision:2,clientRequestId:id,currencyCode:"GHS",expectedEstimateMinor:2500,confirmEstimateAndTemporaryHold:true};
+  const order={...quote,quoteId:store,quoteRevision:2,fulfillment:"DELIVERY_ORDER_REQUEST",state:"REQUESTED",stockReserved:true,deliveryMinor:500,acceptedEstimateMinor:2500,finalTotalConfirmed:false,merchantConfirmed:false};
+  expect(decodeDeliveryOrderRecovery(JSON.stringify({...orderRecord,destinationLocality:"secret",accessToken:"secret"}))).toEqual(orderRecord);
+  expect(deliveryOrderRecoveryKey(id)).not.toBe(deliveryQuoteRecoveryKey(id));
+  expect(deliveryOrderMatchesInput(order,request)).toBe(true);
+  expect(deliveryOrderMatchesRecovery({clientRequestId:id,order},orderRecord)).toBe(true);
+  for(const invalid of [{...order,merchantConfirmed:true},{...order,paymentEnabled:true},{...order,acceptedEstimateMinor:2499},{...order,state:"CANCELLED"},{...order,quoteId:unit}]){
+   expect(deliveryOrderMatchesInput(invalid,request)).toBe(false);
+   expect(deliveryOrderMatchesRecovery({clientRequestId:id,order:invalid},orderRecord)).toBe(false);
+  }
+  expect(deliveryOrderMatchesRecovery({clientRequestId:unit,order},orderRecord)).toBe(false);
+  expect(()=>decodeDeliveryOrderRecovery(JSON.stringify({...orderRecord,quoteId:"bad"}))).toThrow();
  });
 });
