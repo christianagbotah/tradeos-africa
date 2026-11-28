@@ -33,7 +33,7 @@ async function attributeExistingCashbookEntries(client: DatabaseClient, kind: "o
   }
   await recomputeReconciliation(client,kind,input.id);
 }
-export async function applyReconciliationMutation(pool: DatabasePool, context: SaleMutationContext, payload: ReconciliationPayload, type: string) {
+export async function applyReconciliationMutation(pool: DatabasePool, context: SaleMutationContext, payload: ReconciliationPayload, type: string,transaction?:DatabaseClient) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !context.branchId || !context.clientMutationId || Number.isNaN(Date.parse(context.occurredAt))) throw new CashbookError("Invalid operations mutation");
   const day = type.startsWith("OPERATING_DAY"), close = type.includes("CLOSE");
   const table = day ? "operating_days" : "staff_shifts", kind = day ? "operating_day" : "staff_shift";
@@ -47,7 +47,7 @@ export async function applyReconciliationMutation(pool: DatabasePool, context: S
   }
   if (close && amounts.size!==5) throw new CashbookError("All five closing counted balances are required");
   if (day && !close && (typeof payload.businessDate!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(payload.businessDate) || Number.isNaN(Date.parse(payload.businessDate)) || new Date(payload.businessDate).toISOString().slice(0,10)!==payload.businessDate)) throw new CashbookError("Valid businessDate required");
-  return withTransaction(pool, async client => {
+  const apply=async (client:DatabaseClient)=>{
     await lockOperations(client,context.businessId,context.branchId);
     const currency = (await client.query(`SELECT b.currency_code FROM branches br JOIN businesses b ON b.id=br.business_id WHERE br.id=$1 AND br.business_id=$2 AND br.is_active=true`, [context.branchId,context.businessId])).rows[0]?.currency_code;
     if (!currency) throw new CashbookError("Branch not found", "BRANCH_NOT_FOUND");
@@ -112,5 +112,6 @@ export async function applyReconciliationMutation(pool: DatabasePool, context: S
     await client.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,correlation_id,payload,occurred_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9)`,[context.businessId,context.branchId,payload.actorStaffId,eventType,kind.toUpperCase(),id,context.clientMutationId,event,context.occurredAt]);
     await client.query(`INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload,occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)`,[context.businessId,context.branchId,kind.toUpperCase(),id,eventType,event,context.occurredAt]);
     return {id,idempotentReplay:false};
-  });
+  };
+  return transaction?apply(transaction):withTransaction(pool,apply);
 }

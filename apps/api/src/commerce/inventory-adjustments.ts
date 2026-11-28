@@ -32,9 +32,10 @@ export async function applyInventoryAdjustmentMutation(
   pool: DatabasePool,
   context: InventoryAdjustmentContext,
   payload: InventoryAdjustmentMutationPayload,
+  transaction?:DatabaseClient,
 ): Promise<InventoryAdjustmentResult> {
   const input = validate(payload);
-  return withTransaction(pool, async (client) => {
+  const apply=async (client:DatabaseClient):Promise<InventoryAdjustmentResult>=>{
     const branch = await client.query(
       `SELECT id FROM branches WHERE id=$1 AND business_id=$2 AND is_active=true`,
       [context.branchId, context.businessId],
@@ -116,7 +117,8 @@ export async function applyInventoryAdjustmentMutation(
       balances,
       inventoryValueMinor,
     };
-  });
+  };
+  return transaction?apply(transaction):withTransaction(pool,apply);
 }
 
 async function valueForCountIncrease(
@@ -188,7 +190,11 @@ async function loadInventoryValue(client: DatabaseClient, context: InventoryAdju
 }
 
 function validate(payload: InventoryAdjustmentMutationPayload) {
+  if(!payload||typeof payload!=="object"||Array.isArray(payload))throw new InventoryAdjustmentError("Adjustment payload required");
   const itemId = requiredString(payload.itemId, "itemId");
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(itemId))
+    throw new InventoryAdjustmentError("Valid itemId required");
+  if(payload.note!==undefined&&typeof payload.note!=="string")throw new InventoryAdjustmentError("Invalid adjustment note");
   const sourceLocation = optionalLocation(payload.sourceLocation, "sourceLocation");
   const destinationLocation = optionalLocation(payload.destinationLocation, "destinationLocation");
   if (!sourceLocation && !destinationLocation) {
@@ -197,10 +203,10 @@ function validate(payload: InventoryAdjustmentMutationPayload) {
   if (sourceLocation && destinationLocation && sourceLocation === destinationLocation) {
     throw new InventoryAdjustmentError("Source and destination stock locations must be different");
   }
-  if (!Number.isFinite(payload.quantity) || payload.quantity <= 0) {
+  if (!Number.isFinite(payload.quantity) || payload.quantity <= 0 || payload.quantity>Number.MAX_SAFE_INTEGER/1e8) {
     throw new InventoryAdjustmentError("Adjustment quantity must be greater than zero");
   }
-  quantityUnits(payload.quantity);
+  if(quantityUnits(payload.quantity)<=0n)throw new InventoryAdjustmentError('Adjustment quantity rounds to zero');
   if (!reasonCodes.includes(payload.reasonCode)) throw new InventoryAdjustmentError("A valid adjustment reason is required");
   if (payload.reasonCode === "COUNT_CORRECTION" && Boolean(sourceLocation) === Boolean(destinationLocation)) {
     throw new InventoryAdjustmentError("Count correction must either add or remove stock, not reclassify it");
