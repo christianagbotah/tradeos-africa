@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
@@ -6,9 +10,10 @@ import { createPool } from "../src/db.js";
 process.env.DATABASE_URL ??= "postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
 const pool=createPool();
 const app=buildApp(pool);
-beforeAll(async()=>{await app.ready();});
+let mediaRoot="";const previousMediaRoot=process.env.MEDIA_STORAGE_ROOT;
+beforeAll(async()=>{mediaRoot=await mkdtemp(join(tmpdir(),"tradeos-commercial-logo-test-"));process.env.MEDIA_STORAGE_ROOT=mediaRoot;await app.ready();});
 beforeEach(async()=>{await pool.query("TRUNCATE TABLE app_users,businesses CASCADE");});
-afterAll(async()=>{await app.close();await pool.end();});
+afterAll(async()=>{await app.close();await pool.end();if(mediaRoot)await rm(mediaRoot,{recursive:true,force:true});if(previousMediaRoot===undefined)delete process.env.MEDIA_STORAGE_ROOT;else process.env.MEDIA_STORAGE_ROOT=previousMediaRoot;});
 
 async function owner(email:string) {
   const r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{
@@ -42,6 +47,35 @@ function payload(scope:{businessId:string;branchId:string},itemId:string,request
 function bearer(token:string){return {authorization:`Bearer ${token}`};}
 
 describe("tenant-scoped commercial quotations and proformas",()=>{
+  it("embeds only the current business-managed logo on all paper formats including WebP",async()=>{
+    const token=await owner("brand-doc@tradeos.test"),scope=await business(token,"Logo Test Business");
+    const other=await owner("brand-other@tradeos.test"),foreign=await business(other,"Other Brand");
+    const upload=async(t:string,b:string,format:"png"|"jpeg"|"webp")=>{
+      const boundary="tradeos-logo-"+randomUUID();
+      const image=await sharp({create:{width:160,height:80,channels:3,background:"#168456"}}).toFormat(format).toBuffer();
+      const mime="image/"+format;
+      const body=Buffer.concat([Buffer.from("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"logo."+format+"\"\r\nContent-Type: "+mime+"\r\n\r\n"),image,Buffer.from("\r\n--"+boundary+"--\r\n")]);
+      const res=await app.inject({method:"POST",url:"/v1/businesses/"+b+"/logo",headers:{...bearer(t),"content-type":"multipart/form-data; boundary="+boundary},payload:body});
+      expect(res.statusCode,res.body).toBe(201);return res.json().media.url as string;
+    };
+    const foreignLogo=await upload(other,foreign.businessId,"png");
+    const itemId=await service(token,scope.businessId,1200);
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,itemId),kind:"PROFORMA"}});
+    expect(created.statusCode,created.body).toBe(201);const doc=created.json().document;
+    const pdf=async(paper:string)=>app.inject({method:"GET",url:"/v1/commercial-documents/"+doc.id+"/pdf?businessId="+scope.businessId+"&branchId="+scope.branchId+"&paper="+paper,headers:bearer(token)});
+    const hasImage=(r:{rawPayload:Buffer})=>/\/Subtype\s*\/Image\b/.test(r.rawPayload.toString("latin1"));
+    expect(hasImage(await pdf("A5"))).toBe(false);
+    for(const format of ["png","jpeg","webp"] as const){
+      await upload(token,scope.businessId,format);
+      for(const paper of ["A5","80mm","58mm"]){
+        const result=await pdf(paper);expect(result.statusCode,result.body).toBe(200);expect(hasImage(result)).toBe(true);
+      }
+    }
+    // Even a legacy profile URL pointing at another business's logo cannot embed it.
+    await pool.query("UPDATE businesses SET logo_url=$2 WHERE id=$1",[scope.businessId,foreignLogo]);
+    expect(hasImage(await pdf("A5"))).toBe(false);
+  },30000);
+
   it("snapshots authoritative catalog prices without stock, sale or cashbook postings",async()=>{
     const token=await owner("quote-one@tradeos.test");
     const scope=await business(token,"Quote Business");

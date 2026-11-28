@@ -300,6 +300,7 @@ function MobileWorkspace() {
                   onFeedback={setFeedback} onAdjustment={recordStockAdjustment} onCatalogChanged={()=>{void refreshCommerce();}}/>
               ):null}
               {activeScreen==="documents"&&ready?<DocumentsScreen
+                feedbackOpen={Boolean(feedback)}
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
                 api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 online={snapshot.online===true} currencyCode={ready.business.currencyCode}
