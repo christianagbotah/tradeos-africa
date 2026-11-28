@@ -75,6 +75,7 @@ jobs:
           PORT: 4000
           TRADEOS_MARKETPLACE_ENABLED: "true"
           TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
+          TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED: "true"
         run: |
           pnpm --filter @tradeos/api dev &
           API_PID=$!
@@ -1123,13 +1124,20 @@ jobs:
               const reference=await panel.getByText(/^Request [0-9a-f]{8}/).textContent();
               const prefix=reference.match(/^Request [0-9a-f]{8}/)?.[0];
               if(!prefix)throw Error("Missing request reference");
-              await owner.goto(WEB+"/marketplace/requests",{waitUntil:"domcontentloaded"});
+              await owner.goto(WEB+"/dashboard",{waitUntil:"domcontentloaded"});
+              const alert=owner.getByRole("region",{name:"Marketplace requests awaiting review"});
+              await alert.getByRole("heading",{name:"New pickup requests"}).waitFor({timeout:30000});
+              await alert.getByRole("link",{name:/Open inbox/}).click();
               const card=owner.getByRole("article").filter({hasText:prefix});
               await card.getByRole("button",{name:"Acknowledge",exact:true}).click({timeout:30000});
               await owner.getByRole("region",{name:"Confirm decision"}).getByRole("button",{name:"Confirm decision"}).click();
               await card.getByText("Acknowledged",{exact:true}).waitFor({timeout:20000});
+              await card.getByRole("button",{name:"Hold tracked stock",exact:true}).click();
+              await owner.getByRole("region",{name:"Confirm decision"}).getByRole("button",{name:"Confirm decision"}).click();
+              await card.getByText(/Stock held until/).waitFor({timeout:20000});
               await panel.getByRole("button",{name:"Refresh requests",exact:true}).click();
               await panel.getByText(/Acknowledged — availability unconfirmed/).waitFor();
+              await panel.getByText(/Stock held until/).waitFor();
               for(const [p,label] of [[buyer,"buyer"],[owner,"owner"]]){
                 if(await p.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2))throw Error(label+" horizontal overflow");
                 await assertCleanBody(p,"pickup-"+label+"-"+width);
@@ -1139,6 +1147,7 @@ jobs:
               await panel.getByText(/Cancelled ·/).waitFor({timeout:15000});
               await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
               await card.getByText("CANCELLED",{exact:true}).waitFor();
+              await card.getByText("Stock hold ended",{exact:true}).waitFor();
             }catch(err){failures.push("pickup-flow-"+width+": "+err.message);}
             finally{await buyerCtx.close();await ownerCtx.close();}
           }
