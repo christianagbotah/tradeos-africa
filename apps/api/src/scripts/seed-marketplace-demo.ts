@@ -13,7 +13,7 @@ if(process.env.TRADEOS_DEMO_SEED_CONFIRM!=="ISOLATED_MARKETPLACE_DEMO"||
 const password=process.env.TRADEOS_DEMO_PASSWORD;
 if(!password||password.length<16)throw Error("Set a demo-only TRADEOS_DEMO_PASSWORD of at least 16 characters.");
 const pool=createPool();
-const flags=["TRADEOS_MARKETPLACE_ENABLED","TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED","TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED","TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED"];
+const flags=["TRADEOS_MARKETPLACE_ENABLED","TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED","TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED","TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED","TRADEOS_MARKETPLACE_DELIVERY_ROSTER_ENABLED"];
 for(const flag of flags)process.env[flag]="true";
 const app=buildApp(pool);
 type Headers={authorization:string};
@@ -30,7 +30,7 @@ const vendors:Vendor[]=[
  {slug:"laundry",name:"Demo CleanFold Laundry",category:"LAUNDRY",businessType:"SERVICES",locality:"Dansoman",latitude:5.541,longitude:-0.251,products:[{name:"Wash and fold",price:1500,kind:"SERVICE",unit:"kg"},{name:"Shirt ironing",price:500,kind:"SERVICE",unit:"piece"},{name:"Duvet cleaning",price:6500,kind:"SERVICE",unit:"piece"}],pickup:false,delivery:true,visit:true},
  {slug:"salon",name:"Demo Crown Barber & Salon",category:"SALON",businessType:"SALON_BARBER",locality:"Achimota",latitude:5.618,longitude:-0.224,products:[{name:"Adult haircut",price:3000,kind:"SERVICE",unit:"service"},{name:"Children haircut",price:2000,kind:"SERVICE",unit:"service"},{name:"Braiding consultation",price:1000,kind:"SERVICE",unit:"service"}],pickup:false,delivery:false,visit:true}
 ];
-const report:{dataset:string;vendors:unknown[];buyers:string[];deliveryStaff:unknown[];orders:unknown[];limitations:string[]}={dataset:"SYNTHETIC — ISOLATED QA ONLY",vendors:[],buyers:[],deliveryStaff:[],orders:[],limitations:["Delivery dispatch and booking workflows are not implemented; rider accounts are existing STAFF role fixtures, service menus are discovery-only.","No real customer, telephone, payment provider, settlement or messaging integration. Locations are illustrative locality centers.","Active pickup reservations expire after the normal 30-minute window. Recreate the isolated database for a fresh seed."]};
+const report:{dataset:string;vendors:unknown[];buyers:string[];deliveryStaff:unknown[];orders:unknown[];limitations:string[]}={dataset:"SYNTHETIC — ISOLATED QA ONLY",vendors:[],buyers:[],deliveryStaff:[],orders:[],limitations:["Delivery roster and expiring duty status are implemented; dispatch and booking workflows are not implemented. Service menus are discovery-only.","No real customer, telephone, payment provider, settlement or messaging integration. Locations are illustrative locality centers.","Active pickup reservations expire after the normal 30-minute window. Recreate the isolated database for a fresh seed."]};
 async function call(method:"GET"|"POST"|"PUT",url:string,payload:unknown,headers:Headers|{cookie:string}|undefined,status:number){
  const res=await app.inject({method,url,...(payload===undefined?{}:{payload:payload as object}),...(headers?{headers}:{})});
  if(res.statusCode!==status){let code="UNKNOWN";try{code=res.json().error??code;}catch{}throw Error(method+" "+url.split("?")[0]+" expected "+status+", got "+res.statusCode+" ("+code+")");}
@@ -104,8 +104,15 @@ async function run(){
   await call("POST","/v1/staff/invitations/accept",{acceptanceToken:invitation.acceptanceToken},rider.headers,200);
   const me=await call("GET","/v1/me",undefined,rider.headers,200);
   if(!me.memberships.some((m:{businessId:string;role:string})=>m.businessId===cb.businessId&&m.role==="STAFF"))throw Error("Rider membership not verified");
-  report.deliveryStaff.push({name,email:rider.email,vehicle,role:"STAFF",dispatchEnabled:false});
+  const roster="/v1/marketplace/delivery";
+  const created=await call("PUT",roster+"/roster/"+staff.staff.id+cb.scope,{expectedRevision:0,vehicleType:vehicle,serviceArea:"Greater Accra",enabled:true},courier.headers,200);
+  const availability=slug==="kofi"||slug==="akua"?"AVAILABLE":slug==="samuel"?"UNAVAILABLE":"OFF_DUTY";
+  const duty=await call("POST",roster+"/me/availability"+cb.scope,{expectedRevision:created.rider.revision,availability},rider.headers,200);
+  if(duty.rider.availability!==availability)throw Error("Seeded rider duty status not verified");
+  report.deliveryStaff.push({name,email:rider.email,vehicle,role:"STAFF",availability,dispatchEnabled:false});
  }
+ const roster=await call("GET","/v1/marketplace/delivery/roster"+cb.scope,undefined,courier.headers,200);
+ if(roster.riders.length!==4||roster.riders.filter((r:{availability:string})=>r.availability==="AVAILABLE").length!==2)throw Error("Expected four seeded rider profiles and two available riders");
  const path="/v1/marketplace/pickup-requests",inbox="/v1/marketplace/merchant/pickup-requests";
  for(const [index,slug,unitName,quantity,state] of [[0,"waakye","Waakye regular",2,"REQUESTED"],[1,"groceries","Egg tray",2,"ACKNOWLEDGED"],[2,"hardware","Cement 50kg",3,"COMPLETED"],[3,"gobe","Beans regular",1,"DECLINED"],[4,"electronics","LED bulb",2,"CANCELLED"],[5,"waakye","Waakye large",1,"COMPLETED"]] as const){
   const store=stores.get(slug)!,buyer=buyers[index]!,unit=store.units.find(u=>u.name===unitName)!;
