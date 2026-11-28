@@ -1,10 +1,27 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { applyMigrations } from "../src/migrations/migration-runner.js";
 import { getBusinessFinancialMetricIntelligence } from "../src/business-intelligence/metric-service.js";
+
+// The fixture is intentionally historical. Pin only the report window, not
+// the report data or SQL, so the mapping assertions remain valid in any month.
+// The canonical report range implementation has its own integration coverage.
+vi.mock("../src/reports.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/reports.js")>();
+  return {
+    ...real,
+    getFinancialSummaryReport: (pool: Parameters<typeof real.getFinancialSummaryReport>[0], input: Parameters<typeof real.getFinancialSummaryReport>[1]) => {
+      const { range, ...scope } = input;
+      if (range !== "month") throw new Error("Metric fixture expects a month range");
+      return real.getFinancialSummaryReport(pool, {
+        ...scope, from: "2026-10-01T00:00:00.000Z", to: "2026-11-01T00:00:00.000Z",
+      });
+    },
+  };
+});
 
 const { Pool } = pg;
 const baseDatabaseUrl = process.env.DATABASE_URL ?? "postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
