@@ -66,7 +66,7 @@ export type MobileCatalogPatch=Partial<Pick<MobileCatalogItem,"name"|"sku"|"unit
 export type MobileInventoryDetail={item:Omit<MobileInventoryItem,"latestStockUnitCostMinor">&{active:boolean};movements:Array<{id:string;stockUnitCode:string;quantityDelta:number;location:string;reason:string;actorName:string|null;occurredAt:string}>};
 export type MobileDocumentKind="QUOTATION"|"PROFORMA";
 export type MobileDocumentSummary={id:string;businessId:string;branchId:string;documentNumber:string;kind:MobileDocumentKind;status:"DRAFT"|"ISSUED"|"CANCELLED";customerId:string|null;customerName:string;customerPhone:string|null;customerEmail:string|null;currencyCode:string;notes:string;totalMinor:number;expiresAt:string|null;updatedAt:string};
-export type MobileDocument=MobileDocumentSummary&{lines:Array<{id:string;itemId:string;itemName:string;saleUnitCode:string;quantity:number;unitNetMinor:number;lineTotalMinor:number}>};
+export type MobileDocument=MobileDocumentSummary&{companyLogoUrl?:string|null;lines:Array<{id:string;itemId:string;itemName:string;saleUnitCode:string;quantity:number;unitNetMinor:number;lineTotalMinor:number}>};
 export type MobileDocumentInput={businessId:string;branchId:string;clientRequestId:string;kind:MobileDocumentKind;customerId?:string;customerName:string;customerPhone:string;customerEmail:string;notes:string;expiresAt?:string;lines:Array<{itemId:string;saleUnitCode:string;quantity:number}>};
 export type MobileSupplier={id:string;name:string;phone:string|null;email:string|null;address:string|null;paymentTermsDays:number;active:boolean;balanceMinor:number;updatedAt:string};
 export type MobileSupplierDetail={supplier:MobileSupplier;obligations:Array<{id:string;purchaseId:string;originalMinor:number;openMinor:number;dueAt:string}>;ledger:Array<{id:string;currencyCode:string;balanceDeltaMinor:number;method:string;sourceType:string;occurredAt:string}>};
@@ -229,6 +229,9 @@ export class MobileApiClient {
   }
   getInventoryDetail(businessId:string,branchId:string,itemId:string):Promise<MobileInventoryDetail>{
     return this.authorizedJson("/v1/inventory/"+encodeURIComponent(itemId)+"?"+new URLSearchParams({businessId,branchId,limit:"50"}).toString(),{method:"GET"});
+  }
+  managedMediaUrl(path:string|null|undefined):string|null{
+    return typeof path==="string"&&/^\/v1\/media\/[0-9a-f-]{36}$/i.test(path)?this.baseUrl+path:null;
   }
   getDocuments(businessId:string,branchId:string):Promise<{documents:MobileDocumentSummary[]}>{
     return this.authorizedJson("/v1/commercial-documents?"+new URLSearchParams({businessId,branchId,limit:"100"}).toString(),{method:"GET"});
