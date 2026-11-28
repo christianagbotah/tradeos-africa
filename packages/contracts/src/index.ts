@@ -34,3 +34,4 @@ export * from "./business-notifications.js";
 export * from "./merchant-billing.js";
 
 export * from "./marketplace.js";
+export * from "./marketplace-pickup.js";
