@@ -51,7 +51,7 @@ export function NearMeScreen({api,online,onBack,userId}:{api:MobileApiClient;onl
    <Text style={styles.heading}>{detail.storefront.name}</Text><Text style={styles.body}>{detail.storefront.description}</Text>
    <Text style={styles.meta}>{fulfilment(detail.storefront)}</Text>
    <Text style={styles.heading}>Published prices</Text>
-   {detail.units.map(u=><View style={styles.line} key={u.id}><View style={styles.flex}><Text style={styles.name}>{u.name}</Text><Text style={styles.meta}>{u.unitLabel}{u.kind==="SERVICE"?"":u.availableQuantity==null?" · Availability unverified":u.availableQuantity===0?" · Out of stock":" · "+u.availableQuantity+" available to order"}</Text></View><Text style={styles.name}>{price(u.priceMinor,detail.storefront.currencyCode)}</Text></View>)}
+   {detail.units.map(u=><View style={styles.line} key={u.id}><View style={styles.flex}><Text style={styles.name}>{u.name}</Text><Text style={styles.meta}>{u.unitLabel}{u.kind==="SERVICE"?"":u.availableQuantity==null?" · Availability unverified":u.availableQuantity===0?" · Out of stock":" · "+(u.availableQuantity===99?"99+ available (max 99 per request)":u.availableQuantity+" available to order")}</Text></View><Text style={styles.name}>{price(u.priceMinor,detail.storefront.currencyCode)}</Text></View>)}
    {!detail.units.length?<Text style={styles.body}>No current published prices.</Text>:null}
    <Banner tone="info" message="Current orderable quantities are checked again at submission. Payments are not enabled."/>
   </Card>:<>
