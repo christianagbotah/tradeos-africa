@@ -170,7 +170,7 @@ describe("tracked stock holds",()=>{
    const r=await app.inject({method:"POST",url,headers,payload});expect(r.statusCode,r.body).toBe(201);return r.json();
   };
   const fish=(await post("/v1/catalog/items",{businessId:a.businessId,name:"Synthetic tracked fish",kind:"PRODUCT",trackStock:true,stockUnitCode:"portion",units:[
-   {code:"portion",label:"Portion",canPurchase:true,canStock:true},
+   {code:"portion",label:"Portion",canPurchase:true,canStock:true,canSell:true,defaultSalePriceMinor:1000},
    {code:"large",label:"Large",canSell:true,defaultSalePriceMinor:2000}],
    conversions:[{fromUnitCode:"large",toUnitCode:"portion",factor:2}]})).item.id;
   const supplierId=(await post("/v1/suppliers",{businessId:a.businessId,name:"Synthetic supplier"})).supplier.id;
@@ -179,12 +179,12 @@ describe("tracked stock holds",()=>{
    expect(r.statusCode,r.body).toBe(200);return r.json().mutationResults[0];
   };
   expect(await sync("PURCHASE_RECEIVE_CREATE",{supplierId,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId:fish,purchaseUnitCode:"portion",quantity:10,unitCostMinor:500}]})).toMatchObject({status:"APPLIED"});
-  const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic stock vendor",category:"FOOD",locality:"QA Community",pickup:true,delivery:false,visit:false,units:[{itemId:fish,unitCode:"large"},{itemId:a.itemId,unitCode:"plate"}],submitForReview:true}});
+  const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic stock vendor",category:"FOOD",locality:"QA Community",pickup:true,delivery:false,visit:false,units:[{itemId:fish,unitCode:"large"},{itemId:fish,unitCode:"portion"},{itemId:a.itemId,unitCode:"plate"}],submitForReview:true}});
   expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
   const approved=await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic storefront reviewed"}});
   expect(approved.statusCode,approved.body).toBe(200);
   const menu=(await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json().units;
-  const fishUnit=menu.find((u:{name:string})=>u.name==="Synthetic tracked fish").id,foodUnit=menu.find((u:{name:string})=>u.name==="Waakye").id;
+  const fishUnit=menu.find((u:{name:string;unitLabel:string})=>u.name==="Synthetic tracked fish"&&u.unitLabel==="Large").id,smallUnit=menu.find((u:{name:string;unitLabel:string})=>u.name==="Synthetic tracked fish"&&u.unitLabel==="Portion").id,foodUnit=menu.find((u:{name:string})=>u.name==="Waakye").id;
   const buyerPath="/v1/marketplace/pickup-requests",inbox="/v1/marketplace/merchant/pickup-requests";
   // Independent carts see the same five sale units; only one can reserve three.
   expect(menu.find((u:{id:string})=>u.id===fishUnit).availableQuantity).toBe(5);
@@ -196,6 +196,9 @@ describe("tracked stock holds",()=>{
   const over=await request(one.headers,fishUnit,6);
   expect(over.statusCode,over.body).toBe(409);
   expect(over.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:5,reason:"INSUFFICIENT_STOCK"}]);
+  const mixed=await app.inject({method:"POST",url:buyerPath,headers:one.headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines:[{unitId:fishUnit,quantity:4,expectedPriceMinor:2000},{unitId:smallUnit,quantity:3,expectedPriceMinor:1000}]}});
+  expect(mixed.statusCode,mixed.body).toBe(409);expect(mixed.json().stockChanges.length).toBe(1);
+  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_requests WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
   const key1=randomUUID(),key2=randomUUID();
   const results=await Promise.all([request(one.headers,fishUnit,3,2000,key1),request(two.headers,fishUnit,3,2000,key2)]);
   expect(results.map(x=>x.statusCode).sort()).toEqual([200,409]);
