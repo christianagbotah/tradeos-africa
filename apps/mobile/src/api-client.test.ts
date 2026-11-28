@@ -350,3 +350,28 @@ describe("native delivery roster owner mutation",()=>{
   await expect(client.saveDeliveryRider("user-1","business","branch","staff",body)).rejects.toBeInstanceOf(SessionExpiredError);
  });
 });
+
+
+describe("native delivery quote account binding",()=>{
+ it("uses exact buyer reference and branch-scoped merchant decision with verified identity",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);seen.push(url);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(url.includes("/by-client-request/"))return jsonResponse({quote:null,clientRequestId:"ref/id"});
+   expect(url).toContain("/v1/marketplace/merchant/delivery-quotes/order%2Fid/decision?businessId=business&branchId=branch");
+   expect(init?.method).toBe("POST");expect(JSON.parse(String(init?.body))).toEqual({expectedRevision:1,decision:"QUOTED",deliveryMinor:1250});
+   return jsonResponse({quote:{id:"order/id"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.recoverDeliveryQuote("user-1","ref/id")).resolves.toEqual({quote:null,clientRequestId:"ref/id"});
+  expect(seen[1]).toContain("/by-client-request/ref%2Fid");
+  await expect(client.decideMerchantDeliveryQuote("user-1","business","branch","order/id",{expectedRevision:1,decision:"QUOTED",deliveryMinor:1250})).resolves.toMatchObject({quote:{id:"order/id"}});
+  expect(seen).toHaveLength(4);
+ });
+ it("rejects a changed session before any quote request is sent",async()=>{
+  const {client,persistence}=harness((async(input)=>{expect(String(input)).toMatch(/\/v1\/me$/);await persistence.saveSession(newSession);return jsonResponse(mePayload);}) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.recoverDeliveryQuote("user-1","ref")).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
