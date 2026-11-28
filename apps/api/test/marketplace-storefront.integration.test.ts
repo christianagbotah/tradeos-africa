@@ -266,6 +266,8 @@ describe("tracked stock holds",()=>{
   expect(newRequest.statusCode,newRequest.body).toBe(200);const collectId=newRequest.json().request.id;
   const ack=await app.inject({method:"POST",url:inbox+"/"+collectId+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"ACKNOWLEDGED"}});
   expect(ack.statusCode,ack.body).toBe(200);
+  await expect(pool.query("UPDATE marketplace_pickup_requests SET state='COMPLETED' WHERE id=$1",[collectId])).rejects.toMatchObject({code:"23514",constraint:"marketplace_pickup_completion_link_guard"});
+  expect(await held()).toBe(6);
   delete process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED;
   expect((await collect(collectId,2)).statusCode).toBe(404);
   process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED="true";
@@ -298,6 +300,10 @@ describe("tracked stock holds",()=>{
   expect(await held()).toBe(0);
   expect(await publicNow()).toBe(0);
   expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_completions WHERE request_id=$1 AND sale_id=$2",[collectId,saleId])).rows[0].n).toBe(1);
+  await expect(pool.query("UPDATE marketplace_pickup_completions SET amount_minor=amount_minor+1 WHERE request_id=$1",[collectId])).rejects.toMatchObject({code:"23514",constraint:"marketplace_pickup_completion_immutable"});
+  await expect(pool.query("DELETE FROM marketplace_pickup_completions WHERE request_id=$1",[collectId])).rejects.toMatchObject({code:"23514",constraint:"marketplace_pickup_completion_immutable"});
+  await expect(pool.query("UPDATE marketplace_pickup_requests SET state='CANCELLED' WHERE id=$1",[collectId])).rejects.toMatchObject({code:"23514",constraint:"marketplace_pickup_completion_link_guard"});
+  await expect(pool.query("UPDATE marketplace_pickup_requests SET subtotal_minor=subtotal_minor+1 WHERE id=$1",[collectId])).rejects.toMatchObject({code:"23514",constraint:"marketplace_pickup_completion_link_guard"});
   const totals=(await pool.query(`SELECT
    (SELECT count(*)::int FROM sales WHERE business_id=$1 AND status='COMPLETED') AS sales,
    (SELECT count(*)::int FROM payments WHERE business_id=$1 AND status='SUCCEEDED') AS payments,
