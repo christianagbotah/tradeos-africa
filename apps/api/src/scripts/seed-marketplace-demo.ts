@@ -4,7 +4,6 @@ import {writeFile} from "node:fs/promises";
 import {buildApp} from "../app.js";
 import {createPool} from "../db.js";
 import {hashPassword} from "../auth/security.js";
-import type {FastifyInjectOptions} from "fastify";
 
 const url=new URL(process.env.DATABASE_URL??"postgresql://invalid/invalid");
 if(process.env.TRADEOS_DEMO_SEED_CONFIRM!=="ISOLATED_MARKETPLACE_DEMO"||
@@ -32,7 +31,7 @@ const vendors:Vendor[]=[
  {slug:"salon",name:"Demo Crown Barber & Salon",category:"SALON",businessType:"SALON_BARBER",locality:"Achimota",latitude:5.618,longitude:-0.224,products:[{name:"Adult haircut",price:3000,kind:"SERVICE",unit:"service"},{name:"Children haircut",price:2000,kind:"SERVICE",unit:"service"},{name:"Braiding consultation",price:1000,kind:"SERVICE",unit:"service"}],pickup:false,delivery:false,visit:true}
 ];
 const report:{dataset:string;vendors:unknown[];buyers:string[];deliveryStaff:unknown[];orders:unknown[];limitations:string[]}={dataset:"SYNTHETIC — ISOLATED QA ONLY",vendors:[],buyers:[],deliveryStaff:[],orders:[],limitations:["Delivery dispatch and booking workflows are not implemented; rider accounts are existing STAFF role fixtures, service menus are discovery-only.","No real customer, telephone, payment provider, settlement or messaging integration. Locations are illustrative locality centers.","Active pickup reservations expire after the normal 30-minute window. Recreate the isolated database for a fresh seed."]};
-async function call(method:FastifyInjectOptions["method"],url:string,payload:unknown,headers:Headers|{cookie:string}|undefined,status:number){
+async function call(method:"GET"|"POST"|"PUT",url:string,payload:unknown,headers:Headers|{cookie:string}|undefined,status:number){
  const res=await app.inject({method,url,...(payload===undefined?{}:{payload:payload as object}),...(headers?{headers}:{})});
  if(res.statusCode!==status){let code="UNKNOWN";try{code=res.json().error??code;}catch{}throw Error(method+" "+url.split("?")[0]+" expected "+status+", got "+res.statusCode+" ("+code+")");}
  return res.json();
