@@ -14,6 +14,13 @@ on:
       - 'apps/web/app/(workspace)/marketplace/delivery-orders/**'
       - 'apps/mobile/src/screens/DeliveryRosterScreen.tsx'
       - 'apps/mobile/src/delivery-roster-model.ts'
+      - 'apps/mobile/src/screens/NativeDeliveryOrderPanel.tsx'
+      - 'apps/mobile/src/screens/MerchantDeliveryOrderScreen.tsx'
+      - 'apps/mobile/src/screens/NativeDeliveryQuotePanel.tsx'
+      - 'apps/mobile/src/screens/MerchantDeliveryQuoteScreen.tsx'
+      - 'apps/mobile/src/api-client.ts'
+      - 'packages/contracts/src/marketplace.ts'
+      - 'packages/domain/src/marketplace-dispatch.ts'
   workflow_dispatch:
 permissions:
   contents: read
