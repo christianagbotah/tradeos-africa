@@ -244,6 +244,27 @@ export class MobileApiClient {
   setDeliveryAvailability(userId:string,businessId:string,branchId:string,expectedRevision:number,availability:import("@tradeos/contracts").DeliveryAvailability):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
     return this.customerScopedJson(userId,"/v1/marketplace/delivery/me/availability?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify({expectedRevision,availability})});
   }
+  deliveryQuoteCapabilities():Promise<import("@tradeos/contracts").DeliveryQuoteCapabilities>{
+    return this.publicMarketplaceJson("/v1/marketplace/delivery-quote-capabilities");
+  }
+  listDeliveryQuotes(userId:string):Promise<import("@tradeos/contracts").DeliveryQuoteList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes",{method:"GET"});
+  }
+  submitDeliveryQuote(userId:string,input:import("@tradeos/contracts").DeliveryQuoteInput):Promise<import("@tradeos/contracts").DeliveryQuoteResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes",{method:"POST",body:JSON.stringify(input)});
+  }
+  recoverDeliveryQuote(userId:string,clientRequestId:string):Promise<import("@tradeos/contracts").DeliveryQuoteRecoveryResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes/by-client-request/"+encodeURIComponent(clientRequestId),{method:"GET"});
+  }
+  cancelDeliveryQuote(userId:string,id:string,expectedRevision:number):Promise<import("@tradeos/contracts").DeliveryQuoteResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes/"+encodeURIComponent(id)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  listMerchantDeliveryQuotes(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryQuoteList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-quotes?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  decideMerchantDeliveryQuote(userId:string,businessId:string,branchId:string,id:string,decision:import("@tradeos/contracts").DeliveryQuoteDecision):Promise<import("@tradeos/contracts").DeliveryQuoteResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-quotes/"+encodeURIComponent(id)+"/decision?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify(decision)});
+  }
   pickupCapabilities():Promise<{pickupRequestsEnabled:boolean}>{
     return this.publicMarketplaceJson("/v1/marketplace/pickup-capabilities");
   }
