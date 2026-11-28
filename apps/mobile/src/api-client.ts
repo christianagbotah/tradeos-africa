@@ -238,6 +238,14 @@ export class MobileApiClient {
   cancelPickupRequest(userId:string,requestId:string,expectedRevision:number):Promise<PickupRequestResponse>{
     return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests/"+encodeURIComponent(requestId)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
   }
+  listMerchantPickupRequests(userId:string,businessId:string,branchId:string):Promise<PickupRequestList>{
+    const scope=new URLSearchParams({businessId,branchId});
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests?"+scope,{method:"GET"});
+  }
+  decideMerchantPickupRequest(userId:string,businessId:string,branchId:string,requestId:string,expectedRevision:number,decision:"ACKNOWLEDGED"|"DECLINED"|"RESERVE"):Promise<PickupRequestResponse>{
+    const scope=new URLSearchParams({businessId,branchId});
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/"+encodeURIComponent(requestId)+(decision==="RESERVE"?"/reserve":"/decision")+"?"+scope,{method:"POST",body:JSON.stringify({expectedRevision,...(decision==="RESERVE"?{}:{decision})})});
+  }
   // Pin each consumer operation to the already signed-in identity. Never retry a
   // request using credentials from a changed account or overwrite merchant storage.
   private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{

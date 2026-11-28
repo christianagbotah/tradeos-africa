@@ -15,6 +15,7 @@ import { MobileRuntime } from "./src/runtime";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { NearMeScreen } from "./src/screens/NearMeScreen";
+import { MerchantPickupScreen } from "./src/screens/MerchantPickupScreen";
 import { MoreScreen } from "./src/screens/MoreScreen";
 import { NotificationsScreen } from "./src/screens/NotificationsScreen";
 import { BusinessQuestionsScreen } from "./src/screens/BusinessQuestionsScreen";
@@ -87,7 +88,7 @@ function MobileWorkspace() {
   const [feedback,setFeedback]=useState<MobileActionFeedback|null>(null);
   const [consumerMode,setConsumerMode]=useState(false);
   const checkoutLock=useRef(false);
-  const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "providers" | "workspaceSwitch">("dashboard");
+  const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "providers" | "workspaceSwitch" | "pickupRequests">("dashboard");
 
   useEffect(() => {
     let mounted = true;
@@ -212,7 +213,7 @@ function MobileWorkspace() {
   const workspaceReady=snapshot.phase==="READY"&&ready!==null;
   const attendantOnly=ready?.membership.role==="POS_ATTENDANT";
   const activeScreen=attendantOnly?"sell":screen;
-  const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",providers:"Payment & SMS integrations",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
+  const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",providers:"Payment & SMS integrations",pickupRequests:"Pickup requests",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
   const consumerUserId=snapshot.bootstrap?.status==="READY"||snapshot.bootstrap?.status==="NEEDS_BUSINESS"?snapshot.bootstrap.user.id:null;
   if(consumerMode&&!attendantOnly&&["SIGNED_OUT","NEEDS_BUSINESS","READY"].includes(snapshot.phase))return <SafeAreaView style={[styles.safeArea,styles.workspaceSafeArea]}><StatusBar barStyle="dark-content"/><NearMeScreen key={consumerUserId??"guest"} api={api} userId={consumerUserId} online={snapshot.online===true} onBack={()=>setConsumerMode(false)}/></SafeAreaView>;
   return (
@@ -381,8 +382,10 @@ function MobileWorkspace() {
                   onGoToInventory={()=>setScreen("inventory")}
                   onGoToQuestions={() => setScreen("questions")}
                   onBrowseNearby={()=>{if(!checkoutLock.current&&!snapshot.checkoutBusy)setConsumerMode(true);}}
+                  onGoToPickupRequests={()=>{if(!checkoutLock.current&&!snapshot.checkoutBusy)setScreen("pickupRequests");}}
                 />
               ) : null}
+              {activeScreen==="pickupRequests"&&ready?<MerchantPickupScreen key={[ready.user.id,ready.business.id,ready.branch.id,ready.membership.role].join(":")} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role} online={snapshot.online===true} onBack={()=>setScreen("more")}/>:null}
               {activeScreen === "questions" && ready ? (
                 <BusinessQuestionsScreen
                   key={ready.user.id + ":" + ready.membership.businessId + ":" + ready.branch.id + ":" + ready.membership.role}
@@ -407,7 +410,7 @@ function MobileWorkspace() {
               ) : null}
             </View>
             <BottomNav
-              active={activeScreen === "notifications" || activeScreen === "questions" || activeScreen==="catalog" || activeScreen==="inventory" || activeScreen==="documents" || activeScreen==="suppliers" || activeScreen==="purchaseOrders" || activeScreen==="finance" || activeScreen==="operations" || activeScreen==="reports" || activeScreen==="businessAdmin" || activeScreen==="providers" || activeScreen==="workspaceSwitch" ? "more" : activeScreen}
+              active={activeScreen === "notifications" || activeScreen === "questions" || activeScreen==="catalog" || activeScreen==="inventory" || activeScreen==="documents" || activeScreen==="suppliers" || activeScreen==="purchaseOrders" || activeScreen==="finance" || activeScreen==="operations" || activeScreen==="reports" || activeScreen==="businessAdmin" || activeScreen==="providers" || activeScreen==="workspaceSwitch" || activeScreen==="pickupRequests" ? "more" : activeScreen}
               onChange={next=>{if(!checkoutLock.current)setScreen(next);}}
               attendantOnly={attendantOnly}
               onSignOut={()=>{if(!checkoutLock.current)setFeedback(signOutFeedback);}}
