@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from "react";
-import {ActivityIndicator,Pressable,ScrollView,StyleSheet,Text,View} from "react-native";
+import {AccessibilityInfo,ActivityIndicator,Animated,Pressable,ScrollView,StyleSheet,Text,View} from "react-native";
 import * as Crypto from "expo-crypto";
 import {MobileApiError,type MobileApiClient,type MobileDocument,type MobileDocumentSummary,type MobileCatalogItem} from "../api-client";
 import {buildDocumentInput,canReadDocuments,canWriteDocuments,canCancelDocuments,documentMatchesScope,editDocumentDraft,reconcileDocuments,type DocumentDraft} from "../document-workspace";
@@ -19,6 +19,11 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
  const [search,setSearch]=useState(""),[itemSearch,setItemSearch]=useState(""),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
  const [action,setAction]=useState<"issue"|"cancel"|null>(null),[uncertain,setUncertain]=useState(false);
  const sequence=useRef(0),detailSeq=useRef(0),lock=useRef(false),live=useRef(true);
+ const scroll=useRef<ScrollView>(null),pulse=useRef(new Animated.Value(0)).current;
+ const [saved,setSaved]=useState<{id:string;created:boolean}|null>(null);
+ const [reduceMotion,setReduceMotion]=useState(true);
+ useEffect(()=>{let active=true;void AccessibilityInfo.isReduceMotionEnabled().then(value=>{if(active)setReduceMotion(value);}).catch(()=>{});const sub=AccessibilityInfo.addEventListener("reduceMotionChanged",setReduceMotion);return()=>{active=false;sub.remove();};},[]);
+ useEffect(()=>{if(!saved)return;pulse.setValue(0);const animation=Animated.loop(Animated.sequence([Animated.timing(pulse,{toValue:1,duration:350,useNativeDriver:false}),Animated.timing(pulse,{toValue:0,duration:350,useNativeDriver:false})]),{iterations:3});if(!reduceMotion)animation.start();const timeout=setTimeout(()=>setSaved(null),3500);return()=>{animation.stop();clearTimeout(timeout);pulse.setValue(0);};},[saved,pulse,reduceMotion]);
  useEffect(()=>{live.current=true;return()=>{live.current=false;++sequence.current;++detailSeq.current;}},[]);
  const refresh=useCallback(async()=>{
    const n=++sequence.current;
@@ -53,7 +58,7 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
      const response=await api.saveDocument(input,draft.revision);
      if(!live.current)return;
      if(draft.revision&&response.document.id!==draft.revision.id)throw new Error("Unexpected document.");
-     apply(response.document);onFeedback({tone:"success",title:"Document saved",message:"The server confirmed the draft and calculated its total."});void refresh();
+     apply(response.document);setSaved({id:response.document.id,created:!draft.revision});onFeedback({tone:"success",title:"Document saved",message:"The server confirmed the draft and calculated its total."});void refresh();
    }catch(e){if(live.current){
      setError(e instanceof MobileApiError&&e.statusCode===409?"Document changed or its request conflicts. Review the existing document before retrying.":e instanceof Error?e.message:"Could not confirm the document.");
      if(!(e instanceof MobileApiError&&[400,403,422].includes(e.statusCode)))setUncertain(true);
@@ -67,7 +72,7 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
    finally{lock.current=false;if(live.current)setBusy(false);}
  }
  const candidates=catalog.filter(i=>i.active&&i.units.some(u=>u.canSell&&u.defaultSalePriceMinor!==null)&&(!itemSearch.trim()||i.name.toLowerCase().includes(itemSearch.trim().toLowerCase())||(i.sku??"").toLowerCase().includes(itemSearch.trim().toLowerCase()))).slice(0,20);
- return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+ return <ScrollView ref={scroll} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
   <View style={styles.row}><Text style={[styles.title,styles.flex]}>Quotes &amp; proformas</Text><Button variant="secondary" size="compact" disabled={busy} accessibilityLabel="Back to more" onPress={onBack}>Back</Button></View>
   {!read?<Banner tone="warning" message="Your role cannot access documents."/>:!online?<Banner tone="info" message="Documents require a live connection; drafts are not submitted offline."/>:<>
   <View style={styles.row}><Button variant="secondary" style={styles.flex} disabled={busy} accessibilityLabel="Refresh documents" onPress={()=>void refresh()}>Refresh</Button>{write?<Button variant="gold" style={styles.flex} disabled={busy||!!draft} accessibilityLabel="New document" onPress={start}>New document</Button>:null}</View>
@@ -89,8 +94,9 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
     <Button loading={busy} disabled={uncertain&&!!draft.revision} accessibilityLabel="Save document draft" onPress={()=>void save()}>{uncertain?"Retry same draft":"Save draft"}</Button>
     <Button variant="secondary" disabled={busy} accessibilityLabel="Close draft" onPress={()=>{setDraft(null);setUncertain(false);void refresh();}}>Close draft</Button>
   </Card>:null}
-  {selected&&!draft?<Card style={styles.card}>
+  {selected&&!draft?<Animated.View key={selected.id} onLayout={event=>{if(saved?.id===selected.id){const y=event.nativeEvent.layout.y;requestAnimationFrame(()=>scroll.current?.scrollTo({y:Math.max(0,y-spacing.s2),animated:!reduceMotion}));}}} style={saved?.id===selected.id?{borderWidth:2,borderRadius:16,borderColor:colors.positive,backgroundColor:pulse.interpolate({inputRange:[0,1],outputRange:[colors.canvas,colors.positiveSoft]})}:undefined}><Card style={[styles.card,saved?.id===selected.id?{backgroundColor:"transparent"}:undefined]}>
     <View style={styles.row}><Text style={[styles.heading,styles.flex]}>{selected.documentNumber}</Text><Button variant="secondary" size="compact" disabled={busy} accessibilityLabel="Close document" onPress={()=>{setSelected(null);setAction(null);}}>Close</Button></View>
+    {saved?.id===selected.id?<Text accessibilityLiveRegion="polite" style={styles.saved}>{saved.created?"Just created":"Just updated"}</Text>:null}
     <Text style={styles.muted}>{selected.kind} · {selected.status} · {selected.customerName}</Text>
     {selected.lines.map(l=><View key={l.id} style={styles.row}><View style={styles.flex}><Text style={styles.heading}>{l.itemName}</Text><Text style={styles.muted}>{l.quantity} {l.saleUnitCode} @ {formatMoney(l.unitNetMinor,selected.currencyCode)}</Text></View><Text style={styles.heading}>{formatMoney(l.lineTotalMinor,selected.currencyCode)}</Text></View>)}
     <Text style={styles.title}>{formatMoney(selected.totalMinor,selected.currencyCode)}</Text><Text style={styles.muted}>{selected.notes}</Text>
@@ -98,11 +104,11 @@ export function DocumentsScreen({api,businessId,branchId,role,online,currencyCod
     {selected.status==="DRAFT"&&write&&!action?<><Button variant="gold" accessibilityLabel="Edit draft document" onPress={()=>setDraft(editDocumentDraft(selected,Crypto.randomUUID()))}>Edit draft</Button><Button accessibilityLabel="Issue document" onPress={()=>setAction("issue")}>Issue document</Button></>:null}
     {selected.status!=="CANCELLED"&&canCancelDocuments(role)&&!action?<Button variant="secondary" accessibilityLabel="Cancel document" onPress={()=>setAction("cancel")}>Cancel document</Button>:null}
     {action?<><Banner tone="warning" message={action==="issue"?"Issue this draft? Issued documents cannot be edited.":"Cancel this document? Its audit history remains."}/><Button loading={busy} variant={action==="cancel"?"danger":"primary"} accessibilityLabel={"Confirm "+action} onPress={()=>void transition()}>Confirm {action}</Button><Button variant="secondary" disabled={busy} accessibilityLabel="Keep document unchanged" onPress={()=>setAction(null)}>Keep unchanged</Button></>:null}
-  </Card>:null}
+  </Card></Animated.View>:null}
   <Card style={styles.card}><Input label="Search documents" value={search} onChangeText={setSearch} placeholder="Number or customer"/>{loading?<ActivityIndicator color={colors.goldStrong}/>:null}
     {rows.filter(d=>(d.documentNumber+" "+d.customerName+" "+d.kind).toLowerCase().includes(search.trim().toLowerCase())).map(d=><Pressable key={d.id} disabled={busy||!!draft} accessibilityRole="button" accessibilityLabel={"View "+d.documentNumber} onPress={()=>void open(d.id)} style={styles.list}><View style={styles.flex}><Text style={styles.heading}>{d.documentNumber} · {d.status}</Text><Text style={styles.muted}>{d.customerName} · {d.kind}</Text></View><Text style={styles.heading}>{formatMoney(d.totalMinor,d.currencyCode)}</Text></Pressable>)}
     {!loading&&rows.length===0?<Text style={styles.muted}>No documents yet.</Text>:null}
   </Card></>}
  </ScrollView>;
 }
-const styles=StyleSheet.create({page:{flexGrow:1,backgroundColor:colors.canvas,padding:spacing.s4,gap:spacing.s4,paddingBottom:spacing.s8},row:{flexDirection:"row",alignItems:"center",gap:spacing.s2},flex:{flex:1,minWidth:0},title:{fontSize:typography.section,fontWeight:typography.weightHeavy,color:colors.textStrong},heading:{fontSize:typography.supporting,fontWeight:typography.weightBold,color:colors.textStrong},muted:{fontSize:typography.meta,color:colors.textMuted},card:{gap:spacing.s3},wrap:{flexDirection:"row",flexWrap:"wrap",gap:spacing.s2},list:{flexDirection:"row",alignItems:"center",gap:spacing.s2,paddingVertical:spacing.s3,borderBottomWidth:1,borderBottomColor:colors.border}});
+const styles=StyleSheet.create({page:{flexGrow:1,backgroundColor:colors.canvas,padding:spacing.s4,gap:spacing.s4,paddingBottom:spacing.s8},row:{flexDirection:"row",alignItems:"center",gap:spacing.s2},flex:{flex:1,minWidth:0},title:{fontSize:typography.section,fontWeight:typography.weightHeavy,color:colors.textStrong},heading:{fontSize:typography.supporting,fontWeight:typography.weightBold,color:colors.textStrong},muted:{fontSize:typography.meta,color:colors.textMuted},card:{gap:spacing.s3},saved:{fontSize:typography.meta,fontWeight:typography.weightBold,color:colors.positive},wrap:{flexDirection:"row",flexWrap:"wrap",gap:spacing.s2},list:{flexDirection:"row",alignItems:"center",gap:spacing.s2,paddingVertical:spacing.s3,borderBottomWidth:1,borderBottomColor:colors.border}});
