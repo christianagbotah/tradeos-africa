@@ -97,7 +97,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp()+interval '30 minutes',statement_timestamp()+interval '30 minutes') RETURNING *,false AS expired`,[sid,s.business_id,s.branch_id,a.userId,key,hash,s.display_name,s.locality,code,total.toString()])).rows[0]!;
   for(const l of snapshot)await c.query("INSERT INTO marketplace_pickup_request_lines(request_id,public_unit_id,item_name,unit_label,quantity,unit_price_minor,line_total_minor) VALUES($1,$2,$3,$4,$5,$6,$7)",[r.id,l.public_unit_id,l.item_name,l.unit_label,l.quantity,l.unit_price_minor,l.line_total_minor]);
   for(const item of planned)await c.query("INSERT INTO marketplace_stock_holds(request_id,business_id,branch_id,item_id,stock_unit_code,quantity) VALUES($1,$2,$3,$4,$5,$6)",[r.id,s.business_id,s.branch_id,item.itemId,item.unit,stockDecimal(item.quantity)]);
-  await audit(c,r,a);return {request:await view(c,r),replayed:false};
+  await audit(c,r,a);const result=await view(c,r);if(!result.stockReserved)throw conflict();return {request:result,replayed:false};
  }));
  app.get(buyerPath,(req,reply)=>handle(req,reply,async(c,a)=>{
   object(req.query,[]);const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE buyer_user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50",[a.userId]);
@@ -122,8 +122,8 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
    if(r.state!=="REQUESTED"||!r.stock_hold_expires_at)throw conflict();const s=await liveStore(c,r.storefront_id);if(s.currency_code.trim()!==r.currency_code.trim())throw conflict();
    for(const l of await lines(c,r.id))await liveLine(c,s,{unitId:l.public_unit_id,quantity:l.quantity,expectedPriceMinor:Number(l.unit_price_minor)});
   }
-  const updated=(await c.query<OrderRow>("UPDATE marketplace_pickup_requests SET state=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *,false AS expired",[r.id,next])).rows[0]!;
-  await audit(c,updated,a);return {request:await view(c,updated),replayed:false};
+  const updated=(await c.query<OrderRow>("UPDATE marketplace_pickup_requests SET state=$2,revision=revision+1,updated_at=now() WHERE id=$1 AND expires_at>clock_timestamp() AND (stock_hold_expires_at IS NULL OR stock_hold_expires_at>clock_timestamp()) RETURNING *,false AS expired",[r.id,next])).rows[0]!;
+  if(!updated)throw conflict();await audit(c,updated,a);return {request:await view(c,updated),replayed:false};
  }
  app.post<{Params:{requestId:string}}>(buyerPath+"/:requestId/cancel",{bodyLimit:1024},(req,reply)=>handle(req,reply,async(c,a)=>{
   const body=object(req.body,["expectedRevision"]),expected=integer(body.expectedRevision,1,2147483646);
