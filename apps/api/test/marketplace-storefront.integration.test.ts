@@ -207,7 +207,7 @@ describe("tracked stock holds",()=>{
   const stalePriceKey=randomUUID();
   const stalePrice=await request(one.headers,fishUnit,1,1999,stalePriceKey);
   expect(stalePrice.statusCode,stalePrice.body).toBe(409);expect(stalePrice.json().error).toBe("MARKETPLACE_LISTING_CHANGED");
-  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_requests WHERE buyer_user_id=(SELECT buyer_user_id FROM marketplace_pickup_requests WHERE client_request_id=$1 LIMIT 1) OR client_request_id=$1",[stalePriceKey])).rows[0].n).toBe(0);
+  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_requests WHERE client_request_id=$1",[stalePriceKey])).rows[0].n).toBe(0);
   expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_stock_holds WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
   const over=await request(one.headers,fishUnit,6);
   expect(over.statusCode,over.body).toBe(409);
