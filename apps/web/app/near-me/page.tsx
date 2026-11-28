@@ -3,6 +3,7 @@ import {useEffect,useRef,useState,type FormEvent} from "react";
 import Link from "next/link";
 import {MARKETPLACE_CATEGORIES,type MarketplaceSearchResponse,type MarketplaceDetailResponse,type PublicStorefront} from "@tradeos/contracts";
 import styles from "./near-me.module.css";
+import {PickupPanel} from "./pickup-panel";
 const categoryName=(key:string)=>MARKETPLACE_CATEGORIES.find(([id])=>id===key)?.[1]??"Local business";
 const price=(minor:number,currency:string)=>currency==="GHS"?"₵"+(minor/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2}):currency+" "+(minor/100).toFixed(2);
 const fulfilment=(s:PublicStorefront)=>[s.pickup?"Pickup":null,s.delivery?"Delivery offered":null,s.visit?"Visit":null].filter(Boolean).join(" · ");
@@ -80,5 +81,6 @@ export default function NearMe(){
    {cursor?<button className={styles.secondary} onClick={()=>void search(filters,cursor)} disabled={loading}>Load more</button>:null}
   </>}
   {error?<p role="alert" className={styles.notice}>{error}</p>:null}
+  <PickupPanel detail={detail}/>
  </main>;
 }

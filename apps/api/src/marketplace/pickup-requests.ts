@@ -62,6 +62,7 @@ async function fetchOrder(c:DatabaseClient,oid:string,filter:string,params:strin
 async function audit(c:DatabaseClient,r:OrderRow,a:AuthContext){await c.query("INSERT INTO marketplace_pickup_request_events(request_id,revision,actor_user_id,state) VALUES($1,$2,$3,$4)",[r.id,r.revision,a.userId,r.state]);}
 function enabled(){if(!marketplaceEnabled()||process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED!=="true")throw missing();}
 export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePool){
+ app.get("/v1/marketplace/pickup-capabilities",(_req,reply)=>{reply.header("Cache-Control","no-store");return {pickupRequestsEnabled:marketplaceEnabled()&&process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED==="true"};});
  async function handle(req:FastifyRequest,reply:FastifyReply,fn:(c:DatabaseClient,a:AuthContext)=>Promise<unknown>){
   reply.header("Cache-Control","no-store");
   try{enabled();const a=await authenticateAccessToken(pool,req.headers.authorization);

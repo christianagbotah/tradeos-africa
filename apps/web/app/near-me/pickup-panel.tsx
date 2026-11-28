@@ -1,0 +1,73 @@
+"use client";
+import {useEffect,useRef,useState,type FormEvent} from "react";
+import type {MarketplaceDetailResponse,PickupRequest,PickupRequestInput,PickupRequestList,PickupRequestResponse} from "@tradeos/contracts";
+import {generateUuid} from "../../lib/offline-sync";
+import styles from "./near-me.module.css";
+const path="/v1/marketplace/pickup-requests";
+const money=(n:number,c:string)=>(c==="GHS"?"₵":c+" ")+(n/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
+type Session={userId:string;name:string;accessToken:string};
+type CartLine={unitId:string;name:string;unitLabel:string;priceMinor:number;quantity:number};
+type Cart={store:MarketplaceDetailResponse["storefront"];items:CartLine[]};
+const labels={REQUESTED:"Awaiting merchant",ACKNOWLEDGED:"Acknowledged — availability unconfirmed",DECLINED:"Declined",CANCELLED:"Cancelled",EXPIRED:"Expired"} as const;
+async function request<T>(url:string,method:string,body?:unknown,session?:Session):Promise<T>{
+ const r=await fetch(url,{method,cache:"no-store",credentials:"omit",headers:{"Content-Type":"application/json",...(session?{Authorization:"Bearer "+session.accessToken}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===401?"Sign in again to continue.":data.message??"Request unavailable. Refresh and review.");
+ return data as T;
+}
+export function PickupPanel({detail}:{detail:MarketplaceDetailResponse|null}){
+ const [enabled,setEnabled]=useState(false),[session,setSession]=useState<Session|null>(null),[register,setRegister]=useState(false);
+ const [identifier,setIdentifier]=useState(""),[name,setName]=useState(""),[secret,setSecret]=useState("");
+ const [cart,setCart]=useState<Cart|null>(null),[pending,setPending]=useState<{input:PickupRequestInput;userId:string}|null>(null);
+ const [orders,setOrders]=useState<PickupRequest[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const lock=useRef(false),live=useRef(true);
+ useEffect(()=>{live.current=true;const controller=new AbortController();
+  void fetch("/v1/marketplace/pickup-capabilities",{cache:"no-store",credentials:"omit",signal:controller.signal}).then(r=>r.ok?r.json():null).then(d=>{if(live.current)setEnabled(d?.pickupRequestsEnabled===true);}).catch(()=>{});
+  return()=>{live.current=false;controller.abort();};
+ },[]);
+ async function run(fn:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(live.current)setError(e instanceof Error?e.message:"Request failed");}finally{lock.current=false;if(live.current)setBusy(false);}}
+ async function refresh(s:Session){const result=await request<PickupRequestList>(path,"GET",undefined,s);if(live.current)setOrders(result.requests);}
+ function signIn(e:FormEvent){e.preventDefault();void run(async()=>{
+  const body={password:secret,platform:"WEB",deviceKey:"marketplace-"+generateUuid(),appVersion:"0.0.1",...(register?{displayName:name.trim(),email:identifier.trim()}:{identifier:identifier.trim()})};
+  const result=await request<{user:{id:string;displayName:string};session:{accessToken:string}}>("/v1/auth/"+(register?"register":"login"),"POST",body);
+  if(!result.user?.id||!result.session?.accessToken)throw Error("Incomplete sign-in");
+  if(!live.current)return;
+  const s={userId:result.user.id,name:result.user.displayName,accessToken:result.session.accessToken};
+  if(pending&&pending.userId!==s.userId){setPending(null);setCart(null);}
+  setSession(s);setSecret("");setOrders([]);await refresh(s);
+ });}
+ function add(u:MarketplaceDetailResponse["units"][number]){
+  if(!detail||busy||pending||u.kind==="SERVICE"||!detail.storefront.pickup)return;
+  if(cart&&cart.items.length&&cart.store.id!==detail.storefront.id){setError("Finish or clear your other shop cart first.");return;}
+  setError("");setCart(old=>{
+   const items=old?.store.id===detail.storefront.id?old.items:[],line=items.find(x=>x.unitId===u.id);
+   if(line)return {store:detail.storefront,items:items.map(x=>x.unitId===u.id?{...x,quantity:Math.min(99,x.quantity+1)}:x)};
+   if(items.length>=20)return old;
+   return {store:detail.storefront,items:[...items,{unitId:u.id,name:u.name,unitLabel:u.unitLabel,priceMinor:u.priceMinor,quantity:1}]};
+  });
+ }
+ const total=cart?.items.reduce((n,l)=>n+l.quantity*l.priceMinor,0)??0,quantity=cart?.items.reduce((n,l)=>n+l.quantity,0)??0;
+ function send(){if(!session||!cart?.items.length||!Number.isSafeInteger(total)||quantity>200||lock.current||pending&&pending.userId!==session.userId)return;
+  const input=pending?.input??{storefrontId:cart.store.id,clientRequestId:generateUuid(),currencyCode:cart.store.currencyCode,lines:cart.items.map(l=>({unitId:l.unitId,quantity:l.quantity,expectedPriceMinor:l.priceMinor}))};
+  setPending({input,userId:session.userId});
+  void run(async()=>{const result=await request<PickupRequestResponse>(path,"POST",input,session);if(!live.current)return;setOrders(old=>[result.request,...old.filter(r=>r.id!==result.request.id)]);setPending(null);setCart(null);setNotice("Request recorded. No stock or final price confirmed. Do not pay yet.");});
+ }
+ if(!enabled)return null;
+ return <section className={styles.card} aria-label="Pickup requests">
+ <h2>Pickup requests</h2><p className={styles.notice}>Request merchant review, not a confirmed order, reservation or payment.</p>
+ {detail?.storefront.pickup?<div className={styles.menu}>{detail.units.filter(u=>u.kind!=="SERVICE").map(u=><div className={styles.actions} key={u.id}><span>{u.name} · {u.unitLabel}</span><button className={styles.secondary} disabled={busy||!!pending} onClick={()=>add(u)}>Add {u.name}</button></div>)}</div>:null}
+ {cart&&cart.items.length>0?<><h3>{cart.store.name} · Cart</h3><ul className={styles.menu}>{cart.items.map(l=><li key={l.unitId}><div><strong>{l.name} · {l.unitLabel}</strong><label>Quantity <input aria-label={"Quantity for "+l.name} type="number" min={1} max={99} value={l.quantity} disabled={busy||!!pending} onChange={e=>{const q=Number(e.target.value);if(Number.isInteger(q)&&q>=1&&q<=99)setCart(c=>c?{...c,items:c.items.map(x=>x.unitId===l.unitId?{...x,quantity:q}:x)}:c);}}/></label></div><div><strong>{money(l.quantity*l.priceMinor,cart.store.currencyCode)}</strong><button className={styles.secondary} disabled={busy||!!pending} onClick={()=>setCart(c=>c?{...c,items:c.items.filter(x=>x.unitId!==l.unitId)}:c)}>Remove</button></div></li>)}</ul>
+ <strong>Listed subtotal: {money(total,cart.store.currencyCode)}</strong>
+ <div className={styles.actions}><button className={styles.secondary} disabled={busy||!!pending} onClick={()=>setCart(null)}>Clear cart</button><button className={styles.primary} disabled={busy||!session||quantity>200||!Number.isSafeInteger(total)} onClick={send}>{pending?"Retry same request":"Send pickup request"}</button></div>
+ {pending?<p className={styles.notice}>Outcome unverified. Retry the same request or refresh your request history before discarding this cart. <button disabled={busy} onClick={()=>{setPending(null);setCart(null);setNotice("Check request history before starting a new request.");}}>Discard local cart</button></p>:null}</>:null}
+ {!session?<form className={styles.card} onSubmit={signIn}><h3>{register?"Create customer account":"Customer sign in"}</h3><p>No business membership required.</p>
+ {register?<label className={styles.field}>Name<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)} autoComplete="name"/></label>:null}
+ <label className={styles.field}>{register?"Email":"Email or phone"}<input required type={register?"email":"text"} value={identifier} onChange={e=>setIdentifier(e.target.value)} autoComplete="username"/></label>
+ <label className={styles.field}>Password<input required type="password" minLength={register?8:1} value={secret} onChange={e=>setSecret(e.target.value)} autoComplete={register?"new-password":"current-password"}/></label>
+ <button className={styles.primary} disabled={busy}>{register?"Create account":"Sign in"}</button><button className={styles.secondary} disabled={busy} type="button" onClick={()=>{setRegister(!register);setSecret("");}}>{register?"Already have an account?":"Create a customer account"}</button></form>:<>
+ <div className={styles.actions}><strong>{session.name}</strong><button className={styles.secondary} disabled={busy} onClick={()=>void run(()=>refresh(session))}>Refresh requests</button>
+ <button className={styles.secondary} disabled={busy} onClick={()=>void run(async()=>{try{await request("/v1/auth/logout","POST",undefined,session);}finally{setSession(null);setOrders([]);setSecret("");}})}>Sign out / sign in again</button></div>
+ {orders.length?<div className={styles.grid}>{orders.map(r=><article key={r.id} className={styles.card}><strong>{r.storefrontName}</strong><span>{labels[r.state]} · {money(r.subtotalMinor,r.currencyCode)}</span><small>Request {r.id.slice(0,8)} · expires {new Date(r.expiresAt).toLocaleString()}</small><ul>{r.lines.map(l=><li key={l.unitId}>{l.name} × {l.quantity}</li>)}</ul>
+ {["REQUESTED","ACKNOWLEDGED"].includes(r.state)?<button className={styles.secondary} disabled={busy} onClick={()=>void run(async()=>{const data=await request<PickupRequestResponse>(path+"/"+r.id+"/cancel","POST",{expectedRevision:r.revision},session);setOrders(old=>old.map(x=>x.id===r.id?data.request:x));})}>Cancel request</button>:null}</article>)}</div>:<p>No pickup requests yet.</p>}</>}
+ {error?<p role="alert" className={styles.notice}>{error}</p>:null}{notice?<p role="status" className={styles.notice}>{notice}</p>:null}
+ </section>;
+}
