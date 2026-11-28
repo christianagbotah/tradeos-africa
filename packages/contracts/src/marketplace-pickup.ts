@@ -9,17 +9,17 @@ export function reconcilePickupQuantities<T extends {unitId:string;quantity:numb
  const limits=new Map(changes.map(c=>[c.unitId,c.availableQuantity]));
  return lines.map(l=>limits.has(l.unitId)?{...l,maxQuantity:limits.get(l.unitId)!,quantity:Math.min(l.quantity,limits.get(l.unitId)!)}:l).filter(l=>l.quantity>0);
 }
-export type PickupRequestState="REQUESTED"|"ACKNOWLEDGED"|"DECLINED"|"CANCELLED"|"EXPIRED";
+export type PickupRequestState="REQUESTED"|"ACKNOWLEDGED"|"DECLINED"|"CANCELLED"|"EXPIRED"|"COMPLETED";
 export interface PickupRequest {
  id:string;storefrontId:string;storefrontName:string;locality:string;currencyCode:string;subtotalMinor:number;revision:number;state:PickupRequestState;
  createdAt:string;expiresAt:string;updatedAt:string;
  lines:{unitId:string;name:string;unitLabel:string;quantity:number;unitPriceMinor:number;lineTotalMinor:number}[];
- fulfillment:"PICKUP_REQUEST";stockReserved:boolean;stockHoldExpiresAt:string|null;paymentEnabled:false;finalTotalConfirmed:false;
+ fulfillment:"PICKUP_REQUEST";stockReserved:boolean;stockHoldExpiresAt:string|null;paymentEnabled:false;finalTotalConfirmed:boolean;collection?:{method:"CASH";amountMinor:number;receivedAt:string};
 }
 export interface PickupRequestInput {
  storefrontId:string;clientRequestId:string;currencyCode:string;
  lines:{unitId:string;quantity:number;expectedPriceMinor:number}[];
 }
-export interface PickupRequestResponse {request:PickupRequest;replayed?:boolean}
-export interface PickupRequestList {requests:PickupRequest[];stockHoldsEnabled?:boolean}
+export interface PickupRequestResponse {request:PickupRequest;replayed?:boolean;saleId?:string}
+export interface PickupRequestList {requests:PickupRequest[];stockHoldsEnabled?:boolean;cashCollectionEnabled?:boolean}
 export interface PickupRequestSummary {businessId:string;branchId:string;pendingCount:number;checkedAt:string}

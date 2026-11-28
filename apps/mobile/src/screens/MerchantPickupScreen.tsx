@@ -9,7 +9,7 @@ import {colors,spacing,typography} from "../theme";
 type Decision="ACKNOWLEDGED"|"DECLINED"|"RESERVE";
 type Props={api:MobileApiClient;userId:string;businessId:string;branchId:string;role:string;online:boolean;onBack:()=>void};
 const money=(n:number,c:string)=>(c==="GHS"?"₵":c+" ")+(n/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
-const stateLabel={REQUESTED:"Awaiting review",ACKNOWLEDGED:"Acknowledged",DECLINED:"Declined",CANCELLED:"Cancelled",EXPIRED:"Expired"} as const;
+const stateLabel={REQUESTED:"Awaiting review",ACKNOWLEDGED:"Acknowledged",DECLINED:"Declined",CANCELLED:"Cancelled",EXPIRED:"Expired",COMPLETED:"Collected"} as const;
 export function MerchantPickupScreen({api,userId,businessId,branchId,role,online,onBack}:Props){
  const [data,setData]=useState<PickupRequestList|null>(null),[selected,setSelected]=useState<{request:PickupRequest;decision:Decision}|null>(null);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");

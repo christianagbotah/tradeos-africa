@@ -11,7 +11,7 @@ import {colors,spacing,typography} from "../theme";
 type Line={unitId:string;name:string;unitLabel:string;priceMinor:number;quantity:number;maxQuantity:number};
 type Cart={store:MarketplaceDetailResponse["storefront"];lines:Line[]};
 const money=(n:number,c:string)=>(c==="GHS"?"₵":c+" ")+(n/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
-const states={REQUESTED:"Awaiting merchant",ACKNOWLEDGED:"Acknowledged",DECLINED:"Declined",CANCELLED:"Cancelled",EXPIRED:"Expired"} as const;
+const states={REQUESTED:"Awaiting merchant",ACKNOWLEDGED:"Acknowledged",DECLINED:"Declined",CANCELLED:"Cancelled",EXPIRED:"Expired",COMPLETED:"Collected"} as const;
 export function NativePickupPanel({api,userId,online,detail,onBack,onRefreshStock}:{api:MobileApiClient;userId:string|null;online:boolean;detail:MarketplaceDetailResponse|null;onBack:()=>void;onRefreshStock:(storeId:string)=>void}){
  const [enabled,setEnabled]=useState(false),[cart,setCart]=useState<Cart|null>(null),[orders,setOrders]=useState<PickupRequest[]>([]);
  const [pending,setPending]=useState<PickupRequestInput|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");

@@ -7,10 +7,11 @@ const url=process.env.DATABASE_URL??"postgresql://tradeos:tradeos@127.0.0.1:5432
 if(!url.endsWith("/tradeos_ci")||!/@(127\.0\.0\.1|localhost):5432\//.test(url))throw Error("Isolated test database required");
 process.env.DATABASE_URL=url;
 const oldPickup=process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED;
+const oldCash=process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED;
 const oldHolds=process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;
 const old=process.env.TRADEOS_MARKETPLACE_ENABLED,pool=createPool(),app=buildApp(pool),password="TradeOS-Test-1234";
 beforeAll(async()=>{await app.ready();});
-afterAll(async()=>{if(old===undefined)delete process.env.TRADEOS_MARKETPLACE_ENABLED;else process.env.TRADEOS_MARKETPLACE_ENABLED=old;if(oldPickup===undefined)delete process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED;else process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED=oldPickup;if(oldHolds===undefined)delete process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;else process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED=oldHolds;await app.close();await pool.end();});
+afterAll(async()=>{if(old===undefined)delete process.env.TRADEOS_MARKETPLACE_ENABLED;else process.env.TRADEOS_MARKETPLACE_ENABLED=old;if(oldPickup===undefined)delete process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED;else process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED=oldPickup;if(oldHolds===undefined)delete process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;else process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED=oldHolds;if(oldCash===undefined)delete process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED;else process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED=oldCash;await app.close();await pool.end();});
 async function merchant(){
  const tag=randomUUID(),res=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic owner",email:tag+"@tradeos.test",password,platform:"WEB",deviceKey:tag,appVersion:"test"}});
  expect(res.statusCode,res.body).toBe(201);const headers={authorization:"Bearer "+res.json().session.accessToken};
@@ -245,7 +246,36 @@ describe("tracked stock holds",()=>{
   await pool.query("UPDATE marketplace_pickup_requests SET stock_hold_expires_at=now()-interval '1 second' WHERE id=$1",[retryId]);
   expect(await held()).toBe(0);
   expect((await app.inject({method:"GET",url:buyerPath+"/"+retryId,headers:loser.headers})).json().request).toMatchObject({stockReserved:false,state:"EXPIRED"});
-  expect(await sale(3)).toMatchObject({status:"APPLIED"});
+  const collect=(oid:string,revision:number,received=6000,confirmed=true,headers=a.headers,scope=a.scope)=>app.inject({method:"POST",url:inbox+"/"+oid+"/complete-cash"+scope,headers,payload:{expectedRevision:revision,expectedTotalMinor:6000,cashReceivedMinor:received,confirmCashReceived:confirmed}});
+  const newRequest=await request(loser.headers,fishUnit,3);
+  expect(newRequest.statusCode,newRequest.body).toBe(200);const collectId=newRequest.json().request.id;
+  const ack=await app.inject({method:"POST",url:inbox+"/"+collectId+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"ACKNOWLEDGED"}});
+  expect(ack.statusCode,ack.body).toBe(200);
+  delete process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED;
+  expect((await collect(collectId,2)).statusCode).toBe(404);
+  process.env.TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED="true";
+  expect((await collect(collectId,2,6000,true,loser.headers)).statusCode).toBe(403);
+  expect((await collect(collectId,2,5000)).statusCode).toBe(400);
+  expect((await collect(collectId,2,6000,false)).statusCode).toBe(400);
+  expect((await collect(retryId,1)).statusCode).toBe(409);
+  // Inject a late failure at the completion link, AFTER the real sale and payment
+  // have been written in the same transaction. The entire sale must roll back.
+  await pool.query("CREATE FUNCTION qa_reject_pickup_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic completion failure'; END $$");
+  await pool.query("CREATE TRIGGER qa_reject_pickup_completion BEFORE INSERT ON marketplace_pickup_completions FOR EACH ROW EXECUTE FUNCTION qa_reject_pickup_completion()");
+  try{expect((await collect(collectId,2)).statusCode).toBe(500);}finally{await pool.query("DROP TRIGGER qa_reject_pickup_completion ON marketplace_pickup_completions");await pool.query("DROP FUNCTION qa_reject_pickup_completion()");}
+  expect(await held()).toBe(6);
+  expect((await pool.query("SELECT count(*)::int AS n FROM sales WHERE business_id=$1 AND status='COMPLETED'",[a.businessId])).rows[0].n).toBe(2);
+  const completed=await Promise.all([collect(collectId,2),collect(collectId,2)]);
+  expect(completed.map(r=>r.statusCode)).toEqual([200,200]);
+  expect(completed.map(r=>r.json().replayed).sort()).toEqual([false,true]);
+  const saleId=completed[0]!.json().saleId;
+  expect(completed[1]!.json().saleId).toBe(saleId);
+  expect(completed[0]!.json().request).toMatchObject({state:"COMPLETED",revision:3,stockReserved:false,finalTotalConfirmed:true,collection:{method:"CASH",amountMinor:6000}});
+  const buyerView=await app.inject({method:"GET",url:buyerPath+"/"+collectId,headers:loser.headers});
+  expect(buyerView.body).not.toContain(saleId);expect(buyerView.json().request.state).toBe("COMPLETED");
+  expect(await held()).toBe(0);
+  expect(await publicNow()).toBe(0);
+  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_completions WHERE request_id=$1 AND sale_id=$2",[collectId,saleId])).rows[0].n).toBe(1);
   const totals=(await pool.query(`SELECT
    (SELECT count(*)::int FROM sales WHERE business_id=$1 AND status='COMPLETED') AS sales,
    (SELECT count(*)::int FROM payments WHERE business_id=$1 AND status='SUCCEEDED') AS payments,
