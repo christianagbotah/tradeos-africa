@@ -1,0 +1,42 @@
+import { chromium } from "playwright";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+const web="http://localhost:3000",password=process.env.TRADEOS_DEMO_PASSWORD;
+const output=process.env.TRADEOS_DEMO_BROWSER_OUTPUT;
+if(process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||!password||!output)throw Error("Run this only in isolated GitHub-hosted demo QA.");
+await mkdir(output,{recursive:true});
+const browser=await chromium.launch();
+try{
+ for(const width of [390,1280]){
+  const ctx=await browser.newContext({viewport:{width,height:900},geolocation:{latitude:5.668,longitude:-0.17},permissions:["geolocation"]});
+  const page=await ctx.newPage();
+  try{
+   await page.goto(web+"/near-me",{waitUntil:"domcontentloaded"});
+   const food=page.getByRole("article").filter({hasText:"Demo Adom Waakye"});
+   await food.getByRole("button",{name:"View storefront",exact:true}).click({timeout:30000});
+   const panel=page.getByRole("region",{name:"Pickup requests"});
+   await panel.getByRole("button",{name:"Add Waakye regular",exact:true}).waitFor({timeout:20000});
+   if(await panel.getByRole("button",{name:"Add Waakye regular",exact:true}).isDisabled())throw Error("Verified recipe not orderable");
+   await panel.getByRole("button",{name:"Add Waakye regular",exact:true}).click();
+   await panel.getByLabel("Quantity for Waakye regular").fill("2");
+   await panel.getByText("Listed subtotal: ₵20.00",{exact:true}).waitFor();
+   await panel.getByLabel("Email or phone",{exact:true}).fill("buyer.ama@marketplace-demo.test");
+   await panel.getByLabel("Password",{exact:true}).fill(password);
+   await panel.getByRole("button",{name:"Sign in",exact:true}).click();
+   await panel.getByText("Demo Ama Mensah",{exact:true}).waitFor({timeout:20000});
+   await panel.getByRole("article").filter({hasText:"Awaiting merchant"}).getByText("Waakye regular × 2",{exact:true}).waitFor({timeout:20000});
+   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Horizontal overflow in demo storefront");
+   await page.screenshot({path:join(output,"demo-waakye-"+width+".png"),fullPage:true});
+   await panel.getByRole("button",{name:"Clear cart",exact:true}).click();
+   await page.getByRole("button",{name:"Back to businesses"}).click();
+   const grocery=page.getByRole("article").filter({hasText:"Demo Fresh Basket Groceries"});
+   await grocery.getByRole("button",{name:"View storefront",exact:true}).click({timeout:20000});
+   const oil=panel.getByRole("button",{name:"Add Cooking oil 1L",exact:true});
+   const eggs=panel.getByRole("button",{name:"Add Egg tray",exact:true});
+   await oil.waitFor({timeout:20000});
+   if(!await oil.isDisabled()||!await eggs.isDisabled())throw Error("Out-of-stock or held egg tray is orderable");
+   await page.screenshot({path:join(output,"demo-grocery-"+width+".png"),fullPage:true});
+  }finally{await ctx.close();}
+ }
+ console.log("DEMO_BROWSER_PASSED: actual seeded recipe menu, buyer history and held/sold-out goods at 390 and 1280 pixels.");
+}finally{await browser.close();}
