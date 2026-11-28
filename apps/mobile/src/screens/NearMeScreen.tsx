@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {NativePickupPanel} from "./NativePickupPanel";
+import {NativeDeliveryQuotePanel} from "./NativeDeliveryQuotePanel";
 import {ScrollView,StyleSheet,Text,View,Pressable} from "react-native";
 import {MARKETPLACE_CATEGORIES,type MarketplaceDetailResponse,type PublicStorefront} from "@tradeos/contracts";
 import type {MobileApiClient} from "../api-client";
@@ -68,6 +69,7 @@ export function NearMeScreen({api,online,onBack,userId}:{api:MobileApiClient;onl
    {cursor&&online?<Button variant="secondary" disabled={loading} accessibilityLabel="Load more businesses" onPress={()=>void search(filters,cursor)}>Load more</Button>:null}
   </>}
   <NativePickupPanel key={userId??"guest"} api={api} userId={userId} online={online} detail={detail} onBack={onBack} onRefreshStock={id=>void refreshStock(id)}/>
+  <NativeDeliveryQuotePanel key={"quote:"+(userId??"guest")} api={api} userId={userId} online={online} detail={detail} onBack={onBack} onRefreshStock={id=>void refreshStock(id)}/>
  </ScrollView>;
 }
 const styles=StyleSheet.create({
