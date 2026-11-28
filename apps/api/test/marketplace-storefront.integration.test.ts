@@ -204,6 +204,11 @@ describe("tracked stock holds",()=>{
   const unverified=await request(one.headers,foodUnit,1,1000);
   expect(unverified.statusCode,unverified.body).toBe(409);
   expect(unverified.json().stockChanges).toEqual([{unitId:foodUnit,availableQuantity:0,reason:"UNVERIFIED"}]);
+  const stalePriceKey=randomUUID();
+  const stalePrice=await request(one.headers,fishUnit,1,1999,stalePriceKey);
+  expect(stalePrice.statusCode,stalePrice.body).toBe(409);expect(stalePrice.json().error).toBe("MARKETPLACE_LISTING_CHANGED");
+  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_requests WHERE buyer_user_id=(SELECT buyer_user_id FROM marketplace_pickup_requests WHERE client_request_id=$1 LIMIT 1) OR client_request_id=$1",[stalePriceKey])).rows[0].n).toBe(0);
+  expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_stock_holds WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
   const over=await request(one.headers,fishUnit,6);
   expect(over.statusCode,over.body).toBe(409);
   expect(over.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:5,reason:"INSUFFICIENT_STOCK"}]);
@@ -219,6 +224,8 @@ describe("tracked stock holds",()=>{
   expect(results[firstWon?0:1]!.json().request).toMatchObject({id:winner.id,state:"REQUESTED",revision:1,stockReserved:true,paymentEnabled:false,finalTotalConfirmed:false});
   expect(results[firstWon?1:0]!.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:2,reason:"INSUFFICIENT_STOCK"}]);
   expect((await request(winner.headers,fishUnit,3,2000,winner.key)).json().replayed).toBe(true);
+  const alteredReplay=await request(winner.headers,fishUnit,3,1999,winner.key);
+  expect(alteredReplay.statusCode).toBe(409);expect(alteredReplay.json().error).toBe("PICKUP_REQUEST_CONFLICT");
   const publicNow=async()=>((await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json().units.find((u:{id:string})=>u.id===fishUnit).availableQuantity);
   expect(await publicNow()).toBe(2);
   expect((await pool.query("SELECT count(*)::int AS n FROM marketplace_pickup_requests WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(1);
