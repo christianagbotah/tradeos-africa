@@ -14,7 +14,9 @@ export function recipeRequirements(basis:RecipeBasis,quantity:number):Requiremen
    // POS compares the unrounded required quantity against availability before
    // journaling to eight decimals. Never reserve less than that requirement.
    const rounded=quantityUnits(p.totalPlannedQuantity);
-   const conservative=Number(rounded)/1e8<p.totalPlannedQuantity?rounded+1n:rounded;
+   // Match assertStockAvailable's absolute Number.EPSILON comparison: a
+   // binary floating point artifact must not hide a whole otherwise sellable portion.
+   const conservative=Number(rounded)/1e8+Number.EPSILON<p.totalPlannedQuantity?rounded+1n:rounded;
    return {itemId:p.componentProductId,unit:p.stockUnitId,quantity:conservative};
   });
   return requirements.every(r=>r.quantity>0n&&r.itemId!==basis.outputId)?requirements:null;
