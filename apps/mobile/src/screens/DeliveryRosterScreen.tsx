@@ -23,14 +23,14 @@ export function DeliveryRosterScreen({api,userId,businessId,branchId,role,online
   finally{if(valid()){lock.current=false;setBusy(false);}}
  }
  async function refresh(valid:()=>boolean){
-  const [result,staffResult]=owner?await Promise.all([api.deliveryRoster(userId,businessId,branchId),api.deliveryStaff(userId,businessId)]):[{riders:[(await api.myDeliveryProfile(userId,businessId,branchId)).rider]},{staff:[]}];
+  const [result,staffResult]:[{riders:DeliveryRider[]},{staff:StaffDirectoryItem[]}]=owner?await Promise.all([api.deliveryRoster(userId,businessId,branchId),api.deliveryStaff(userId,businessId)]):[{riders:[(await api.myDeliveryProfile(userId,businessId,branchId)).rider]},{staff:[]}];
   if(valid()){setRiders(result.riders);setStaff(staffResult.staff);setDraft(null);setSearch("");setNeedsRefresh(false);setNow(Date.now());}
  }
  useEffect(()=>{live.current=true;return()=>{live.current=false;epoch.current++;};},[]);
  useEffect(()=>{epoch.current++;lock.current=false;setBusy(false);setRiders([]);setStaff([]);setDraft(null);setSearch("");setError("");setNotice("");setNeedsRefresh(true);if(online&&allowed)void run(refresh);},[online]);
  useEffect(()=>{const tick=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(tick);},[]);
  const eligible=eligibleDeliveryStaff(staff,riders);
- function change(r:DeliveryRider,a:DeliveryAvailability){if(needsRefresh)return;void run(async valid=>{const response=await api.setDeliveryAvailability(userId,businessId,branchId,r.revision,a);if(!valid())return;setRiders([response.rider]);setNow(Date.now());setNotice("Duty status saved.");});}
+ function change(r:DeliveryRider,a:DeliveryAvailability){if(needsRefresh)return;void run(async valid=>{const response=await api.setDeliveryAvailability(userId,businessId,branchId,r.revision,a);if(!valid())return;if(response.dispatchEnabled!==false||response.rider.id!==r.id||response.rider.revision!==r.revision+1)throw Error("Duty acknowledgement could not be verified");setRiders([response.rider]);setNow(Date.now());setNotice("Duty status saved.");});}
  function save(){
   if(!owner||needsRefresh||!draft||!canSaveRider(draft,eligible,riders))return;
   const {staffId,...input}=draft;
