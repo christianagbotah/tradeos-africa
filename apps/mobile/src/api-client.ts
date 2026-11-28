@@ -91,6 +91,8 @@ export type MobileInventoryItem = {
   name: string;
   stockUnitCode: string;
   available: number;
+  reservedForPickup?:number;
+  sellableAvailable?:number;
   quarantine: number;
   damaged: number;
   waste: number;

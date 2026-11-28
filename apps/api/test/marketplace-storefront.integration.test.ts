@@ -204,6 +204,11 @@ describe("tracked stock holds",()=>{
   expect((await hold(winner.id)).json().replayed).toBe(true);
   const held=async()=>Number((await pool.query("SELECT marketplace_active_stock_holds($1,$2,$3,'portion') AS qty",[a.businessId,a.branchId,fish])).rows[0].qty);
   expect(await held()).toBe(6);
+  const stock=await app.inject({method:"GET",url:"/v1/inventory"+a.scope,headers:a.headers});
+  expect(stock.statusCode,stock.body).toBe(200);
+  expect(stock.json().items.find((x:{id:string})=>x.id===fish)).toMatchObject({available:10,reservedForPickup:6,sellableAvailable:4,inventoryValueMinor:5000});
+  const detail=await app.inject({method:"GET",url:"/v1/inventory/"+fish+a.scope,headers:a.headers});
+  expect(detail.statusCode,detail.body).toBe(200);expect(detail.json().item).toMatchObject({available:10,reservedForPickup:6,sellableAvailable:4});
   const sale=(quantity:number)=>sync("SALE_CREATE",{currencyCode:"GHS",paymentMethod:"CASH",lines:[{itemId:fish,saleUnitCode:"large",quantity,expectedUnitPriceMinor:2000}]});
   expect(await sale(3)).toMatchObject({status:"REJECTED",errorCode:"INSUFFICIENT_STOCK"});
   expect(await sale(2)).toMatchObject({status:"APPLIED"});
