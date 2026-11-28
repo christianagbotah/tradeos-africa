@@ -8,7 +8,7 @@ export interface PublicStorefront {
  id:string;name:string;category:string;locality:string;description:string;currencyCode:string;
  pickup:boolean;delivery:boolean;visit:boolean;updatedAt:string;distanceKm?:number;
 }
-export interface PublicStorefrontUnit {id:string;name:string;unitLabel:string;kind:string;priceMinor:number}
+export interface PublicStorefrontUnit {id:string;name:string;unitLabel:string;kind:string;priceMinor:number;availableQuantity?:number|null}
 export interface MerchantStorefront extends PublicStorefront{
  location?:{latitude:number;longitude:number}|null;
  revision:number;state:"DRAFT"|"PENDING"|"PUBLISHED"|"REJECTED"|"PAUSED";

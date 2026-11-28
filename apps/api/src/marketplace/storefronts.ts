@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyRequest,FastifyReply} from "fastify";
 import {authenticateAccessToken,AuthError} from "../auth/security.js";
 import {withTransaction,type DatabaseClient,type DatabasePool} from "../db.js";
 import {PlatformAdminError,type PlatformAdminContext} from "../platform-admin/security.js";
+import {publicStockAvailability} from "./stock-availability.js";
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const categories=new Set(["FOOD","GROCERIES","ELECTRICAL","ELECTRONICS","CAR_WASH","LAUNDRY","SALON","HARDWARE","REPAIRS","OTHER"]);
@@ -157,7 +158,8 @@ export function registerMarketplaceRoutes(app:FastifyInstance,pool:DatabasePool)
   return withTransaction(pool,async c=>{
    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
    const r=await c.query<Row>("SELECT "+cols+publicFrom+" AND s.id=$1",[storefront]);if(!r.rows[0])throw missing();
-   return {storefront:project(r.rows[0]),units:(await units(c,storefront,true)).map(unit),availability:"CONFIRM_WITH_VENDOR",orderingEnabled:false};
+   const store=r.rows[0],menu=await units(c,storefront,true),stock=await publicStockAvailability(c,store,menu.filter(u=>u.item_kind!=="SERVICE").map(u=>u.id));
+   return {storefront:project(store),units:menu.map(u=>({...unit(u),availableQuantity:stock.get(u.id)??null})),availability:"CONFIRM_WITH_VENDOR",orderingEnabled:false};
   });
  }));
 }

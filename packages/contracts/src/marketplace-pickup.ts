@@ -1,3 +1,4 @@
+export interface MarketplaceStockChange {unitId:string;availableQuantity:number;reason:"UNVERIFIED"|"INSUFFICIENT_STOCK"}
 export type PickupRequestState="REQUESTED"|"ACKNOWLEDGED"|"DECLINED"|"CANCELLED"|"EXPIRED";
 export interface PickupRequest {
  id:string;storefrontId:string;storefrontName:string;locality:string;currencyCode:string;subtotalMinor:number;revision:number;state:PickupRequestState;

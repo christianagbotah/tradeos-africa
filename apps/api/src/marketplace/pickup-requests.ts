@@ -5,6 +5,7 @@ import {withTransaction,type DatabasePool,type DatabaseClient} from "../db.js";
 import {marketplaceEnabled} from "./storefronts.js";
 import {UnitConverter} from "@tradeos/domain";
 import {quantityUnits} from "../commerce/valuation.js";
+import {MarketplaceStockConflict,planPickupStock,stockDecimal} from "./stock-availability.js";
 
 const fail=(message:string,status=400,code="PICKUP_REQUEST_INVALID")=>new AuthError(message,status,code);
 const missing=()=>fail("Pickup request unavailable",404,"PICKUP_REQUEST_NOT_FOUND");
@@ -22,7 +23,7 @@ type OrderRow={id:string;storefront_id:string;business_id:string;branch_id:strin
 type Line={public_unit_id:string;item_name:string;unit_label:string;quantity:number;unit_price_minor:string;line_total_minor:string};
 type Selection={unitId:string;quantity:number;expectedPriceMinor:number};
 type Store={id:string;business_id:string;branch_id:string;display_name:string;locality:string;currency_code:string};
-const columns="r.*,r.expires_at<=now() AS expired";
+const columns="r.*,(r.expires_at<=clock_timestamp() OR (r.stock_hold_expires_at IS NOT NULL AND r.stock_hold_expires_at<=clock_timestamp())) AS expired";
 async function activeSession(c:DatabaseClient,a:AuthContext){
  const r=await c.query("SELECT 1 FROM auth_sessions s JOIN app_users u ON u.id=s.user_id WHERE s.id=$1 AND u.id=$2 AND s.revoked_at IS NULL AND s.access_expires_at>now() AND u.status='ACTIVE' FOR SHARE OF s,u",[a.sessionId,a.userId]);
  if(r.rowCount!==1)throw fail("Authentication required",401,"PICKUP_SESSION_INVALID");
@@ -52,7 +53,7 @@ async function liveLine(c:DatabaseClient,s:Store,x:Selection):Promise<Line>{
 }
 async function lines(c:DatabaseClient,requestId:string){return (await c.query<Line>("SELECT * FROM marketplace_pickup_request_lines WHERE request_id=$1 ORDER BY public_unit_id",[requestId])).rows;}
 async function view(c:DatabaseClient,r:OrderRow){
- const active=!!r.stock_hold_expires_at&&r.state==="ACKNOWLEDGED"&&!r.expired&&(await c.query("SELECT 1 FROM marketplace_pickup_requests WHERE id=$1 AND revision=$2 AND state='ACKNOWLEDGED' AND stock_hold_expires_at>clock_timestamp() AND expires_at>clock_timestamp()",[r.id,r.revision])).rowCount===1;
+ const active=!!r.stock_hold_expires_at&&["REQUESTED","ACKNOWLEDGED"].includes(r.state)&&!r.expired&&(await c.query("SELECT 1 FROM marketplace_pickup_requests WHERE id=$1 AND revision=$2 AND state IN ('REQUESTED','ACKNOWLEDGED') AND stock_hold_expires_at>clock_timestamp() AND expires_at>clock_timestamp()",[r.id,r.revision])).rowCount===1;
  return {id:r.id,storefrontId:r.storefront_id,storefrontName:r.storefront_name,locality:r.locality,currencyCode:r.currency_code.trim(),subtotalMinor:Number(r.subtotal_minor),revision:r.revision,
  state:r.expired&&["REQUESTED","ACKNOWLEDGED"].includes(r.state)?"EXPIRED":r.state,createdAt:r.created_at.toISOString(),expiresAt:r.expires_at.toISOString(),updatedAt:r.updated_at.toISOString(),
  lines:(await lines(c,r.id)).map(l=>({unitId:l.public_unit_id,name:l.item_name,unitLabel:l.unit_label,quantity:l.quantity,unitPriceMinor:Number(l.unit_price_minor),lineTotalMinor:Number(l.line_total_minor)})),
@@ -73,7 +74,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   reply.header("Cache-Control","no-store");
   try{enabled();const a=await authenticateAccessToken(pool,req.headers.authorization);
    return reply.send(await withTransaction(pool,async c=>{await activeSession(c,a);return fn(c,a);}));
-  }catch(e){if(e instanceof AuthError)return reply.code(e.statusCode).send({error:e.code,message:e.message});req.log.error("Pickup request operation failed");return reply.code(500).send({error:"PICKUP_REQUEST_FAILED",message:"Pickup request operation could not be completed"});}
+  }catch(e){if(e instanceof MarketplaceStockConflict)return reply.code(409).send({error:"MARKETPLACE_STOCK_CHANGED",message:e.message,stockChanges:e.stockChanges});if(e instanceof AuthError)return reply.code(e.statusCode).send({error:e.code,message:e.message});req.log.error("Pickup request operation failed");return reply.code(500).send({error:"PICKUP_REQUEST_FAILED",message:"Pickup request operation could not be completed"});}
  }
  const buyerPath="/v1/marketplace/pickup-requests",merchantPath="/v1/marketplace/merchant/pickup-requests";
  app.post(buyerPath,{bodyLimit:12000},(req,reply)=>handle(req,reply,async(c,a)=>{
@@ -89,11 +90,13 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   if(Number(quota.rows[0]!.count)>=20)throw fail("Daily pickup request limit reached",429,"PICKUP_REQUEST_LIMIT");
   const s=await liveStore(c,sid);if(s.currency_code.trim()!==code)throw conflict();
   const own=await c.query("SELECT 1 FROM business_memberships WHERE business_id=$1 AND user_id=$2 AND status='ACTIVE'",[s.business_id,a.userId]);if(own.rowCount)throw forbidden();
+  const planned=await planPickupStock(c,s,requested);
   const snapshot:Line[]=[];for(const x of requested)snapshot.push(await liveLine(c,s,x));
   const total=snapshot.reduce((n,x)=>n+BigInt(x.line_total_minor),0n);if(total>BigInt(Number.MAX_SAFE_INTEGER))throw fail("Requested amount too large");
-  const r=(await c.query<OrderRow>(`INSERT INTO marketplace_pickup_requests(storefront_id,business_id,branch_id,buyer_user_id,client_request_id,request_hash,storefront_name,locality,currency_code,subtotal_minor)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *,false AS expired`,[sid,s.business_id,s.branch_id,a.userId,key,hash,s.display_name,s.locality,code,total.toString()])).rows[0]!;
+  const r=(await c.query<OrderRow>(`INSERT INTO marketplace_pickup_requests(storefront_id,business_id,branch_id,buyer_user_id,client_request_id,request_hash,storefront_name,locality,currency_code,subtotal_minor,expires_at,stock_hold_expires_at)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp()+interval '30 minutes',statement_timestamp()+interval '30 minutes') RETURNING *,false AS expired`,[sid,s.business_id,s.branch_id,a.userId,key,hash,s.display_name,s.locality,code,total.toString()])).rows[0]!;
   for(const l of snapshot)await c.query("INSERT INTO marketplace_pickup_request_lines(request_id,public_unit_id,item_name,unit_label,quantity,unit_price_minor,line_total_minor) VALUES($1,$2,$3,$4,$5,$6,$7)",[r.id,l.public_unit_id,l.item_name,l.unit_label,l.quantity,l.unit_price_minor,l.line_total_minor]);
+  for(const item of planned)await c.query("INSERT INTO marketplace_stock_holds(request_id,business_id,branch_id,item_id,stock_unit_code,quantity) VALUES($1,$2,$3,$4,$5,$6)",[r.id,s.business_id,s.branch_id,item.itemId,item.unit,stockDecimal(item.quantity)]);
   await audit(c,r,a);return {request:await view(c,r),replayed:false};
  }));
  app.get(buyerPath,(req,reply)=>handle(req,reply,async(c,a)=>{
@@ -104,19 +107,19 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
  app.get(merchantPath,(req,reply)=>handle(req,reply,async(c,a)=>{
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
   const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE business_id=$1 AND branch_id=$2 ORDER BY (state='REQUESTED' AND expires_at>now()) DESC,created_at DESC,id DESC LIMIT 50",[b,br]);
-  return {requests:await Promise.all(r.rows.map(x=>view(c,x))),stockHoldsEnabled:process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED==="true"};
+  return {requests:await Promise.all(r.rows.map(x=>view(c,x))),stockHoldsEnabled:false};
  }));
  app.get(merchantPath+"/summary",(req,reply)=>handle(req,reply,async(c,a)=>{
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
   const result=(await c.query<{pending_count:number;checked_at:Date}>(`SELECT count(*)::int AS pending_count,clock_timestamp() AS checked_at FROM marketplace_pickup_requests
-   WHERE business_id=$1 AND branch_id=$2 AND state='REQUESTED' AND expires_at>clock_timestamp()`,[b,br])).rows[0]!;
+   WHERE business_id=$1 AND branch_id=$2 AND state='REQUESTED' AND expires_at>clock_timestamp() AND stock_hold_expires_at>clock_timestamp()`,[b,br])).rows[0]!;
   return {businessId:b,branchId:br,pendingCount:result.pending_count,checkedAt:result.checked_at.toISOString()};
  }));
  async function transition(c:DatabaseClient,a:AuthContext,r:OrderRow,expected:number,next:string){
   if(r.state===next&&r.revision===expected+1)return {request:await view(c,r),replayed:true};
   if(r.revision!==expected||r.expired||!["REQUESTED","ACKNOWLEDGED"].includes(r.state)||r.state===next)throw conflict();
   if(next==="ACKNOWLEDGED"){
-   if(r.state!=="REQUESTED")throw conflict();const s=await liveStore(c,r.storefront_id);if(s.currency_code.trim()!==r.currency_code.trim())throw conflict();
+   if(r.state!=="REQUESTED"||!r.stock_hold_expires_at)throw conflict();const s=await liveStore(c,r.storefront_id);if(s.currency_code.trim()!==r.currency_code.trim())throw conflict();
    for(const l of await lines(c,r.id))await liveLine(c,s,{unitId:l.public_unit_id,quantity:l.quantity,expectedPriceMinor:Number(l.unit_price_minor)});
   }
   const updated=(await c.query<OrderRow>("UPDATE marketplace_pickup_requests SET state=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *,false AS expired",[r.id,next])).rows[0]!;

@@ -44,7 +44,8 @@ test('database read uses a single read-only snapshot and rolls back',async()=>{
 });
 
 test('development programme migration is deliberately not approved for live promotion',()=>{
- assert.equal(actualFiles.size,74);
+ assert.equal(actualFiles.size,75);
+ assert.ok(actualFiles.has("0075_marketplace_reserve_at_submission.sql"));
  assert.ok(actualFiles.has("0074_marketplace_stock_holds.sql"));
  assert.ok(actualFiles.has("0073_marketplace_pickup_requests.sql"));
  assert.ok(actualFiles.has("0072_marketplace_public_pickup_area.sql"));
