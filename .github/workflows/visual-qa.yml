@@ -1111,7 +1111,13 @@ jobs:
               await buyer.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"}).getByRole("button",{name:"View storefront"}).click({timeout:30000});
               const panel=buyer.getByRole("region",{name:"Pickup requests",exact:true});
               await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click();
-              await panel.getByLabel("Quantity for Rice 5kg Bag").fill("2");
+              const quantity=panel.getByLabel("Quantity for Rice 5kg Bag");
+              const max=Number(await quantity.getAttribute("max"));
+              if(max<2||max>99)throw Error("Expected a valid stock quantity limit");
+              await quantity.fill(String(max+1));
+              if(await quantity.inputValue()!==String(max))throw Error("Cart quantity was not clamped to available stock");
+              await panel.getByRole("alert").filter({hasText:"Only "+max+" available"}).waitFor();
+              await quantity.fill("2");
               await panel.getByText("Listed subtotal: ₵144.00",{exact:true}).waitFor();
               await panel.getByRole("button",{name:"Create a customer account",exact:true}).click();
               await panel.getByLabel("Name",{exact:true}).fill("Synthetic buyer "+width);
@@ -1120,7 +1126,8 @@ jobs:
               await panel.getByRole("button",{name:"Create account",exact:true}).click();
               await panel.getByRole("button",{name:"Refresh requests",exact:true}).waitFor();
               await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
-              await panel.getByText(/Request recorded. No stock or final price confirmed/).waitFor({timeout:20000});
+              await panel.getByText(/Request recorded. Stock held temporarily/).waitFor({timeout:20000});
+              await panel.getByText(/Stock held until/).waitFor({timeout:20000});
               const reference=await panel.getByText(/^Request [0-9a-f]{8}/).textContent();
               const prefix=reference.match(/^Request [0-9a-f]{8}/)?.[0];
               if(!prefix)throw Error("Missing request reference");
@@ -1132,11 +1139,9 @@ jobs:
               await card.getByRole("button",{name:"Acknowledge",exact:true}).click({timeout:30000});
               await owner.getByRole("region",{name:"Confirm decision"}).getByRole("button",{name:"Confirm decision"}).click();
               await card.getByText("Acknowledged",{exact:true}).waitFor({timeout:20000});
-              await card.getByRole("button",{name:"Hold tracked stock",exact:true}).click();
-              await owner.getByRole("region",{name:"Confirm decision"}).getByRole("button",{name:"Confirm decision"}).click();
               await card.getByText(/Stock held until/).waitFor({timeout:20000});
               await panel.getByRole("button",{name:"Refresh requests",exact:true}).click();
-              await panel.getByText(/Acknowledged — availability unconfirmed/).waitFor();
+              await panel.getByText(/Acknowledged ·/).waitFor();
               await panel.getByText(/Stock held until/).waitFor();
               for(const [p,label] of [[buyer,"buyer"],[owner,"owner"]]){
                 if(await p.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2))throw Error(label+" horizontal overflow");
@@ -1303,7 +1308,7 @@ jobs:
                 // has hydrated successfully. Assert UI readiness instead so that
                 // a genuine stuck loading state still fails visual QA.
                 await p.goto(`${WEB}${route.path}`, {
-                  waitUntil: route.name === "returns" ? "domcontentloaded" : "networkidle",
+                  waitUntil: ["returns","dashboard"].includes(route.name) ? "domcontentloaded" : "networkidle",
                   timeout: 30000,
                 });
                 if (route.name === "returns") {
