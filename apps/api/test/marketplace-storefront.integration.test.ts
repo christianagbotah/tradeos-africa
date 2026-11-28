@@ -358,7 +358,7 @@ describe("opt-in verified prepared-food ingredient reservations",()=>{
    const component=(await pool.query("INSERT INTO consumption_components(definition_id,component_item_id,stock_unit_code,quantity_per_output) VALUES($1,$2,'kg',2) RETURNING id",[def,ingredient])).rows[0].id;
    const def2=(await pool.query("INSERT INTO consumption_definitions(business_id,output_item_id,output_quantity,output_unit_code) VALUES($1,$2,1,'plate') RETURNING id",[a.businessId,a.privateId])).rows[0].id;
    await pool.query("INSERT INTO consumption_components(definition_id,component_item_id,stock_unit_code,quantity_per_output) VALUES($1,$2,'kg',3)",[def2,ingredient]);
-   const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic recipe shop",category:"FOOD",locality:"QA community",pickup:true,delivery:false,visit:false,units:[{itemId:a.itemId,unitCode:"plate"},{itemId:a.privateId,unitCode:"plate"},{itemId:ingredient,unitCode:"kg"}],submitForReview:true}});
+   const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic recipe shop",category:"FOOD",locality:"QA community",pickup:true,delivery:true,visit:false,units:[{itemId:a.itemId,unitCode:"plate"},{itemId:a.privateId,unitCode:"plate"},{itemId:ingredient,unitCode:"kg"}],submitForReview:true}});
    expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
    expect((await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic reviewed recipe shop"}})).statusCode).toBe(200);
    const menu=async()=>{const r=await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid});expect(r.statusCode,r.body).toBe(200);return r.json().units;};
@@ -367,6 +367,24 @@ describe("opt-in verified prepared-food ingredient reservations",()=>{
    const products=await menu(),food=products.find((x:{name:string})=>x.name==="Waakye").id,other=products.find((x:{name:string})=>x.name==="Private unlisted item").id,direct=products.find((x:{name:string})=>x.name==="Synthetic rice ingredient").id;
    const capacity=async(id:string)=>(await menu()).find((x:{id:string})=>x.id===id).availableQuantity;
    expect(await capacity(food)).toBe(5);expect(await capacity(other)).toBe(3);expect(await capacity(direct)).toBe(10);
+   // Delivery holds reserve recipe ingredients in precisely the same pool.
+   const quoteFlags=["TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED","TRADEOS_MARKETPLACE_DELIVERY_ORDER_REQUESTS_ENABLED"] as const,quoteBefore=quoteFlags.map(k=>process.env[k]);
+   try{
+    for(const k of quoteFlags)process.env[k]="true";
+    const qr=await app.inject({method:"POST",url:"/v1/marketplace/delivery-quotes",headers:one.headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",destinationLocality:"Madina",shareLocalityConsent:true,lines:[{unitId:food,quantity:3,expectedPriceMinor:1000}]}});
+    expect(qr.statusCode,qr.body).toBe(200);const q=qr.json().quote;
+    const priced=await app.inject({method:"POST",url:"/v1/marketplace/merchant/delivery-quotes/"+q.id+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"QUOTED",deliveryMinor:500}});
+    expect(priced.statusCode,priced.body).toBe(200);
+    const heldOrder=await app.inject({method:"POST",url:"/v1/marketplace/delivery-order-requests",headers:one.headers,payload:{quoteId:q.id,expectedQuoteRevision:2,clientRequestId:randomUUID(),currencyCode:"GHS",expectedEstimateMinor:3500,confirmEstimateAndTemporaryHold:true}});
+    expect(heldOrder.statusCode,heldOrder.body).toBe(200);const delivery=heldOrder.json().order;
+    expect(delivery.stockReserved).toBe(true);expect(await capacity(food)).toBe(2);expect(await capacity(other)).toBe(1);expect(await capacity(direct)).toBe(4);
+    await expect(pool.query("UPDATE consumption_components SET quantity_per_output=4 WHERE definition_id=$1",[def])).rejects.toMatchObject({code:"23514",constraint:"marketplace_recipe_basis_guard"});
+    await expect(pool.query("UPDATE consumption_definitions SET output_quantity=2 WHERE id=$1",[def])).rejects.toMatchObject({code:"23514",constraint:"marketplace_recipe_basis_guard"});
+    const blocked=await app.inject({method:"POST",url:"/v1/marketplace/pickup-requests",headers:two.headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines:[{unitId:other,quantity:2,expectedPriceMinor:1000}]}});
+    expect(blocked.statusCode,blocked.body).toBe(409);
+    const released=await app.inject({method:"POST",url:"/v1/marketplace/delivery-order-requests/"+delivery.id+"/cancel",headers:one.headers,payload:{expectedRevision:1}});
+    expect(released.statusCode,released.body).toBe(200);expect(released.json().order.stockReserved).toBe(false);expect(await capacity(food)).toBe(5);expect(await capacity(other)).toBe(3);
+   }finally{for(const [i,k] of quoteFlags.entries()){const value=quoteBefore[i];if(value===undefined)delete process.env[k];else process.env[k]=value;}}
    const buyerPath="/v1/marketplace/pickup-requests",inbox="/v1/marketplace/merchant/pickup-requests";
    const request=(headers:typeof a.headers,lines:{unitId:string;quantity:number;expectedPriceMinor:number}[])=>app.inject({method:"POST",url:buyerPath,headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines}});
    const line=(unitId:string,quantity:number,expectedPriceMinor=1000)=>({unitId,quantity,expectedPriceMinor});
