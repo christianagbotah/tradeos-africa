@@ -5,13 +5,15 @@ set -euo pipefail
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=tradeos PGPASSWORD=tradeos
 export DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_upgrade_ci
 db=tradeos_upgrade_ci
+baseline="${TRADEOS_REHEARSAL_BASELINE:-60}"
+[[ "$baseline" == 60 || "$baseline" == 64 ]] || { echo "Unsupported synthetic migration baseline" >&2; exit 64; }
 base="$(mktemp -d)"
 createdb "$db"
 for f in packages/db/migrations/*.sql; do
   n="$(basename "$f" | cut -c1-4)"
-  if (( 10#$n <= 60 )); then cp "$f" "$base/"; fi
+  if (( 10#$n <= baseline )); then cp "$f" "$base/"; fi
 done
-test "$(find "$base" -name '*.sql' | wc -l)" -eq 60
+test "$(find "$base" -name '*.sql' | wc -l)" -eq "$baseline"
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$base"
 psql -X -v ON_ERROR_STOP=1 -d "$db" <<'SQL'
 INSERT INTO businesses(id,name,business_type) VALUES ('11111111-1111-4111-8111-111111111111','Rehearsal shop','RETAIL_HARDWARE'), ('22222222-2222-4222-8222-222222222222','Second shop','RETAIL_HARDWARE');
@@ -67,4 +69,4 @@ BEGIN
  INSERT INTO programme_cohorts(organisation_id,programme_id,name,capacity) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','dddddddd-dddd-4ddd-8ddd-dddddddddddd','Cohort A',1);
 END $$;
 SQL
-printf 'Upgrade rehearsal passed: 60 -> 70, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n'
+printf 'Upgrade rehearsal passed: %s -> 70, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n' "$baseline"
