@@ -321,3 +321,32 @@ describe("native POS attendant restricted shift-status API",()=>{
     });
   });
 });
+
+
+describe("native delivery roster owner mutation",()=>{
+ const body={expectedRevision:0,vehicleType:"MOTORBIKE" as const,serviceArea:"Madina",enabled:true};
+ it("pins staff reads and roster saves to the verified account and scoped endpoint",async()=>{
+  const calls:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);calls.push(url);
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(url.endsWith("/v1/staff?businessId=business"))return jsonResponse({staff:[]});
+   expect(url).toContain("/v1/marketplace/delivery/roster/staff%2Fid?businessId=business&branchId=branch");
+   expect(init?.method).toBe("PUT");expect(JSON.parse(String(init?.body))).toEqual(body);
+   return jsonResponse({rider:{staffId:"staff/id",revision:1},dispatchEnabled:false});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.deliveryStaff("user-1","business")).resolves.toEqual({staff:[]});
+  await expect(client.saveDeliveryRider("user-1","business","branch","staff/id",body)).resolves.toMatchObject({rider:{revision:1}});
+  expect(calls).toHaveLength(4);
+ });
+ it("does not send a rider save after the active session changes during identity verification",async()=>{
+  const {client,persistence}=harness((async(input)=>{
+   expect(String(input)).toMatch(/\/v1\/me$/);
+   await persistence.saveSession(newSession);return jsonResponse(mePayload);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.saveDeliveryRider("user-1","business","branch","staff",body)).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
