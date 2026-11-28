@@ -224,6 +224,12 @@ describe("tracked stock holds",()=>{
   expect(results[firstWon?0:1]!.json().request).toMatchObject({id:winner.id,state:"REQUESTED",revision:1,stockReserved:true,paymentEnabled:false,finalTotalConfirmed:false});
   expect(results[firstWon?1:0]!.json().stockChanges).toEqual([{unitId:fishUnit,availableQuantity:2,reason:"INSUFFICIENT_STOCK"}]);
   expect((await request(winner.headers,fishUnit,3,2000,winner.key)).json().replayed).toBe(true);
+  const recoverPath=buyerPath+"/by-client-request/"+winner.key;
+  const recovery=await app.inject({method:"GET",url:recoverPath,headers:winner.headers});
+  expect(recovery.statusCode,recovery.body).toBe(200);expect(recovery.json().request.id).toBe(winner.id);
+  const foreignRecovery=await app.inject({method:"GET",url:recoverPath,headers:loser.headers});expect(foreignRecovery.statusCode).toBe(200);expect(foreignRecovery.json()).toEqual({request:null});
+  const absentRecovery=await app.inject({method:"GET",url:buyerPath+"/by-client-request/"+randomUUID(),headers:winner.headers});expect(absentRecovery.json()).toEqual({request:null});
+  const unauthenticatedRecovery=await app.inject({method:"GET",url:recoverPath});expect(unauthenticatedRecovery.statusCode).toBe(401);
   const alteredReplay=await request(winner.headers,fishUnit,3,1999,winner.key);
   expect(alteredReplay.statusCode).toBe(409);expect(alteredReplay.json().error).toBe("PICKUP_REQUEST_CONFLICT");
   const publicNow=async()=>((await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json().units.find((u:{id:string})=>u.id===fishUnit).availableQuantity);
