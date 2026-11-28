@@ -54,6 +54,14 @@ try{
     await kofi.getByText("Demo Kofi Rider",{exact:true}).waitFor({timeout:20000});
     const yeboah=page.getByRole("article").filter({has:page.getByRole("button",{name:"Edit Demo Yeboah Tricycle",exact:true})});
     await yeboah.getByText("Demo Yeboah Tricycle",{exact:true}).waitFor({timeout:20000});
+    await kofi.getByRole("button",{name:"Edit Demo Kofi Rider",exact:true}).click();
+    await page.getByLabel("Service area",{exact:true}).fill("Madina QA");
+    await page.getByRole("button",{name:"Save rider",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"Rider profile saved."}).waitFor({timeout:20000});
+    await kofi.getByText(/Madina QA/).waitFor({timeout:20000});
+    await kofi.getByText("Off duty",{exact:true}).waitFor({timeout:20000});
+    await page.getByRole("button",{name:"Refresh roster",exact:true}).click();
+    await kofi.getByText(/Madina QA/).waitFor({timeout:20000});
    }else{
     await page.getByRole("heading",{name:"Demo Kofi Rider",exact:true}).waitFor({timeout:20000});
     await page.getByRole("button",{name:"Off duty",exact:true}).click();
