@@ -7,9 +7,10 @@ const url=process.env.DATABASE_URL??"postgresql://tradeos:tradeos@127.0.0.1:5432
 if(!url.endsWith("/tradeos_ci")||!/@(127\.0\.0\.1|localhost):5432\//.test(url))throw Error("Isolated test database required");
 process.env.DATABASE_URL=url;
 const oldPickup=process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED;
+const oldHolds=process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;
 const old=process.env.TRADEOS_MARKETPLACE_ENABLED,pool=createPool(),app=buildApp(pool),password="TradeOS-Test-1234";
 beforeAll(async()=>{await app.ready();});
-afterAll(async()=>{if(old===undefined)delete process.env.TRADEOS_MARKETPLACE_ENABLED;else process.env.TRADEOS_MARKETPLACE_ENABLED=old;if(oldPickup===undefined)delete process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED;else process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED=oldPickup;await app.close();await pool.end();});
+afterAll(async()=>{if(old===undefined)delete process.env.TRADEOS_MARKETPLACE_ENABLED;else process.env.TRADEOS_MARKETPLACE_ENABLED=old;if(oldPickup===undefined)delete process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED;else process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED=oldPickup;if(oldHolds===undefined)delete process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;else process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED=oldHolds;await app.close();await pool.end();});
 async function merchant(){
  const tag=randomUUID(),res=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic owner",email:tag+"@tradeos.test",password,platform:"WEB",deviceKey:tag,appVersion:"test"}});
  expect(res.statusCode,res.body).toBe(201);const headers={authorization:"Bearer "+res.json().session.accessToken};
@@ -20,7 +21,7 @@ async function merchant(){
   expect(item.statusCode,item.body).toBe(201);return item.json().item.id as string;
  };
  const itemId=await catalog("Waakye"),privateId=await catalog("Private unlisted item");
- return {headers,businessId,branchId,itemId,privateId,scope:"?businessId="+businessId+"&branchId="+branchId};
+ return {headers,businessId,branchId,itemId,privateId,deviceKey:tag,scope:"?businessId="+businessId+"&branchId="+branchId};
 }
 async function admin(role:"SUPER_ADMIN"|"SUPPORT"){
  const tag=randomUUID(),email=tag+"@tradeos.test";
@@ -147,5 +148,74 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   expect((await app.inject({method:"POST",url:buyerPath+"/"+expiring+"/cancel",headers:customer,payload:{expectedRevision:1}})).statusCode).toBe(409);
   const sales=await pool.query("SELECT count(*)::int AS count FROM sales WHERE business_id=$1",[a.businessId]);
   expect(sales.rows[0].count).toBe(0);
+ },30000);
+});
+
+describe("tracked stock holds",()=>{
+ it("serializes competing holds against available stock and preserves real POS accounting",async()=>{
+  process.env.TRADEOS_MARKETPLACE_ENABLED="true";
+  process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED="true";
+  process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED="true";
+  const a=await merchant(),one=await merchant(),two=await merchant(),reviewer=await admin("SUPER_ADMIN");
+  const post=async(url:string,payload:unknown,headers=a.headers)=>{
+   const r=await app.inject({method:"POST",url,headers,payload});expect(r.statusCode,r.body).toBe(201);return r.json();
+  };
+  const fish=(await post("/v1/catalog/items",{businessId:a.businessId,name:"Synthetic tracked fish",kind:"PRODUCT",trackStock:true,stockUnitCode:"portion",units:[
+   {code:"portion",label:"Portion",canPurchase:true,canStock:true},
+   {code:"large",label:"Large",canSell:true,defaultSalePriceMinor:2000}],
+   conversions:[{fromUnitCode:"large",toUnitCode:"portion",factor:2}]})).item.id;
+  const supplierId=(await post("/v1/suppliers",{businessId:a.businessId,name:"Synthetic supplier"})).supplier.id;
+  const sync=async(mutationType:string,payload:unknown)=>{
+   const r=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[{clientId:a.deviceKey,clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType,occurredAt:new Date().toISOString(),payload}]}});
+   expect(r.statusCode,r.body).toBe(200);return r.json().mutationResults[0];
+  };
+  expect(await sync("PURCHASE_RECEIVE_CREATE",{supplierId,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId:fish,purchaseUnitCode:"portion",quantity:10,unitCostMinor:500}]})).toMatchObject({status:"APPLIED"});
+  const draft=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic stock vendor",category:"FOOD",locality:"QA Community",pickup:true,delivery:false,visit:false,units:[{itemId:fish,unitCode:"large"},{itemId:a.itemId,unitCode:"plate"}],submitForReview:true}});
+  expect(draft.statusCode,draft.body).toBe(200);const sid=draft.json().storefront.id;
+  const approved=await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic storefront reviewed"}});
+  expect(approved.statusCode,approved.body).toBe(200);
+  const menu=(await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid})).json().units;
+  const fishUnit=menu.find((u:{name:string})=>u.name==="Synthetic tracked fish").id,foodUnit=menu.find((u:{name:string})=>u.name==="Waakye").id;
+  const buyerPath="/v1/marketplace/pickup-requests",inbox="/v1/marketplace/merchant/pickup-requests";
+  const submit=async(headers:typeof a.headers,unitId:string,quantity:number,expectedPriceMinor:number)=>{
+   const res=await app.inject({method:"POST",url:buyerPath,headers,payload:{storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",lines:[{unitId,quantity,expectedPriceMinor}]}});
+   expect(res.statusCode,res.body).toBe(200);const id=res.json().request.id;
+   const ack=await app.inject({method:"POST",url:inbox+"/"+id+"/decision"+a.scope,headers:a.headers,payload:{expectedRevision:1,decision:"ACKNOWLEDGED"}});
+   expect(ack.statusCode,ack.body).toBe(200);return {id,headers};
+  };
+  const r1=await submit(one.headers,fishUnit,3,2000),r2=await submit(two.headers,fishUnit,3,2000),food=await submit(one.headers,foodUnit,1,1000);
+  const hold=(id:string,headers=a.headers)=>app.inject({method:"POST",url:inbox+"/"+id+"/reserve"+a.scope,headers,payload:{expectedRevision:2}});
+  expect((await hold(r1.id,one.headers)).statusCode).toBe(403);
+  expect((await hold(food.id)).json().error).toBe("MARKETPLACE_STOCK_HOLD_UNSUPPORTED");
+  delete process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED;
+  expect((await hold(r1.id)).statusCode).toBe(404);
+  process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED="true";
+  const results=await Promise.all([hold(r1.id),hold(r2.id)]);
+  expect(results.map(x=>x.statusCode).sort()).toEqual([200,409]);
+  const winner=results[0]!.statusCode===200?r1:r2,loser=winner===r1?r2:r1;
+  expect(results.find(x=>x.statusCode===200)!.json().request).toMatchObject({id:winner.id,revision:3,stockReserved:true,paymentEnabled:false,finalTotalConfirmed:false});
+  expect((await hold(winner.id)).json().replayed).toBe(true);
+  const held=async()=>Number((await pool.query("SELECT marketplace_active_stock_holds($1,$2,$3,'portion') AS qty",[a.businessId,a.branchId,fish])).rows[0].qty);
+  expect(await held()).toBe(6);
+  const sale=(quantity:number)=>sync("SALE_CREATE",{currencyCode:"GHS",paymentMethod:"CASH",lines:[{itemId:fish,saleUnitCode:"large",quantity,expectedUnitPriceMinor:2000}]});
+  expect(await sale(3)).toMatchObject({status:"REJECTED",errorCode:"INSUFFICIENT_STOCK"});
+  expect(await sale(2)).toMatchObject({status:"APPLIED"});
+  // Journal-level protection also catches legacy writers and stock adjustments.
+  await expect(pool.query("INSERT INTO inventory_movements(business_id,branch_id,item_id,stock_unit_code,quantity_delta,location_type,reason,reference_type,reference_id,idempotency_key,occurred_at) VALUES($1,$2,$3,'portion',-1,'AVAILABLE','ADJUSTMENT','TEST',$4,$5,now())",[a.businessId,a.branchId,fish,randomUUID(),randomUUID()])).rejects.toMatchObject({code:"23514",constraint:"marketplace_stock_hold_guard"});
+  await expect(pool.query("UPDATE catalog_items SET is_active=false WHERE id=$1",[fish])).rejects.toMatchObject({code:"23514",constraint:"marketplace_stock_basis_guard"});
+  const cancel=await app.inject({method:"POST",url:buyerPath+"/"+winner.id+"/cancel",headers:winner.headers,payload:{expectedRevision:3}});
+  expect(cancel.statusCode,cancel.body).toBe(200);expect(cancel.json().request.stockReserved).toBe(false);expect(await held()).toBe(0);
+  expect((await hold(loser.id)).statusCode).toBe(200);expect(await held()).toBe(6);
+  await pool.query("UPDATE marketplace_pickup_requests SET stock_hold_expires_at=now()-interval '1 second' WHERE id=$1",[loser.id]);
+  expect(await held()).toBe(0);
+  expect((await app.inject({method:"GET",url:buyerPath+"/"+loser.id,headers:loser.headers})).json().request.stockReserved).toBe(false);
+  expect(await sale(3)).toMatchObject({status:"APPLIED"});
+  const totals=(await pool.query(`SELECT
+   (SELECT count(*)::int FROM sales WHERE business_id=$1 AND status='COMPLETED') AS sales,
+   (SELECT count(*)::int FROM payments WHERE business_id=$1 AND status='SUCCEEDED') AS payments,
+   (SELECT COALESCE(sum(line_cost_minor),0)::int FROM sale_lines WHERE business_id=$1) AS cogs,
+   (SELECT quantity::int FROM inventory_valuations WHERE business_id=$1 AND branch_id=$2 AND item_id=$3 AND location_type='AVAILABLE') AS remaining`,[a.businessId,a.branchId,fish])).rows[0];
+  expect(totals).toEqual({sales:2,payments:2,cogs:5000,remaining:0});
+  expect((await pool.query("SELECT event_kind FROM marketplace_pickup_request_events WHERE request_id=$1 ORDER BY revision",[winner.id])).rows.map(x=>x.event_kind)).toEqual(["STATE_CHANGED","STATE_CHANGED","STOCK_RESERVED","STATE_CHANGED"]);
  },30000);
 });
