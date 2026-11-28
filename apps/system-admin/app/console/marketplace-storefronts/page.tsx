@@ -1,6 +1,9 @@
 "use client";
 import {useRef,useState,type FormEvent} from "react";
-import type {MerchantStorefront} from "@tradeos/contracts";
+// Admin runtime intentionally has no shared package dependency.
+type MerchantStorefront={id:string;name:string;locality:string;category:string;description:string;revision:number;
+ currencyCode:string;pickup:boolean;delivery:boolean;visit:boolean;
+ units:{id:string;name:string;unitLabel:string;priceMinor:number}[]};
 import {PageHeader,Section} from "../../components/admin-ui";
 import {usePlatformAdminSession,useAdminResource} from "../../components/platform-admin-session";
 import {confirmAction} from "../../components/action-dialog";
