@@ -195,6 +195,21 @@ describe("durable internal outbox delivery with real PostgreSQL transaction", ()
     expect((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE entity_id=$1 AND event_type='INTERNAL_EVENT_REQUEUE_REQUESTED'",[id])).rows[0].n).toBe(1);
     expect(await deliverDueInternalEventFeedBatch(pool)).toMatchObject({selected:1,acknowledged:1});
     expect((await pool.query("SELECT state FROM internal_event_feed_attempts WHERE outbox_event_id=$1",[foreign])).rows[0].state).toBe("REVIEW");
+    const exhausted=await insertEvent(a);
+    await pool.query(`INSERT INTO internal_event_feed_attempts(outbox_event_id,attempt_count,state,last_error_code)
+      VALUES($1,8,'REVIEW','DELIVERY_NOT_VERIFIED')`,[exhausted]);
+    expect((await app.inject({method:"GET",url:list,headers:a.headers})).json().items)
+      .toEqual([expect.objectContaining({id:exhausted,canRequeue:true})]);
+    expect((await request(exhausted)).statusCode).toBe(200);
+    // Synthetic exhausted second cycle, not a source transaction or publication.
+    await pool.query("UPDATE internal_event_feed_attempts SET state='REVIEW',attempt_count=8,next_retry_at=NULL WHERE outbox_event_id=$1",[exhausted]);
+    expect((await app.inject({method:"GET",url:list,headers:a.headers})).json().items)
+      .toEqual([expect.objectContaining({id:exhausted,canRequeue:false})]);
+    const refused=await request(exhausted);
+    expect(refused.statusCode).toBe(409);expect(refused.json().error).toBe("EVENT_REQUEUE_LIMIT");
+    expect((await pool.query("SELECT published_at FROM outbox_events WHERE id=$1",[exhausted])).rows[0].published_at).toBeNull();
+    expect((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE entity_id=$1 AND event_type='INTERNAL_EVENT_REQUEUE_REQUESTED'",[exhausted])).rows[0].n).toBe(1);
+
   });
 
   it("delivers concurrently without duplicate receipts",async()=>{
