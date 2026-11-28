@@ -17,3 +17,9 @@ export interface MerchantStorefront extends PublicStorefront{
 export interface MarketplaceSearchResponse {storefronts:PublicStorefront[];nextCursor:string|null;distanceType?:"APPROXIMATE_STRAIGHT_LINE"}
 export interface MarketplaceDetailResponse {storefront:PublicStorefront;units:PublicStorefrontUnit[];availability:"CONFIRM_WITH_VENDOR";orderingEnabled:false}
 export interface MerchantStorefrontResponse {storefront:MerchantStorefront|null}
+export const DELIVERY_VEHICLE_TYPES=["BICYCLE","MOTORBIKE","TRICYCLE","CAR","VAN","TRUCK","ON_FOOT"] as const;
+export type DeliveryVehicleType=typeof DELIVERY_VEHICLE_TYPES[number];
+export type DeliveryAvailability="OFF_DUTY"|"AVAILABLE"|"UNAVAILABLE";
+export interface DeliveryRider {id:string;staffId:string;displayName:string;vehicleType:DeliveryVehicleType;serviceArea:string;enabled:boolean;eligible:boolean;availability:DeliveryAvailability;availabilityExpiresAt:string|null;revision:number;updatedAt:string}
+export interface DeliveryRosterResponse {riders:DeliveryRider[];dispatchEnabled:false}
+export interface DeliveryRiderResponse {rider:DeliveryRider;dispatchEnabled:false}
