@@ -396,3 +396,61 @@ describe("opt-in verified prepared-food ingredient reservations",()=>{
   }finally{if(oldRecipe===undefined)delete process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED;else process.env.TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED=oldRecipe;}
  },30000);
 });
+
+
+describe("delivery quote enquiries remain separate from orders",()=>{
+ it("gates locality sharing, current stock, buyer/owner access and revision-safe manual delivery pricing",async()=>{
+  const before=process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED;
+  try{
+   process.env.TRADEOS_MARKETPLACE_ENABLED="true";delete process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED;
+   const buyerPath="/v1/marketplace/delivery-quotes",inbox="/v1/marketplace/merchant/delivery-quotes";
+   const buyer=async()=>{
+    const tag=randomUUID(),r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic delivery buyer",email:tag+"@tradeos.test",password,platform:"WEB",deviceKey:tag,appVersion:"test"}});
+    expect(r.statusCode,r.body).toBe(201);return {authorization:"Bearer "+r.json().session.accessToken};
+   };
+   const customer=await buyer(),other=await buyer(),a=await merchant(),b=await merchant(),reviewer=await admin("SUPER_ADMIN");
+   expect((await app.inject({method:"GET",url:buyerPath,headers:customer})).statusCode).toBe(404);
+   process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED="true";
+   expect((await app.inject({method:"GET",url:"/v1/marketplace/delivery-quote-capabilities"})).json()).toEqual({deliveryQuotesEnabled:true,orderingEnabled:false,dispatchEnabled:false,paymentEnabled:false});
+   const tracked=await app.inject({method:"POST",url:"/v1/catalog/items",headers:a.headers,payload:{businessId:a.businessId,name:"Synthetic delivery item",kind:"PRODUCT",trackStock:true,stockUnitCode:"piece",units:[{code:"piece",label:"Piece",canSell:true,canStock:true,canPurchase:true,defaultSalePriceMinor:1000}],openingStock:{branchId:a.branchId,quantity:5}}});
+   expect(tracked.statusCode,tracked.body).toBe(201);
+   const save=await app.inject({method:"PUT",url:"/v1/marketplace/merchant/storefront"+a.scope,headers:a.headers,payload:{expectedRevision:0,name:"Synthetic delivery shop",category:"FOOD",locality:"QA community",description:"Delivery enquiry only",pickup:false,delivery:true,visit:false,units:[{itemId:tracked.json().item.id,unitCode:"piece"}],submitForReview:true}});
+   expect(save.statusCode,save.body).toBe(200);const sid=save.json().storefront.id;
+   const approved=await app.inject({method:"POST",url:"/api/admin/marketplace/storefronts/"+sid+"/review",headers:reviewer,payload:{expectedRevision:1,decision:"APPROVED",reason:"Synthetic delivery storefront reviewed"}});
+   expect(approved.statusCode,approved.body).toBe(200);
+   const detail=await app.inject({method:"GET",url:"/v1/marketplace/storefronts/"+sid});const unitId=detail.json().units[0].id;
+   const body={storefrontId:sid,clientRequestId:randomUUID(),currencyCode:"GHS",destinationLocality:"Madina",shareLocalityConsent:true,lines:[{unitId,quantity:2,expectedPriceMinor:1000}]};
+   const submit=(payload:unknown=body,headers=customer)=>app.inject({method:"POST",url:buyerPath,headers,payload});
+   expect((await submit(body,a.headers)).statusCode).toBe(403);
+   expect((await submit({...body,shareLocalityConsent:false})).statusCode).toBe(400);
+   expect((await submit({...body,destinationLocality:"0241234567"})).statusCode).toBe(400);
+   expect((await submit({...body,latitude:5.6})).statusCode).toBe(400);
+   expect((await submit({...body,lines:[{unitId,quantity:6,expectedPriceMinor:1000}]})).statusCode).toBe(409);
+   const result=await Promise.all([submit(),submit()]);for(const r of result)expect(r.statusCode,r.body).toBe(200);
+   const q=result[0]!.json().quote;expect(result[1]!.json().quote.id).toBe(q.id);
+   expect(result.map(r=>r.json().replayed).sort()).toEqual([false,true]);
+   expect(q).toMatchObject({state:"REQUESTED",revision:1,listedSubtotalMinor:2000,deliveryMinor:null,fulfillment:"DELIVERY_QUOTE",stockReserved:false,binding:false,paymentEnabled:false,dispatchEnabled:false});
+   expect((await submit({...body,destinationLocality:"Osu"})).statusCode).toBe(409);
+   expect((await app.inject({method:"GET",url:buyerPath+"/"+q.id,headers:other})).statusCode).toBe(404);
+   expect((await app.inject({method:"GET",url:inbox+a.scope,headers:b.headers})).statusCode).toBe(403);
+   expect((await app.inject({method:"GET",url:inbox+a.scope,headers:a.headers})).json().quotes).toHaveLength(1);
+   const decision=(payload:unknown,headers=a.headers)=>app.inject({method:"POST",url:inbox+"/"+q.id+"/decision"+a.scope,headers,payload});
+   expect((await decision({expectedRevision:1,decision:"QUOTED",deliveryMinor:500},customer)).statusCode).toBe(403);
+   expect((await decision({expectedRevision:1,decision:["QUOTED"],deliveryMinor:500})).statusCode).toBe(400);
+   expect((await decision({expectedRevision:1,decision:"QUOTED",deliveryMinor:5.5})).statusCode).toBe(400);
+   await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1100 WHERE item_id=$1",[tracked.json().item.id]);
+   expect((await decision({expectedRevision:1,decision:"QUOTED",deliveryMinor:500})).statusCode).toBe(409);
+   await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1000 WHERE item_id=$1",[tracked.json().item.id]);
+   const quoted=await decision({expectedRevision:1,decision:"QUOTED",deliveryMinor:500});expect(quoted.statusCode,quoted.body).toBe(200);
+   expect(quoted.json().quote).toMatchObject({state:"QUOTED",revision:2,deliveryMinor:500,estimatedSubtotalWithDeliveryMinor:2500,binding:false,stockReserved:false});
+   expect((await decision({expectedRevision:1,decision:"QUOTED",deliveryMinor:500})).json().replayed).toBe(true);
+   expect((await decision({expectedRevision:1,decision:"QUOTED",deliveryMinor:501})).statusCode).toBe(409);
+   const cancel=await app.inject({method:"POST",url:buyerPath+"/"+q.id+"/cancel",headers:customer,payload:{expectedRevision:2}});expect(cancel.statusCode,cancel.body).toBe(200);expect(cancel.json().quote).toMatchObject({state:"CANCELLED",deliveryMinor:null,revision:3});
+   expect((await pool.query("SELECT state FROM marketplace_delivery_quote_events WHERE request_id=$1 ORDER BY revision",[q.id])).rows.map(x=>x.state)).toEqual(["REQUESTED","QUOTED","CANCELLED"]);
+   for(const table of ["marketplace_pickup_requests","marketplace_stock_holds","sales","payments","cashbook_entries"]){
+    expect((await pool.query("SELECT count(*)::int AS n FROM "+table+" WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
+   }
+   expect((await app.inject({method:"GET",url:buyerPath,headers:customer})).body).not.toContain(a.businessId);
+  }finally{if(before===undefined)delete process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED;else process.env.TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED=before;}
+ },30000);
+});
