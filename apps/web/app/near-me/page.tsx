@@ -1,0 +1,66 @@
+"use client";
+import {useEffect,useRef,useState,type FormEvent} from "react";
+import Link from "next/link";
+import {MARKETPLACE_CATEGORIES,type MarketplaceSearchResponse,type MarketplaceDetailResponse,type PublicStorefront} from "@tradeos/contracts";
+import styles from "./near-me.module.css";
+const categoryName=(key:string)=>MARKETPLACE_CATEGORIES.find(([id])=>id===key)?.[1]??"Local business";
+const price=(minor:number,currency:string)=>currency==="GHS"?"₵"+(minor/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2}):currency+" "+(minor/100).toFixed(2);
+const fulfilment=(s:PublicStorefront)=>[s.pickup?"Pickup":null,s.delivery?"Delivery offered":null,s.visit?"Visit":null].filter(Boolean).join(" · ");
+export default function NearMe(){
+ const [term,setTerm]=useState(""),[locality,setLocality]=useState(""),[category,setCategory]=useState("");
+ const [filters,setFilters]=useState({term:"",locality:"",category:""}),[rows,setRows]=useState<PublicStorefront[]>([]),[cursor,setCursor]=useState<string|null>(null);
+ const [loading,setLoading]=useState(true),[error,setError]=useState(""),[detail,setDetail]=useState<MarketplaceDetailResponse|null>(null),[detailBusy,setDetailBusy]=useState(false);
+ const request=useRef(0),detailRequest=useRef(0),controller=useRef<AbortController|null>(null),detailController=useRef<AbortController|null>(null);
+ async function search(next:typeof filters,after?:string){
+  const generation=++request.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
+  setLoading(true);setError("");if(!after){setRows([]);setCursor(null);}
+  try{
+   const q=new URLSearchParams();if(next.term.trim())q.set("search",next.term.trim());if(next.locality.trim())q.set("locality",next.locality.trim());if(next.category)q.set("category",next.category);if(after)q.set("after",after);
+   const res=await fetch("/v1/marketplace/storefronts?"+q,{cache:"no-store",credentials:"omit",signal:abort.signal});
+   if(res.status===404)throw Error("Local discovery is not available in this environment yet.");
+   if(!res.ok)throw Error("Could not load local businesses. Try again.");
+   const data=await res.json() as MarketplaceSearchResponse;
+   if(generation!==request.current)return;
+   setRows(previous=>after?[...previous,...data.storefronts.filter(s=>!previous.some(p=>p.id===s.id))]:data.storefronts);setCursor(data.nextCursor);
+  }catch(e){if(generation===request.current&&!abort.signal.aborted)setError(e instanceof Error?e.message:"Discovery unavailable");}
+  finally{if(generation===request.current)setLoading(false);}
+ }
+ useEffect(()=>{void search({term:"",locality:"",category:""});return()=>{request.current++;detailRequest.current++;controller.current?.abort();detailController.current?.abort();};},[]);
+ function submit(e:FormEvent){e.preventDefault();const next={term,locality,category};setFilters(next);void search(next);}
+ function closeDetail(){detailRequest.current++;detailController.current?.abort();setDetail(null);setDetailBusy(false);}
+ async function open(s:PublicStorefront){
+  const generation=++detailRequest.current;detailController.current?.abort();const abort=new AbortController();detailController.current=abort;
+  setDetailBusy(true);setDetail(null);setError("");
+  try{
+   const res=await fetch("/v1/marketplace/storefronts/"+encodeURIComponent(s.id),{cache:"no-store",credentials:"omit",signal:abort.signal});
+   if(!res.ok)throw Error("This storefront is no longer available.");
+   const data=await res.json() as MarketplaceDetailResponse;if(generation===detailRequest.current)setDetail(data);
+  }catch(e){if(generation===detailRequest.current&&!abort.signal.aborted)setError(e instanceof Error?e.message:"Could not load storefront");}
+  finally{if(generation===detailRequest.current)setDetailBusy(false);}
+ }
+ return <main className={styles.page}>
+  <header className={styles.header}><Link href="/" className={styles.brand}>TradeOS Africa</Link><span className={styles.tag}>Near Me · Pilot</span></header>
+  <section className={styles.hero}><span>Discover local businesses</span><h1>Everything nearby.</h1><p>Find food, shops and everyday services in your community.</p></section>
+  {detail?<section className={styles.card} aria-label="Storefront">
+   <button className={styles.secondary} onClick={closeDetail}>← Back to businesses</button>
+   <p className={styles.meta}>{categoryName(detail.storefront.category)} · {detail.storefront.locality}</p><h2>{detail.storefront.name}</h2><p>{detail.storefront.description}</p><p className={styles.meta}>{fulfilment(detail.storefront)}</p>
+   <h3>Published products &amp; services</h3>
+   {!detail.units.length?<p>No current published prices. Check again later.</p>:<ul className={styles.menu}>{detail.units.map(u=><li key={u.id}><div><strong>{u.name}</strong><small>{u.unitLabel}</small></div><strong>{price(u.priceMinor,detail.storefront.currencyCode)}</strong></li>)}</ul>}
+   <p className={styles.notice}>Listed prices only. Availability must be confirmed with the vendor. Online ordering and payments are not enabled yet.</p>
+  </section>:<>
+   <form className={styles.search} onSubmit={submit}>
+    <label>Business name<input value={term} onChange={e=>setTerm(e.target.value)} maxLength={100} placeholder="e.g. Waakye kitchen"/></label>
+    <label>Community<input value={locality} onChange={e=>setLocality(e.target.value)} maxLength={100} placeholder="e.g. Adenta"/></label>
+    <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">All categories</option>{MARKETPLACE_CATEGORIES.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+    <button className={styles.primary} disabled={loading} type="submit">Search businesses</button>
+   </form>
+   <div className={styles.categories}>{MARKETPLACE_CATEGORIES.map(([key,label])=><button key={key} type="button" className={styles.chip} aria-pressed={category===key} onClick={()=>{setCategory(key);const next={term,locality,category:key};setFilters(next);void search(next);}}>{label}</button>)}</div>
+   <h2>Local businesses</h2><p className={styles.meta}>Community search only. Live GPS distances will be introduced after location validation.</p>
+   {loading?<p role="status">Loading businesses…</p>:null}{detailBusy?<p role="status">Opening storefront… <button onClick={closeDetail}>Cancel</button></p>:null}
+   {!loading&&!error&&!rows.length?<p className={styles.notice}>No published businesses match this search.</p>:null}
+   <div className={styles.grid}>{rows.map(s=><article className={styles.card} key={s.id}><p className={styles.meta}>{categoryName(s.category)} · {s.locality}</p><h3>{s.name}</h3><p>{s.description}</p><small>{fulfilment(s)}</small><button className={styles.secondary} onClick={()=>void open(s)} disabled={detailBusy}>View storefront</button></article>)}</div>
+   {cursor?<button className={styles.secondary} onClick={()=>void search(filters,cursor)} disabled={loading}>Load more</button>:null}
+  </>}
+  {error?<p role="alert" className={styles.notice}>{error}</p>:null}
+ </main>;
+}

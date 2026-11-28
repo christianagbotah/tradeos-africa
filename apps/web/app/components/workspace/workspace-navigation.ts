@@ -104,6 +104,7 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavItem[] = [
     shortLabel: "Pricing", group: "Trade", icon: IconCatalog, visibleTo: WRITE_ROLES },
   { id: "customers", segment: "customers", label: "Customers", shortLabel: "Customers", group: "Master data", icon: IconCustomers, primary: true },
   { id: "catalog", segment: "catalog", label: "Catalog", shortLabel: "Catalog", group: "Master data", icon: IconCatalog },
+  { id: "marketplace", segment: "marketplace", label: "Online storefront", shortLabel: "Storefront", group: "Trade", icon: IconBuilding, visibleTo: ["OWNER"] },
   { id: "inventory", segment: "inventory", label: "Inventory", shortLabel: "Stock", group: "Inventory", icon: IconInventory, visibleTo: WRITE_ROLES },
   { id: "returns", segment: "returns", label: "Returns & refunds", shortLabel: "Returns", group: "Trade", icon: IconReturns, visibleTo: MANAGER_ROLES },
   { id: "purchases", segment: "purchases", label: "Purchases & suppliers", shortLabel: "Purchases", group: "Inventory", icon: IconPurchases, visibleTo: MANAGER_ROLES },
