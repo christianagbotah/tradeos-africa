@@ -332,7 +332,7 @@ async function ingestMutation(pool: DatabasePool, mutation: ClientMutation): Pro
     // A database/acknowledgement failure is not a final sale rejection. Roll
     // back the whole new sale and let the client retry the exact same ID. If
     // COMMIT succeeded but its response was lost, the committed receipt wins.
-    if(atomicSale||atomicReturn||atomicExchange||atomicCashbook||(atomicCreditPurchase&&insertedNew))throw error;
+    if(atomicSale||atomicReturn||atomicExchange||((atomicCashbook||atomicCreditPurchase)&&insertedNew))throw error;
     return rejection(mutation.clientMutationId, serverReceivedAt, "SYNC_INGEST_FAILED", error);
   } finally {
     client.release();
