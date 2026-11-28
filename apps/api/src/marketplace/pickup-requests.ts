@@ -112,6 +112,11 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   object(req.query,[]);const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE buyer_user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50",[a.userId]);
   return {requests:await Promise.all(r.rows.map(x=>view(c,x)))};
  }));
+ app.get<{Params:{clientRequestId:string}}>(buyerPath+"/by-client-request/:clientRequestId",(req,reply)=>handle(req,reply,async(c,a)=>{
+  object(req.query,[]);const key=id(req.params.clientRequestId);
+  const r=(await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE buyer_user_id=$1 AND client_request_id=$2",[a.userId,key])).rows[0];
+  return {request:r?await view(c,r):null};
+ }));
  app.get<{Params:{requestId:string}}>(buyerPath+"/:requestId",(req,reply)=>handle(req,reply,async(c,a)=>({request:await view(c,await fetchOrder(c,id(req.params.requestId),"buyer_user_id=$2",[a.userId]))})));
  app.get(merchantPath,(req,reply)=>handle(req,reply,async(c,a)=>{
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
