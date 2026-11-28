@@ -232,6 +232,12 @@ export class MobileApiClient {
   deliveryRoster(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryRosterResponse>{
     return this.customerScopedJson(userId,"/v1/marketplace/delivery/roster?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
   }
+  deliveryStaff(userId:string,businessId:string):Promise<{staff:StaffDirectoryItem[]}>{
+    return this.customerScopedJson(userId,"/v1/staff?"+new URLSearchParams({businessId}),{method:"GET"});
+  }
+  saveDeliveryRider(userId:string,businessId:string,branchId:string,staffId:string,input:{expectedRevision:number;vehicleType:import("@tradeos/contracts").DeliveryVehicleType;serviceArea:string;enabled:boolean}):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/roster/"+encodeURIComponent(staffId)+"?"+new URLSearchParams({businessId,branchId}),{method:"PUT",body:JSON.stringify(input)});
+  }
   myDeliveryProfile(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
     return this.customerScopedJson(userId,"/v1/marketplace/delivery/me?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
   }
