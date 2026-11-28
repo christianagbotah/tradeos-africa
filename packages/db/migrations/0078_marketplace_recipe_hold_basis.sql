@@ -9,7 +9,7 @@ CREATE TABLE marketplace_pickup_recipe_outputs (
  FOREIGN KEY(business_id,branch_id,request_id) REFERENCES marketplace_pickup_requests(business_id,branch_id,id) ON DELETE RESTRICT,
  FOREIGN KEY(business_id,output_item_id) REFERENCES catalog_items(business_id,id) ON DELETE RESTRICT
 );
-CREATE FUNCTION marketplace_guard_recipe_output_record() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE FUNCTION marketplace_guard_recipe_output_record() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
   IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'Pickup recipe output evidence is immutable' USING ERRCODE='23514',CONSTRAINT='marketplace_recipe_output_immutable'; END IF;
   PERFORM id FROM catalog_items WHERE business_id=NEW.business_id AND id=NEW.output_item_id AND kind='PREPARED_PRODUCT' AND is_active FOR UPDATE;
@@ -17,7 +17,7 @@ CREATE FUNCTION marketplace_guard_recipe_output_record() RETURNS trigger LANGUAG
    RAISE EXCEPTION 'Recipe output must belong to a current held pickup' USING ERRCODE='23514',CONSTRAINT='marketplace_recipe_output_scope_guard';
   END IF;
   RETURN NEW;
- END $;
+ END $$;
 CREATE TRIGGER marketplace_recipe_output_record_guard BEFORE INSERT OR UPDATE OR DELETE ON marketplace_pickup_recipe_outputs FOR EACH ROW EXECUTE FUNCTION marketplace_guard_recipe_output_record();
 CREATE INDEX marketplace_pickup_recipe_output_scope ON marketplace_pickup_recipe_outputs(business_id,output_item_id);
 CREATE FUNCTION marketplace_recipe_output_held(b uuid,i uuid) RETURNS boolean LANGUAGE sql VOLATILE AS $$
