@@ -71,6 +71,7 @@ jobs:
           TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
           TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED: "true"
           TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED: "true"
+          TRADEOS_MARKETPLACE_DELIVERY_ROSTER_ENABLED: "true"
           TRADEOS_DEMO_BROWSER_OUTPUT: ${{ runner.temp }}/marketplace-demo-browser
         run: |
           set -euo pipefail
