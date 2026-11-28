@@ -15,7 +15,7 @@ type Kind="QUOTATION"|"PROFORMA";
 type Status="DRAFT"|"ISSUED"|"CANCELLED";
 type Document={
   id:string;businessId:string;branchId:string;documentNumber:string;kind:Kind;
-  status:Status;customerName:string;customerPhone:string|null;
+  status:Status;companyLogoUrl?:string|null;customerName:string;customerPhone:string|null;
   customerEmail:string|null;currencyCode:string;notes:string;
   expiresAt:string|null;issuedAt:string|null;createdAt:string;
   subtotalMinor:number;taxMinor:number;totalMinor:number;
@@ -43,7 +43,7 @@ export default function CommercialDocumentDetail() {
   const candidate=data?.document;
   const document=candidate&&candidate.businessId===session?.businessId&&candidate.id===params.documentId?candidate:undefined;
   const business=businessContext?.business?.id===session?.businessId?businessContext?.business:undefined;
-  const logoUrl=business?.logoUrl&&/^\/v1\/media\/[0-9a-f-]{36}$/i.test(business.logoUrl)?business.logoUrl:null;
+  const logoUrl=document?.companyLogoUrl&&/^\/v1\/media\/[0-9a-f-]{36}$/i.test(document.companyLogoUrl)?document.companyLogoUrl:null;
   const branch=businessContext?.branches.find(b=>b.id===document?.branchId);
   const tz=branch?.timezone||business?.timezone||"Africa/Accra";
   const money=(minor:number)=>formatMoney(minor,document?.currencyCode??session?.currencyCode??"GHS");
