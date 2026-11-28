@@ -1038,8 +1038,9 @@ jobs:
             const row=loginPage.locator("article").filter({hasText:name});
             await delayedWrite(
               ()=>loginPage.getByRole("button",{name:"Create draft",exact:true}).click(),
-              async()=>{await row.getByText("DRAFT",{exact:true}).waitFor({timeout:15000});await row.getByText("Just created",{exact:true}).waitFor();await row.evaluate(el=>{if(getComputedStyle(el).animationIterationCount!=="3")throw Error("Saved record must pulse three times");});await loginPage.waitForFunction(()=>{const el=document.querySelector('article[data-just-saved="true"]');if(!el)return false;const r=el.getBoundingClientRect();return r.top>=0&&r.top<innerHeight-50;},undefined,{timeout:3000});}
+              async()=>{await row.getByText("DRAFT",{exact:true}).waitFor({timeout:15000});await row.getByText("Just created",{exact:true}).waitFor();}
             );
+            await loginPage.waitForFunction(()=>{const el=document.querySelector('article[data-just-saved="true"]');if(!el||getComputedStyle(el).animationIterationCount!=="3")return false;const r=el.getBoundingClientRect();return r.top>=0&&r.top<innerHeight-50;},undefined,{timeout:3000});
             const documentHref=await row.getByRole("link",{name:"View",exact:true}).getAttribute("href");
             if(!documentHref?.startsWith("/documents/"))throw new Error("Document detail link missing");
             await verifyCommercialPdf(kind,documentHref,false);
