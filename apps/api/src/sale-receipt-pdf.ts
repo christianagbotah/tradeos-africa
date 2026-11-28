@@ -109,9 +109,9 @@ export interface CommercialPdfSnapshot {
   documentId:string;documentNumber:string;kind:"QUOTATION"|"PROFORMA";status:"DRAFT"|"ISSUED"|"CANCELLED";
   createdAt:string;expiresAt:string|null;customerPhone:string;customerEmail:string;notes:string;
   businessName:string;branchName:string;address:string;phone:string;timezone:string;customerName:string;currencyCode:string;totalMinor:number;
-  lines:VerifiedReceiptSnapshot["lines"];
+  lines:VerifiedReceiptSnapshot["lines"];logoBytes?:Buffer;
 }
-type CommercialLabels=Pick<CommercialPdfSnapshot,"documentNumber"|"kind"|"status"|"expiresAt"|"customerPhone"|"customerEmail"|"notes">;
+type CommercialLabels=Pick<CommercialPdfSnapshot,"documentNumber"|"kind"|"status"|"expiresAt"|"customerPhone"|"customerEmail"|"notes"|"logoBytes">;
 type Doc = PDFKit.PDFDocument;
 function renderLayout(doc: Doc, data: ReturnType<typeof verified>,
   paper: ReceiptPaper, height: number, render: boolean, commercial?:CommercialLabels): number {
@@ -208,10 +208,19 @@ function renderLayout(doc: Doc, data: ReturnType<typeof verified>,
     gap(h+5);
   };
   if(render)newPage();else pageIndex=1;
-  centered(data.businessName,thermal?base+3.0:16,true);
-  if(data.branchName)centered(data.branchName,base,false);
-  if(data.address)centered(data.address,base-0.7,false,MUTED);
-  if(data.phone)centered("Tel: "+data.phone,base-0.7,false,MUTED);
+  if(commercial?.logoBytes){
+    const logoW=thermal?Math.min(content*.33,42):84,logoH=thermal?36:54;
+    const leftWidth=content-logoW-8,start=y;
+    if(render)doc.image(commercial.logoBytes,w-margin-logoW,y,{fit:[logoW,logoH],align:"right",valign:"top"});
+    const info=(value:string,size:number,bold=false,color=INK)=>{if(value){gap(text(value,margin,y,leftWidth,size,bold,"left",color)+2);}};
+    info(data.businessName,thermal?base+2:16,true);info(data.branchName,base);info(data.address,base-0.7,false,MUTED);info(data.phone?"Tel: "+data.phone:"",base-0.7,false,MUTED);
+    y=Math.max(y,start+logoH);
+  }else{
+    centered(data.businessName,thermal?base+3.0:16,true);
+    if(data.branchName)centered(data.branchName,base,false);
+    if(data.address)centered(data.address,base-0.7,false,MUTED);
+    if(data.phone)centered("Tel: "+data.phone,base-0.7,false,MUTED);
+  }
   gap(thermal?3:7);
   rule();
   if(commercial){
@@ -382,7 +391,7 @@ export async function renderCommercialDocumentPdf(snapshot:CommercialPdfSnapshot
   if(!["QUOTATION","PROFORMA"].includes(snapshot.kind)||!["DRAFT","ISSUED","CANCELLED"].includes(snapshot.status)||!snapshot.documentNumber||
     (snapshot.expiresAt!==null&&!Number.isFinite(Date.parse(snapshot.expiresAt))))throw new Error("COMMERCIAL_PDF_INVALID");
   const commercial:CommercialLabels={kind:snapshot.kind,status:snapshot.status,documentNumber:safeText(snapshot.documentNumber,80),expiresAt:snapshot.expiresAt,
-    customerPhone:safeText(snapshot.customerPhone,40),customerEmail:safeText(snapshot.customerEmail,180),notes:safeText(snapshot.notes,2000)};
+    customerPhone:safeText(snapshot.customerPhone,40),customerEmail:safeText(snapshot.customerEmail,180),notes:safeText(snapshot.notes,2000),...(snapshot.logoBytes?{logoBytes:snapshot.logoBytes}:{})};
   const data=verified({saleId:snapshot.documentId,status:"COMPLETED",completedAt:snapshot.createdAt,businessName:snapshot.businessName,branchName:snapshot.branchName,address:snapshot.address,phone:snapshot.phone,timezone:snapshot.timezone,customerName:snapshot.customerName,cashierName:"",currencyCode:snapshot.currencyCode,totalMinor:snapshot.totalMinor,lines:snapshot.lines,payments:[]});
   if(data.lines.reduce((n,l)=>n+BigInt(l.lineTotalMinor),0n)!==BigInt(data.totalMinor))throw new Error("COMMERCIAL_PDF_TOTAL_MISMATCH");
   return renderPdf(data,paper,commercial);
