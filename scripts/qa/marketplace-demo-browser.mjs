@@ -81,17 +81,20 @@ try{
     await rice.fill("1");
     await quotes.getByLabel("Destination community",{exact:true}).fill("Demo Recovery");
     await quotes.getByRole("checkbox").check();
+    let completeInterruption;
+    const interrupted=new Promise(resolve=>{completeInterruption=resolve;});
     await page.route("**/v1/marketplace/delivery-quotes",async route=>{
      if(route.request().method()!=="POST"){await route.continue();return;}
-     const res=await route.fetch();
-     if(!res.ok())throw Error("Recovery fixture submission failed: "+res.status());
-     await route.abort("failed");
+     try{const res=await route.fetch();if(!res.ok())throw Error("Recovery fixture submission failed: "+res.status());await route.abort("failed");completeInterruption(null);}catch(e){completeInterruption(e);}
     });
     await submit.click();
+    const interruptionError=await Promise.race([interrupted,new Promise(resolve=>setTimeout(()=>resolve(new Error("Timed out simulating lost response")),20000))]);
+    if(interruptionError)throw interruptionError;
+    await quotes.getByRole("alert").waitFor({timeout:20000});
     await quotes.getByRole("button",{name:"Check original quotation",exact:true}).waitFor({timeout:20000});
     const journal=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith("tradeos.delivery-quote-recovery.v1.")).map(k=>JSON.parse(localStorage.getItem(k))));
     if(journal.length!==1||Object.keys(journal[0]).sort().join(",")!=="clientRequestId,createdAt,storefrontId,version")throw Error("Unexpected recovery journal fields");
-    await page.unroute("**/v1/marketplace/delivery-quotes");
+    await page.unrouteAll({behavior:"wait"});
     await page.reload({waitUntil:"domcontentloaded"});
     await panel.getByLabel("Email or phone",{exact:true}).fill("buyer.ama@marketplace-demo.test",{timeout:30000});
     await panel.getByLabel("Password",{exact:true}).fill(password);
