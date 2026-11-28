@@ -16,6 +16,7 @@ import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { NearMeScreen } from "./src/screens/NearMeScreen";
 import { MerchantPickupScreen } from "./src/screens/MerchantPickupScreen";
+import { MarketplaceRequestAlert } from "./src/screens/MarketplaceRequestAlert";
 import { MoreScreen } from "./src/screens/MoreScreen";
 import { NotificationsScreen } from "./src/screens/NotificationsScreen";
 import { BusinessQuestionsScreen } from "./src/screens/BusinessQuestionsScreen";
@@ -256,6 +257,7 @@ function MobileWorkspace() {
             <View style={styles.flex}>
               {activeScreen === "dashboard" ? (
                 <DashboardScreen
+                  marketplaceAlert={ready&&ready.membership.role==="OWNER"&&snapshot.online===true?<MarketplaceRequestAlert key={[ready.user.id,ready.business.id,ready.branch.id].join(":")} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} onOpen={()=>setScreen("pickupRequests")}/>:null}
                   snapshot={snapshot}
                   onGoToSell={() => setScreen("sell")}
                   onGoToSales={() => setScreen("sales")}

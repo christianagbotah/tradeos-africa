@@ -62,7 +62,10 @@ async function fetchOrder(c:DatabaseClient,oid:string,filter:string,params:strin
  const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE r.id=$1 AND "+filter+(lock?" FOR UPDATE OF r":""),[oid,...params]);
  if(!r.rows[0])throw missing();return r.rows[0];
 }
-async function audit(c:DatabaseClient,r:OrderRow,a:AuthContext){await c.query("INSERT INTO marketplace_pickup_request_events(request_id,revision,actor_user_id,state) VALUES($1,$2,$3,$4)",[r.id,r.revision,a.userId,r.state]);}
+async function recordMarketplaceEvent(c:DatabaseClient,r:OrderRow,eventType:string){
+ await c.query("INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload,occurred_at) VALUES($1,$2,'MARKETPLACE_PICKUP_REQUEST',$3,$4,$5::jsonb,now())",[r.business_id,r.branch_id,r.id,eventType,JSON.stringify({revision:r.revision})]);
+}
+async function audit(c:DatabaseClient,r:OrderRow,a:AuthContext){await c.query("INSERT INTO marketplace_pickup_request_events(request_id,revision,actor_user_id,state) VALUES($1,$2,$3,$4)",[r.id,r.revision,a.userId,r.state]);await recordMarketplaceEvent(c,r,"MARKETPLACE_PICKUP_"+r.state);}
 function enabled(){if(!marketplaceEnabled()||process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED!=="true")throw missing();}
 export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePool){
  app.get("/v1/marketplace/pickup-capabilities",(_req,reply)=>{reply.header("Cache-Control","no-store");return {pickupRequestsEnabled:marketplaceEnabled()&&process.env.TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED==="true"};});
@@ -102,6 +105,12 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
   const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE business_id=$1 AND branch_id=$2 ORDER BY (state='REQUESTED' AND expires_at>now()) DESC,created_at DESC,id DESC LIMIT 50",[b,br]);
   return {requests:await Promise.all(r.rows.map(x=>view(c,x))),stockHoldsEnabled:process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED==="true"};
+ }));
+ app.get(merchantPath+"/summary",(req,reply)=>handle(req,reply,async(c,a)=>{
+  const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
+  const result=(await c.query<{pending_count:number;checked_at:Date}>(`SELECT count(*)::int AS pending_count,clock_timestamp() AS checked_at FROM marketplace_pickup_requests
+   WHERE business_id=$1 AND branch_id=$2 AND state='REQUESTED' AND expires_at>clock_timestamp()`,[b,br])).rows[0]!;
+  return {businessId:b,branchId:br,pendingCount:result.pending_count,checkedAt:result.checked_at.toISOString()};
  }));
  async function transition(c:DatabaseClient,a:AuthContext,r:OrderRow,expected:number,next:string){
   if(r.state===next&&r.revision===expected+1)return {request:await view(c,r),replayed:true};
@@ -167,6 +176,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
    WHERE id=$1 AND expires_at>clock_timestamp() RETURNING *,false AS expired`,[r.id])).rows[0];
   if(!updated)throw conflict();
   await c.query("INSERT INTO marketplace_pickup_request_events(request_id,revision,actor_user_id,state,event_kind) VALUES($1,$2,$3,$4,'STOCK_RESERVED')",[r.id,updated.revision,a.userId,updated.state]);
+  await recordMarketplaceEvent(c,updated,"MARKETPLACE_PICKUP_STOCK_RESERVED");
   return {request:await view(c,updated),replayed:false};
  }));
 }

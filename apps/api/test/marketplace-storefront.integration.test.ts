@@ -118,6 +118,10 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   const order=first.json().request,oid=order.id;
   expect(second.json().request.id).toBe(oid);
   expect([first.json().replayed,second.json().replayed].sort()).toEqual([false,true]);
+  const pending=await app.inject({method:"GET",url:inbox+"/summary"+a.scope,headers:a.headers});
+  expect(pending.json()).toMatchObject({businessId:a.businessId,branchId:a.branchId,pendingCount:1});
+  expect((await app.inject({method:"GET",url:inbox+"/summary"+a.scope,headers:b.headers})).statusCode).toBe(403);
+  expect((await app.inject({method:"GET",url:inbox+"/summary"+b.scope,headers:b.headers})).json().pendingCount).toBe(0);
   expect(order).toMatchObject({state:"REQUESTED",revision:1,subtotalMinor:2000,stockReserved:false,paymentEnabled:false,finalTotalConfirmed:false,lines:[{quantity:2,unitPriceMinor:1000,lineTotalMinor:2000}]});
   for(const secret of ["buyerUserId","businessId","branchId",a.businessId,a.branchId,a.itemId])expect(first.body).not.toContain(secret);
   expect((await submit({...payload,lines:[{unitId,quantity:3,expectedPriceMinor:1000}]})).statusCode).toBe(409);
@@ -141,6 +145,9 @@ describe("customer pickup requests remain separate from commerce posting",()=>{
   expect((await cancel()).json().replayed).toBe(true);
   expect((await decide("DECLINED",3)).statusCode).toBe(409);
   expect((await pool.query("SELECT state FROM marketplace_pickup_request_events WHERE request_id=$1 ORDER BY revision",[oid])).rows.map(x=>x.state)).toEqual(["REQUESTED","ACKNOWLEDGED","CANCELLED"]);
+  const events=await pool.query("SELECT event_type,payload,published_at FROM outbox_events WHERE aggregate_type='MARKETPLACE_PICKUP_REQUEST' AND aggregate_id=$1 AND business_id=$2 AND branch_id=$3 ORDER BY (payload->>'revision')::int",[oid,a.businessId,a.branchId]);
+  expect(events.rows).toEqual([{event_type:"MARKETPLACE_PICKUP_REQUESTED",payload:{revision:1},published_at:null},{event_type:"MARKETPLACE_PICKUP_ACKNOWLEDGED",payload:{revision:2},published_at:null},{event_type:"MARKETPLACE_PICKUP_CANCELLED",payload:{revision:3},published_at:null}]);
+  expect((await app.inject({method:"GET",url:inbox+"/summary"+a.scope,headers:a.headers})).json().pendingCount).toBe(0);
   const newRequest=await submit({...payload,clientRequestId:randomUUID()});expect(newRequest.statusCode,newRequest.body).toBe(200);
   const expiring=newRequest.json().request.id;
   await pool.query("UPDATE marketplace_pickup_requests SET expires_at=now()-interval '1 second' WHERE id=$1",[expiring]);

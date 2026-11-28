@@ -176,7 +176,7 @@ export class SessionExpiredError extends MobileApiError {
   }
 }
 
-import type {MarketplaceSearchResponse,MarketplaceDetailResponse,PickupRequestInput,PickupRequestList,PickupRequestResponse} from "@tradeos/contracts";
+import type {MarketplaceSearchResponse,MarketplaceDetailResponse,PickupRequestInput,PickupRequestList,PickupRequestResponse,PickupRequestSummary} from "@tradeos/contracts";
 
 export class MobileApiClient {
   private readonly baseUrl: string;
@@ -237,6 +237,9 @@ export class MobileApiClient {
   }
   cancelPickupRequest(userId:string,requestId:string,expectedRevision:number):Promise<PickupRequestResponse>{
     return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests/"+encodeURIComponent(requestId)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  merchantPickupSummary(userId:string,businessId:string,branchId:string):Promise<PickupRequestSummary>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/summary?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
   }
   listMerchantPickupRequests(userId:string,businessId:string,branchId:string):Promise<PickupRequestList>{
     const scope=new URLSearchParams({businessId,branchId});

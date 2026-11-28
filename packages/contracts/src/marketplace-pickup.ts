@@ -11,3 +11,4 @@ export interface PickupRequestInput {
 }
 export interface PickupRequestResponse {request:PickupRequest;replayed?:boolean}
 export interface PickupRequestList {requests:PickupRequest[];stockHoldsEnabled?:boolean}
+export interface PickupRequestSummary {businessId:string;branchId:string;pendingCount:number;checkedAt:string}
