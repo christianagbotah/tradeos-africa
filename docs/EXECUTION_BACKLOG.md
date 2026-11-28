@@ -55,6 +55,18 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [ ] Tenant-facing AI intelligence, daily briefings, explicit authorization of automation and usage/cost boundaries (#108, #92).
 - [ ] Validate security, dependency scanning, accessibility, data export/retention, monitoring and recovery.
 
+## P1 — Local consumer marketplace, service discovery and delivery (LCM)
+- [ ] LCM-01: opt-in public branch storefront, catalog/price/availability projection, approval and privacy tests; reuse merchant inventory, POS and accounts.
+- [ ] LCM-02: permission-based nearby search, manual location fallback, categories/aliases, service coverage and mobile map/list UI.
+- [ ] LCM-03: one-merchant cart, quotes/reservations, pickup and order lifecycle, merchant alerts and fulfillment, offline-safe drafts.
+- [ ] LCM-04: service menus, vehicle/size pricing, appointments, custom quote and completion flows.
+- [ ] LCM-05: local zone/road-distance delivery estimates, vendor/approved rider dispatch, proof of delivery, COD reconciliation and privacy-limited active-job tracking.
+- [ ] LCM-06 (P0 activation gate): provider-approved direct/split merchant settlement, transparent commission, refund/reversal, immutable accounting and reconciliation; no internal wallet or unapproved custody. Keep payment/dispatch flags disabled until verified.
+- [ ] LCM-07: trust, approval, reports, support, abuse controls and admin rate/fee policy.
+- [ ] LCM-08: favorites, reorder, opt-in alerts, local-language search and quotes; no duplicate event/social platform.
+- [ ] LCM-09: consumer mobile/web, merchant web/native/desktop and rider native acceptance; phased locality pilot, CI, migration admission and signed runtime verification.
+- Detailed LCM task IDs, dependencies and acceptance criteria are maintained in the private planning repository. Existing P0 financial and release gates remain mandatory.
+
 ## P0 — release certification (#109, #204)
 - [ ] Review signed artifact provenance/checksums, migration upgrade/rollback rehearsal, backup restoration and health checks.
 - [ ] Resolve financial promotion gate through verified dispatch and reconciliation; never mark outbox events delivered without consumer acknowledgement.
