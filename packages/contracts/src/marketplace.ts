@@ -81,3 +81,22 @@ export function deliveryEstimateMinor(value:string):number|null{
  const clean=value.trim();if(!/^\d{1,14}(?:\.\d{1,2})?$/.test(clean))return null;
  const [whole,fraction=""]=clean.split("."),n=BigInt(whole!)*100n+BigInt(fraction.padEnd(2,"0"));return n<=BigInt(Number.MAX_SAFE_INTEGER)?Number(n):null;
 }
+
+/** A buyer's explicit estimate acceptance with temporary shared stock hold.
+ * Not a tax-inclusive final total, sale, merchant confirmation or dispatch job. */
+export interface DeliveryOrderRequestInput {
+ quoteId:string;expectedQuoteRevision:number;clientRequestId:string;currencyCode:string;
+ expectedEstimateMinor:number;confirmEstimateAndTemporaryHold:true;
+}
+export type DeliveryOrderRequestState="REQUESTED"|"CANCELLED"|"DECLINED"|"EXPIRED";
+export interface DeliveryOrderRequest {
+ id:string;quoteId:string;quoteRevision:number;storefrontId:string;storefrontName:string;destinationLocality:string;currencyCode:string;
+ listedSubtotalMinor:number;deliveryMinor:number;acceptedEstimateMinor:number;
+ revision:number;state:DeliveryOrderRequestState;createdAt:string;expiresAt:string;updatedAt:string;
+ lines:DeliveryQuote["lines"];fulfillment:"DELIVERY_ORDER_REQUEST";stockReserved:boolean;
+ finalTotalConfirmed:false;merchantConfirmed:false;dispatchEnabled:false;paymentEnabled:false;
+}
+export interface DeliveryOrderRequestResponse {order:DeliveryOrderRequest;replayed?:boolean}
+export interface DeliveryOrderRequestList {orders:DeliveryOrderRequest[]}
+export interface DeliveryOrderRecoveryResponse {order:DeliveryOrderRequest|null;clientRequestId:string}
+export interface DeliveryOrderCapabilities {deliveryOrderRequestsEnabled:boolean;finalTotalConfirmed:false;dispatchEnabled:false;paymentEnabled:false}
