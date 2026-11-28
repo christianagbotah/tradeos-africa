@@ -165,15 +165,17 @@ export async function readInternalFeedDeliveryStatus(pool:DatabasePool,businessI
 }
 
 export async function listInternalFeedReview(pool:DatabasePool,scope:{businessId:string;branchId:string}){
-  const result=await pool.query<{id:string;event_type:string;occurred_at:Date;attempt_count:number;updated_at:Date}>(
-    `SELECT o.id,o.event_type,o.occurred_at,a.attempt_count,a.updated_at
+  const result=await pool.query<{id:string;event_type:string;occurred_at:Date;attempt_count:number;updated_at:Date;can_requeue:boolean}>(
+    `SELECT o.id,o.event_type,o.occurred_at,a.attempt_count,a.updated_at,
+      NOT EXISTS(SELECT 1 FROM audit_events j WHERE j.business_id=o.business_id AND j.entity_id=o.id
+        AND j.entity_type='OUTBOX_EVENT' AND j.event_type='INTERNAL_EVENT_REQUEUE_REQUESTED') AS can_requeue
       FROM outbox_events o JOIN internal_event_feed_attempts a ON a.outbox_event_id=o.id
       WHERE o.business_id=$1 AND (o.branch_id=$2 OR o.branch_id IS NULL)
         AND o.published_at IS NULL AND a.state='REVIEW'
       ORDER BY a.updated_at,o.id LIMIT 50`,[scope.businessId,scope.branchId]);
   return {businessId:scope.businessId,branchId:scope.branchId,items:result.rows.map(r=>({
     id:r.id,eventType:r.event_type,occurredAt:r.occurred_at.toISOString(),attemptCount:r.attempt_count,
-    reviewSince:r.updated_at.toISOString(),
+    reviewSince:r.updated_at.toISOString(),canRequeue:r.can_requeue,
   }))};
 }
 
