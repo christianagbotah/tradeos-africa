@@ -431,6 +431,9 @@ describe("delivery quote enquiries remain separate from orders",()=>{
    expect(result.map(r=>r.json().replayed).sort()).toEqual([false,true]);
    expect(q).toMatchObject({state:"REQUESTED",revision:1,listedSubtotalMinor:2000,deliveryMinor:null,fulfillment:"DELIVERY_QUOTE",stockReserved:false,binding:false,paymentEnabled:false,dispatchEnabled:false});
    expect((await submit({...body,destinationLocality:"Osu"})).statusCode).toBe(409);
+   const lookup=buyerPath+"/by-client-request/"+body.clientRequestId;
+   expect((await app.inject({method:"GET",url:lookup,headers:customer})).json()).toMatchObject({clientRequestId:body.clientRequestId,quote:{id:q.id}});
+   expect((await app.inject({method:"GET",url:lookup,headers:other})).json()).toEqual({clientRequestId:body.clientRequestId,quote:null});
    expect((await app.inject({method:"GET",url:buyerPath+"/"+q.id,headers:other})).statusCode).toBe(404);
    expect((await app.inject({method:"GET",url:inbox+a.scope,headers:b.headers})).statusCode).toBe(403);
    expect((await app.inject({method:"GET",url:inbox+a.scope,headers:a.headers})).json().quotes).toHaveLength(1);
