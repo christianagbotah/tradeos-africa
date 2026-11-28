@@ -132,25 +132,25 @@ BEGIN
 END $$;
 CREATE TRIGGER marketplace_delivery_recipe_record_guard BEFORE INSERT OR UPDATE OR DELETE ON marketplace_delivery_order_recipe_outputs FOR EACH ROW EXECUTE FUNCTION marketplace_delivery_recipe_record_guard();
 -- Guard the quote-line snapshot on which the accepted estimate depends.
-CREATE FUNCTION marketplace_delivery_quote_line_guard() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE FUNCTION marketplace_delivery_quote_line_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'Delivery quote line evidence is immutable' USING ERRCODE='23514'; END IF;
  PERFORM id FROM marketplace_delivery_quote_requests WHERE id=NEW.request_id FOR UPDATE;
  IF EXISTS(SELECT 1 FROM marketplace_delivery_order_requests WHERE quote_id=NEW.request_id) THEN RAISE EXCEPTION 'Accepted quote lines are sealed' USING ERRCODE='23514'; END IF;
  RETURN NEW;
-END $;
+END $$;
 CREATE TRIGGER marketplace_delivery_quote_line_guard BEFORE INSERT OR UPDATE OR DELETE ON marketplace_delivery_quote_lines FOR EACH ROW EXECUTE FUNCTION marketplace_delivery_quote_line_guard();
-CREATE FUNCTION marketplace_delivery_order_event_guard() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE FUNCTION marketplace_delivery_order_event_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'Delivery order audit evidence is immutable' USING ERRCODE='23514'; END IF;
  IF NOT EXISTS(SELECT 1 FROM marketplace_delivery_order_requests o WHERE o.id=NEW.order_id AND o.revision=NEW.revision AND o.state=NEW.state AND (o.buyer_user_id=NEW.actor_user_id AND NEW.state IN ('REQUESTED','CANCELLED') OR NEW.state='DECLINED' AND EXISTS(SELECT 1 FROM business_memberships m WHERE m.business_id=o.business_id AND m.user_id=NEW.actor_user_id AND m.status='ACTIVE' AND m.role='OWNER'))) THEN RAISE EXCEPTION 'Delivery audit does not match order state and actor' USING ERRCODE='23514'; END IF;
  RETURN NEW;
-END $;
+END $$;
 CREATE TRIGGER marketplace_delivery_order_event_guard BEFORE INSERT OR UPDATE OR DELETE ON marketplace_delivery_order_events FOR EACH ROW EXECUTE FUNCTION marketplace_delivery_order_event_guard();
-CREATE FUNCTION marketplace_assert_delivery_order_evidence() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE FUNCTION marketplace_assert_delivery_order_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM marketplace_delivery_order_holds WHERE order_id=NEW.id) OR NOT EXISTS(SELECT 1 FROM marketplace_delivery_order_events e JOIN marketplace_delivery_order_requests o ON o.id=e.order_id WHERE o.id=NEW.id AND e.revision=o.revision AND e.state=o.state) THEN RAISE EXCEPTION 'Delivery order requires stock and audit evidence' USING ERRCODE='23514'; END IF;
  RETURN NULL;
-END $;
+END $$;
 CREATE CONSTRAINT TRIGGER marketplace_delivery_order_evidence_guard AFTER INSERT OR UPDATE ON marketplace_delivery_order_requests DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION marketplace_assert_delivery_order_evidence();
 COMMIT;
