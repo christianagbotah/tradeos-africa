@@ -170,6 +170,33 @@ describe("durable internal outbox delivery with real PostgreSQL transaction", ()
     }
   });
 
+  it("allows one audited owner retry cycle without posting or exposing other tenant events",async()=>{
+    const a=await merchant("review-a"),b=await merchant("review-b");
+    const id=await insertEvent(a),foreign=await insertEvent(b);
+    for(const event of [id,foreign])await pool.query(`INSERT INTO internal_event_feed_attempts(outbox_event_id,attempt_count,state,last_error_code)
+      VALUES($1,8,'REVIEW','DELIVERY_NOT_VERIFIED')`,[event]);
+    const list=url(a).replace("activity-feed?","activity-feed/review?");
+    const requeue=(event:string)=>url(a).replace("activity-feed?","activity-feed/review/"+event+"/requeue?");
+    const request=(event:string,headers=a.headers,reason="Source reviewed for retry")=>app.inject({method:"POST",url:requeue(event),headers,payload:{reason}});
+    const listed=await app.inject({method:"GET",url:list,headers:a.headers});
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().items.map((x:{id:string})=>x.id)).toEqual([id]);
+    expect((await request(id,b.headers)).statusCode).toBe(403);
+    expect((await request(foreign)).statusCode).toBe(409);
+    expect((await request(id,a.headers,"short")).statusCode).toBe(400);
+    await pool.query("UPDATE business_memberships SET role='MANAGER' WHERE business_id=$1",[a.businessId]);
+    expect((await request(id)).statusCode).toBe(403);
+    await pool.query("UPDATE business_memberships SET role='OWNER' WHERE business_id=$1",[a.businessId]);
+    const attempts=await Promise.all([request(id),request(id)]);
+    expect(attempts.map(x=>x.statusCode).sort()).toEqual([200,409]);
+    expect(attempts.find(x=>x.statusCode===200)?.json()).toEqual({eventId:id,state:"RETRY",published:false});
+    expect((await pool.query("SELECT count(*)::int AS n FROM business_event_feed")).rows[0].n).toBe(0);
+    expect((await pool.query("SELECT published_at FROM outbox_events WHERE id=$1",[id])).rows[0].published_at).toBeNull();
+    expect((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE entity_id=$1 AND event_type='INTERNAL_EVENT_REQUEUE_REQUESTED'",[id])).rows[0].n).toBe(1);
+    expect(await deliverDueInternalEventFeedBatch(pool)).toMatchObject({selected:1,acknowledged:1});
+    expect((await pool.query("SELECT state FROM internal_event_feed_attempts WHERE outbox_event_id=$1",[foreign])).rows[0].state).toBe("REVIEW");
+  });
+
   it("delivers concurrently without duplicate receipts",async()=>{
     const a=await merchant("retry-concurrent");
     await insertEvent(a);

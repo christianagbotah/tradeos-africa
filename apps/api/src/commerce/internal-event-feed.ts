@@ -1,5 +1,6 @@
 import type { DatabasePool } from "../db.js";
 import { withTransaction } from "../db.js";
+import { AuthError } from "../auth/security.js";
 
 const MAX_BATCH = 25;
 const DEFAULT_INTERVAL_MS = 30_000;
@@ -161,6 +162,57 @@ export async function readInternalFeedDeliveryStatus(pool:DatabasePool,businessI
   const row=r.rows[0]!;
   return {businessId,branchId,pending:row.pending,retrying:row.retrying,reviewRequired:row.review_required,
     oldestPendingAt:row.oldest?.toISOString()??null};
+}
+
+export async function listInternalFeedReview(pool:DatabasePool,scope:{businessId:string;branchId:string}){
+  const result=await pool.query<{id:string;event_type:string;occurred_at:Date;attempt_count:number;updated_at:Date}>(
+    `SELECT o.id,o.event_type,o.occurred_at,a.attempt_count,a.updated_at
+      FROM outbox_events o JOIN internal_event_feed_attempts a ON a.outbox_event_id=o.id
+      WHERE o.business_id=$1 AND (o.branch_id=$2 OR o.branch_id IS NULL)
+        AND o.published_at IS NULL AND a.state='REVIEW'
+      ORDER BY a.updated_at,o.id LIMIT 50`,[scope.businessId,scope.branchId]);
+  return {businessId:scope.businessId,branchId:scope.branchId,items:result.rows.map(r=>({
+    id:r.id,eventType:r.event_type,occurredAt:r.occurred_at.toISOString(),attemptCount:r.attempt_count,
+    reviewSince:r.updated_at.toISOString(),
+  }))};
+}
+
+/** An owner can request one additional bounded retry cycle after review.
+ * Keep the old attempt evidence in the audit journal. Never publish or repost
+ * source transactions here. Further failures require support investigation.
+ */
+export async function requeueInternalFeedReview(pool:DatabasePool,input:{
+  businessId:string;branchId:string;userId:string;eventId:string;reason:unknown;
+}){
+  const reason=typeof input.reason==="string"?input.reason.trim():"";
+  if(reason.length<10||reason.length>300)throw new AuthError("Review reason must contain 10–300 characters",400,"EVENT_REQUEUE_REASON_INVALID");
+  return withTransaction(pool,async tx=>{
+    const actor=await tx.query<{staff_id:string}>(`SELECT s.id AS staff_id FROM business_memberships m
+      JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE'
+      JOIN staff s ON s.id=m.staff_id AND s.business_id=m.business_id AND s.is_active=true
+      JOIN branches br ON br.business_id=m.business_id AND br.id=$3 AND br.is_active=true
+      WHERE m.business_id=$1 AND m.user_id=$2 AND m.status='ACTIVE' AND m.role='OWNER'
+      FOR SHARE OF m,b,s,br`,[input.businessId,input.userId,input.branchId]);
+    if(actor.rowCount!==1)throw new AuthError("Active owner and staff actor required",403,"ROLE_FORBIDDEN");
+    const event=await tx.query<{id:string;branch_id:string|null;attempt_count:number}>(`SELECT o.id,o.branch_id,a.attempt_count
+      FROM outbox_events o JOIN internal_event_feed_attempts a ON a.outbox_event_id=o.id
+      WHERE o.id=$1 AND o.business_id=$2 AND (o.branch_id=$3 OR o.branch_id IS NULL)
+        AND o.published_at IS NULL AND a.state='REVIEW' FOR UPDATE OF o,a`,
+      [input.eventId,input.businessId,input.branchId]);
+    if(event.rowCount!==1)throw new AuthError("Event is not available for review",409,"EVENT_REQUEUE_UNAVAILABLE");
+    const previous=await tx.query(`SELECT 1 FROM audit_events WHERE business_id=$1
+      AND entity_type='OUTBOX_EVENT' AND entity_id=$2 AND event_type='INTERNAL_EVENT_REQUEUE_REQUESTED' LIMIT 1`,
+      [input.businessId,input.eventId]);
+    if(previous.rowCount)throw new AuthError("Additional retry cycle already requested; contact support",409,"EVENT_REQUEUE_LIMIT");
+    await tx.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,correlation_id,payload,occurred_at)
+      VALUES($1,$2,$3,'INTERNAL_EVENT_REQUEUE_REQUESTED','OUTBOX_EVENT',$4,$4::text,$5::jsonb,now())`,
+      [input.businessId,event.rows[0]!.branch_id,actor.rows[0]!.staff_id,input.eventId,
+        JSON.stringify({reason,previousAttempts:event.rows[0]!.attempt_count,requestedBranchId:input.branchId})]);
+    const changed=await tx.query(`UPDATE internal_event_feed_attempts SET state='RETRY',attempt_count=1,
+      next_retry_at=now(),updated_at=now() WHERE outbox_event_id=$1 AND state='REVIEW'`,[input.eventId]);
+    if(changed.rowCount!==1)throw new Error("Event review acknowledgement lost");
+    return {eventId:input.eventId,state:"RETRY",published:false};
+  });
 }
 
 /** Default OFF. Explicit enable only after migration, reviewer sign-off and
