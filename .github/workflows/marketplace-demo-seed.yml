@@ -6,6 +6,10 @@ on:
       - '.github/workflows/marketplace-demo-seed.yml'
       - 'packages/db/migrations/**'
       - 'scripts/qa/marketplace-demo-browser.mjs'
+      - 'apps/web/app/(workspace)/marketplace/delivery/**'
+      - 'apps/api/src/marketplace/delivery-roster.ts'
+      - 'apps/mobile/src/screens/DeliveryRosterScreen.tsx'
+      - 'apps/mobile/src/delivery-roster-model.ts'
   workflow_dispatch:
 permissions:
   contents: read
