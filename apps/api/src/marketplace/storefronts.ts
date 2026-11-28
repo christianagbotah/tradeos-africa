@@ -120,7 +120,7 @@ export function registerMarketplaceRoutes(app:FastifyInstance,pool:DatabasePool)
   await audit(c,updated,"PAUSED",u,null);return {storefront:await merchantView(c,updated)};
  })));
  // Public endpoints never expose internal tenant/branch/item IDs, exact private
- // addresses, customer/contact data, costs, inventory counts or payment details.
+ // addresses, customer/contact data, costs, raw base-stock balances or payment details.
  const publicFrom=" FROM marketplace_storefronts s JOIN businesses b ON b.id=s.business_id AND b.status='ACTIVE' AND b.currency_code=s.currency_code JOIN branches br ON br.id=s.branch_id AND br.business_id=s.business_id AND br.is_active WHERE s.state='PUBLISHED'";
  app.get("/v1/marketplace/storefronts",(req,reply)=>handle(req,reply,async()=>{
   enabled();const q=object(req.query,["category","locality","after","search"]);
@@ -174,7 +174,7 @@ export async function listStorefrontReviews(pool:DatabasePool,actor:PlatformAdmi
 }
 export async function reviewStorefront(pool:DatabasePool,actor:PlatformAdminContext,storefrontId:unknown,body:unknown){
  enabled();const sid=id(storefrontId),data=object(body,["expectedRevision","decision","reason"]),expected=version(data.expectedRevision),reason=text(data.reason,300);
- if(reason.length<10||!["APPROVED","REJECTED"].includes(String(data.decision)))throw invalid("Review decision and reason required");
+ if(reason.length<10||(data.decision!=="APPROVED"&&data.decision!=="REJECTED"))throw invalid("Review decision and reason required");
  return withTransaction(pool,async c=>{
   await reviewer(c,actor);
   const r=await c.query<Row>("SELECT "+cols+" FROM marketplace_storefronts s WHERE s.id=$1 FOR UPDATE OF s",[sid]);const row=r.rows[0];
