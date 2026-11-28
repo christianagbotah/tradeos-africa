@@ -1211,6 +1211,13 @@ jobs:
                 await panel.getByText(/Collected ·/).waitFor();
                 await panel.getByText(/Merchant recorded cash collection of ₵72.00/).waitFor();
                 if(await panel.getByRole("button",{name:"Cancel request",exact:true}).count())throw Error("Completed request can still be cancelled");
+                await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
+                const receipt=card.getByRole("link",{name:"View receipt",exact:true});
+                await receipt.waitFor({timeout:20000});
+                const receiptPath=await receipt.getAttribute("href");
+                if(!/^\/sales\/receipt\/[0-9a-f-]{36}$/.test(receiptPath??""))throw Error("Missing scoped posted receipt link");
+                await receipt.click();await owner.waitForURL("**/sales/receipt/**");
+                await owner.getByRole("button",{name:/Download PDF/}).waitFor({timeout:20000});
               }
             }catch(err){failures.push("pickup-flow-"+width+": "+err.message);}
             finally{if(rivalRequestId&&rivalToken){await buyer.request.post(WEB+"/v1/marketplace/pickup-requests/"+rivalRequestId+"/cancel",{headers:{Authorization:"Bearer "+rivalToken},data:{expectedRevision:1}}).catch(()=>{});}await buyerCtx.close();await ownerCtx.close();}
