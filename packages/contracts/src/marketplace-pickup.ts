@@ -66,4 +66,20 @@ export function decodePickupRecovery(raw:string|null):PickupRecoveryRecord|null{
 export function pickupRetryFresh(record:PickupRecoveryRecord,now=Date.now()):boolean{
  return Number.isSafeInteger(now)&&now>=record.createdAt&&now-record.createdAt<30*60*1000;
 }
+/** Do not remove the recovery journal for malformed/mismatched success bodies. */
+export function pickupMatchesRecovery(request:unknown,record:PickupRecoveryRecord):request is PickupRequest{
+ if(!request||typeof request!=="object")return false;
+ const r=request as Partial<PickupRequest>,input=record.input;
+ if(typeof r.id!=="string"||!pickupUuid.test(r.id)||r.storefrontId!==input.storefrontId||r.currencyCode!==input.currencyCode||
+  !["REQUESTED","ACKNOWLEDGED","DECLINED","CANCELLED","EXPIRED","COMPLETED"].includes(r.state??"")||
+  r.subtotalMinor!==input.lines.reduce((n,l)=>n+l.quantity*l.expectedPriceMinor,0)||!Array.isArray(r.lines)||r.lines.length!==input.lines.length)return false;
+ const found=new Set<string>();
+ for(const line of r.lines){
+  if(!line||typeof line.unitId!=="string"||found.has(line.unitId))return false;
+  const original=input.lines.find(l=>l.unitId===line.unitId);
+  if(!original||line.quantity!==original.quantity||line.unitPriceMinor!==original.expectedPriceMinor||line.lineTotalMinor!==original.quantity*original.expectedPriceMinor)return false;
+  found.add(line.unitId);
+ }
+ return true;
+}
 export interface PickupRecoveryResponse {request:PickupRequest|null}
