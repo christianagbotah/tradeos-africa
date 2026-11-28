@@ -38,5 +38,30 @@ try{
    await page.screenshot({path:join(output,"demo-grocery-"+width+".png"),fullPage:true});
   }finally{await ctx.close();}
  }
+ for(const [email,heading] of [["courier.owner@marketplace-demo.test","Delivery personnel"],["rider.kofi@marketplace-demo.test","My delivery availability"]]){
+  const ctx=await browser.newContext({viewport:{width:390,height:900}});
+  const page=await ctx.newPage();
+  try{
+   await page.goto(web+"/",{waitUntil:"domcontentloaded"});
+   await page.locator(".tos-input").first().fill(email,{timeout:30000});
+   await page.locator('input[type="password"]').fill(password);
+   await page.locator('button[type="submit"]').click();
+   await page.waitForURL("**/dashboard",{timeout:30000});
+   await page.goto(web+"/marketplace/delivery",{waitUntil:"domcontentloaded"});
+   await page.getByRole("heading",{name:heading,exact:true}).waitFor({timeout:30000});
+   await page.getByText("Demo Kofi Rider",{exact:true}).waitFor({timeout:20000});
+   if(email.startsWith("courier")){
+    await page.getByText("Demo Yeboah Tricycle",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Edit Demo Kofi Rider",exact:true}).waitFor();
+   }else{
+    await page.getByRole("button",{name:"Off duty",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"Duty status saved."}).waitFor({timeout:20000});
+    await page.getByRole("button",{name:"Available",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"Duty status saved."}).waitFor({timeout:20000});
+   }
+   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Delivery personnel horizontal overflow");
+   await page.screenshot({path:join(output,email.startsWith("courier")?"demo-delivery-owner.png":"demo-delivery-rider.png"),fullPage:true});
+  }finally{await ctx.close();}
+ }
  console.log("DEMO_BROWSER_PASSED: actual seeded recipe menu, buyer history and held/sold-out goods at 390 and 1280 pixels.");
 }finally{await browser.close();}
