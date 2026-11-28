@@ -1,0 +1,7 @@
+# Controlled 0070 cutover candidate — independent review required
+
+This branch implements the reviewed-policy selection and target-binding wiring for the exact 0070 admission proposal. It is not authorized for installation or application activation. Do not merge, install or run privileged upgrade code until separate independent review and explicit approval. Default source-level readiness remains the older 0064 policy; candidate root wrappers select the new exact policy only as part of an independently reviewed installation. Existing installed tools are untouched.
+
+The target ledger count is bound across preflight, fresh verified backup, quiescent recheck and final schema verification. Only 60/64 -> 70 or a complete verified 70 no-op ledger may pass the new path. Partial/failed/extra/mismatched ledgers still hold. Existing finance, scope, exact-source, backup, storage, journal, health and rollback controls remain. No automatic worker or programme activation.
+
+Before approval: verify 64 -> 70 upgrade and old-app-on-expanded-schema compatibility in disposable QA, independently review both root toolsets and the existing rollback inventories, prepare a reviewed intake upgrade procedure (the extractor-only upgrader must still refuse broader changes), verify offsite recoverability and complete authenticated native/business acceptance. Preserve old root tools and runtimes; do not delete rollback data. No operational secrets or customer records are included.

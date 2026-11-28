@@ -45,7 +45,7 @@ function dbQuiet(){
  return run('/usr/sbin/runuser',['-u','postgres','--','/usr/local/apps/pgsql18/bin/psql','-X','-At','-v','ON_ERROR_STOP=1','-h','/home/lightworld/shared/tradeos-staging/pgsocket','-p','56380','-U','postgres','-d','tradeos_staging','-c',"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()"])==='0';
 }
 function snapshot(root){
- const args=['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','/usr/bin/node','--env-file='+envFile,path.join(scripts,'check-signed-release-readiness.mjs'),root,sha];
+ const args=['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','/usr/bin/node','--env-file='+envFile,path.join(scripts,'check-signed-release-readiness.mjs'),root,sha,'--admission=0070'];
  let output;
  try{output=execFileSync('/usr/sbin/runuser',args,{env,encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});}
  catch(error){if(error.status!==65||!error.stdout)fail('Database readiness check failed');output=error.stdout;}
@@ -104,7 +104,7 @@ try{
    if(!storageReady) return {storageReady:false};
    if(mainIdentity()!==sha||!healthyAt(previous))fail('Previous runtime or source not verified');
    const report=snapshot(quarantine);
-   return {artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,previousVerified:true};
+   return {artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,previousVerified:true};
   },
   stage:async()=>{
    if(mainIdentity()!==sha)fail('Main advanced before staging');
@@ -135,13 +135,13 @@ try{
   recheck:async()=>{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed');
    const report=snapshot(target);
-   return {quiescent:dbQuiet(),financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,sourceCommit:report.sourceCommit,migrationRows:report.migration.ledger.appliedMigrations,migrationAction:report.migration.migrationAction};
+   return {quiescent:dbQuiet(),financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,sourceCommit:report.sourceCommit,migrationRows:report.migration.ledger.appliedMigrations,targetMigrationRows:report.migration.targetMigrationRows,migrationAction:report.migration.migrationAction};
   },
   migrate:async()=>{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed before migration');
    run('/usr/sbin/runuser',['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','TRADEOS_RELEASE_SHA='+sha,'PGOPTIONS=-c lock_timeout=5000 -c statement_timeout=60000','/usr/bin/node','--env-file='+envFile,path.join(target,'apps/api/dist/scripts/apply-migrations.js'),path.join(target,'packages/db/migrations')],{timeout:120000});
   },
-  verifySchema:async()=>{if(!dbQuiet())fail('Database not quiescent');const r=snapshot(target);return {appliedMigrations:r.migration.ledger.appliedMigrations,compatible:r.migration.ledger.compatible&&financeClear(r)};},
+  verifySchema:async()=>{if(!dbQuiet())fail('Database not quiescent');const r=snapshot(target);return {appliedMigrations:r.migration.ledger.appliedMigrations,compatible:r.migration.expansionEligible&&r.migration.migrationAction==='NONE'&&r.migration.ledger.compatible&&financeClear(r)};},
   activate:async()=>{if(mainIdentity()!==sha)fail('Main advanced before activation');common('activate_release_target',[target]);},
   restart:async()=>restart(),
   health:async()=>{const ok=healthyAt(target);return {api:ok,web:ok,admin:ok,public:ok,sourceIdentity:ok};},

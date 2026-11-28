@@ -50,6 +50,16 @@ class BackupEvidenceTests(unittest.TestCase):
         self.assertTrue(module.evidence(self.root,NOW)["fresh"])
         self.assertFalse(module.evidence(self.root,NOW+dt.timedelta(hours=2))["fresh"])
         self.assertFalse(module.evidence(self.root,NOW)["offsiteVerified"])
+    def test_exact_supported_ledger_counts(self):
+        report=self.backup/"restore-status.json"
+        original=json.loads(report.read_text())
+        for count in (60,64,70):
+            report.write_text(json.dumps({**original,"migrationRows":count}))
+            self.assertEqual(module.evidence(self.root,NOW)["migrationRows"],count)
+            self.assertFalse(module.evidence(self.root,NOW)["offsiteVerified"])
+        for count in (61,65,69,71):
+            report.write_text(json.dumps({**original,"migrationRows":count}))
+            with self.assertRaises(ValueError):module.evidence(self.root,NOW)
     def test_corrupted_archive_rejected(self):
         (self.backup/"tradeos_staging.dump").write_bytes(b"tampered")
         with self.assertRaises(ValueError):module.evidence(self.root,NOW)

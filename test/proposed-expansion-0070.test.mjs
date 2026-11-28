@@ -14,6 +14,9 @@ test('exact 60 or 64 baseline and 70 final ledger can only be proposed for revie
   assert.equal(result.proposedAction,n===70?'REVIEW_NOOP':'REVIEW_EXPANSION');
   assert.equal(result.authorizedToDeploy,false);
   assert.equal(assessExpansion(files,rows(n)).migrationAction,'HOLD');
+  const explicitlyReviewed=assessExpansion(files,rows(n),'0070');
+  assert.equal(explicitlyReviewed.targetMigrationRows,70);
+  assert.equal(explicitlyReviewed.migrationAction,n===70?'NONE':'APPLY_REHEARSED_EXPANSION');
  }
 });
 test('refuses drift, partial states, missing, extra or substituted migrations',()=>{

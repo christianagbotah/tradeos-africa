@@ -9,6 +9,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {inspectMigrationDirectory,assessMigrationLedger,PromotionRejected} from './check-promotion-migrations.mjs';
 import {FINANCE_QUERIES,assessFinanceSnapshot} from './check-promotion-finance.mjs';
+import {assessProposed0070} from './proposed-expansion-0070.mjs';
 
 export const APPROVED_EXPANSION=Object.freeze({
  '0061_business_event_feed.sql':'7e8075734c639d3c5ae78372c4b90eafaa4797e23164d0d663df71c8980fcd25',
@@ -16,7 +17,14 @@ export const APPROVED_EXPANSION=Object.freeze({
  '0063_pos_attendant_branch_assignments.sql':'0341cbe4eede9f5e17ca282c1ce7db765e29d3108693315190672c277deef845',
  '0064_branch_shift_sale_policy_events.sql':'73b5d0be1b5605dcf70c9c2c63c3ee63bbcb15ac4a8ff9133a81c028e275d3dd',
 });
-export function assessExpansion(files,rows){
+export function assessExpansion(files,rows,admission='0064'){
+ if(admission==='0070'){
+  const proposal=assessProposed0070(files,rows);
+  return {ledger:proposal.ledger,expansionEligible:proposal.proposalMatches,targetMigrationRows:70,
+   migrationAction:proposal.proposedAction==='REVIEW_EXPANSION'?'APPLY_REHEARSED_EXPANSION':
+     proposal.proposedAction==='REVIEW_NOOP'?'NONE':'HOLD'};
+ }
+ if(admission!=='0064')throw new PromotionRejected('Unknown migration admission policy');
  const ledger=assessMigrationLedger(files,rows);
  const pending=ledger.pendingMigrations;
  const exactInventory=files.size===64&&[...files.keys()].map(name=>Number(name.slice(0,4))).sort((a,b)=>a-b).every((n,i)=>n===i+1);
@@ -25,11 +33,11 @@ export function assessExpansion(files,rows){
    pending.every(name=>Object.hasOwn(APPROVED_EXPANSION,name))&&
    ledger.blockers.length===1&&ledger.blockers[0]==='4 bundled migrations are not in the applied ledger';
  const fullyApplied=ledger.compatible&&ledger.recordedMigrations===64&&ledger.appliedMigrations===64;
- return {ledger,expansionEligible:exactInventory&&exactExpansion&&(baseline||fullyApplied),
+ return {ledger,targetMigrationRows:64,expansionEligible:exactInventory&&exactExpansion&&(baseline||fullyApplied),
    migrationAction:baseline&&exactInventory&&exactExpansion?'APPLY_REHEARSED_EXPANSION':fullyApplied&&exactInventory&&exactExpansion?'NONE':'HOLD'};
 }
-export function assessCutover(files,rows,counts,invalidScopes,backup){
- const migration=assessExpansion(files,rows);
+export function assessCutover(files,rows,counts,invalidScopes,backup,admission='0064'){
+ const migration=assessExpansion(files,rows,admission);
  const finance=assessFinanceSnapshot(counts);
  if(!Number.isSafeInteger(invalidScopes)||invalidScopes<0||invalidScopes>counts.unpublishedOutboxEvents)
    throw new PromotionRejected('Invalid event scope count');
@@ -84,8 +92,9 @@ export async function readReleaseSnapshot(pool){
  }finally{try{if(begun)await client.query('ROLLBACK');}finally{client.release();}}
 }
 async function main(){
- const [root,sha,...rest]=process.argv.slice(2);
- if(!root||!sha||rest.length||!process.env.DATABASE_URL)throw new PromotionRejected('Expected verified release root, exact SHA and external database environment');
+ const [root,sha,admissionArg,...rest]=process.argv.slice(2);
+ const admission=admissionArg===undefined?'0064':admissionArg==='--admission=0070'?'0070':null;
+ if(!root||!sha||!admission||rest.length||!process.env.DATABASE_URL)throw new PromotionRejected('Expected verified release root, exact SHA and external database environment');
  const files=verifyReleaseManifest(root,sha);
  const {Pool}=createRequire(path.join(root,'apps/api/package.json'))('pg');
  const pool=new Pool({connectionString:process.env.DATABASE_URL,max:1,connectionTimeoutMillis:5000,statement_timeout:8000,query_timeout:8000,application_name:'tradeos-signed-release-readonly'});
@@ -93,7 +102,7 @@ async function main(){
   const {rows,counts,invalidScopes}=await readReleaseSnapshot(pool);
   // This app-principal CLI cannot attest to privileged backup files. A root
   // coordinator must supply independently checked backup evidence; no env override.
-  const report=assessCutover(files,rows,counts,invalidScopes,null);
+  const report=assessCutover(files,rows,counts,invalidScopes,null,admission);
   console.log(JSON.stringify({sourceCommit:sha,readOnly:true,...report}));
   if(!report.checksClear)process.exitCode=65;
  }finally{await pool.end();}
