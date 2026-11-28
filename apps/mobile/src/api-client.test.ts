@@ -62,6 +62,56 @@ describe("Public marketplace discovery",()=>{
  });
 });
 
+describe("Native customer pickup account isolation",()=>{
+ it("uses the verified current account for requests without changing merchant credentials",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);seen.push(url);
+   if(url.endsWith("/v1/marketplace/pickup-capabilities")){
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    return jsonResponse({pickupRequestsEnabled:true});
+   }
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   return jsonResponse({requests:[]});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  expect(await client.pickupCapabilities()).toEqual({pickupRequestsEnabled:true});
+  await expect(client.listPickupRequests("user-1")).resolves.toEqual({requests:[]});
+  await expect(client.listPickupRequests("another-user")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen.filter(x=>x.endsWith("/v1/marketplace/pickup-requests"))).toHaveLength(1);
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+ it("does not replay against another account if the session changes during verification",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input)=>{
+   const url=String(input);seen.push(url);
+   if(url.endsWith("/v1/me")){
+    await persistence.saveSession(newSession);
+    return jsonResponse(mePayload);
+   }
+   throw Error("Changed-account request must not be sent");
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.listPickupRequests("user-1")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(1);
+  expect(await persistence.loadSession()).toEqual(newSession);
+ });
+ it("does not retry a submitted request under a refreshed identity after 401",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input)=>{
+   const url=String(input);seen.push(url);
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   return jsonResponse({error:"ACCESS_REJECTED"},401);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const draft={storefrontId:"store",clientRequestId:"retry-key",currencyCode:"GHS",lines:[{unitId:"unit",quantity:2,expectedPriceMinor:1000}]};
+  await expect(client.submitPickupRequest("user-1",draft)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(2);
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+});
+
 describe("MobileApiClient authentication", () => {
   it("logs in with stable device identity and persists the returned session securely", async () => {
     let body: Record<string, unknown> | null = null;
