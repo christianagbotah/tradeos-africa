@@ -211,7 +211,7 @@ function renderLayout(doc: Doc, data: ReturnType<typeof verified>,
   if(commercial?.logoBytes){
     const logoW=thermal?Math.min(content*.33,42):84,logoH=thermal?36:54;
     const leftWidth=content-logoW-8,start=y;
-    if(render)doc.image(commercial.logoBytes,w-margin-logoW,y,{fit:[logoW,logoH],align:"right",valign:"top"});
+    if(render)doc.image(commercial.logoBytes,w-margin-logoW,y,{fit:[logoW,logoH],align:"right"});
     const info=(value:string,size:number,bold=false,color=INK)=>{if(value){gap(text(value,margin,y,leftWidth,size,bold,"left",color)+2);}};
     info(data.businessName,thermal?base+2:16,true);info(data.branchName,base);info(data.address,base-0.7,false,MUTED);info(data.phone?"Tel: "+data.phone:"",base-0.7,false,MUTED);
     y=Math.max(y,start+logoH);
