@@ -54,7 +54,12 @@ const CUSTOMER_MUTATIONS = new Set(["CUSTOMER_CREATE", "CUSTOMER_UPDATE"]);
 const SUPPLIER_MUTATIONS = new Set(["SUPPLIER_CREATE", "SUPPLIER_UPDATE"]);
 // Once accepted, a sale, refund, exchange or stock adjustment must never be
 // silently reinterpreted as a *different* financial request with the same ID.
+const ATOMIC_OPERATIONS_TYPES = new Set([
+  "MONEY_TRANSFER_CREATE","MONEY_RECONCILIATION_CREATE","MONEY_RECONCILIATION_RESOLVE",
+  "OPERATING_DAY_OPEN_CREATE","OPERATING_DAY_CLOSE_CREATE","SHIFT_OPEN_CREATE","SHIFT_CLOSE_CREATE",
+]);
 const STRICT_FINANCIAL_REPLAY_TYPES = new Set([
+  ...ATOMIC_OPERATIONS_TYPES,
   "SALE_CREATE", "RETURN_CREATE", "REFUND_CREATE", "EXCHANGE_CREATE", "INVENTORY_ADJUSTMENT_CREATE",
   "CUSTOMER_PAYMENT_CREATE","SUPPLIER_PAYMENT_CREATE","PURCHASE_RECEIVE_CREATE","PURCHASE_RETURN_CREATE",
   "EXPENSE_CREATE","CASHBOOK_ADJUSTMENT_CREATE",
@@ -125,7 +130,7 @@ function financialReplaySignature(mutationType: string, payload: unknown): strin
     : mutationType === "CUSTOMER_PAYMENT_CREATE" || mutationType === "PURCHASE_RECEIVE_CREATE" ? new Set(["receivedByStaffId"])
     : mutationType === "SUPPLIER_PAYMENT_CREATE" ? new Set(["paidByStaffId","receivedByStaffId"])
     : mutationType === "PURCHASE_RETURN_CREATE" ? new Set(["returnedByStaffId"])
-    : ["EXPENSE_CREATE","CASHBOOK_ADJUSTMENT_CREATE"].includes(mutationType) ? new Set(["actorStaffId","actorRole"])
+    : (ATOMIC_OPERATIONS_TYPES.has(mutationType)||["EXPENSE_CREATE","CASHBOOK_ADJUSTMENT_CREATE"].includes(mutationType)) ? new Set(["actorStaffId","actorRole"])
     : mutationType === "INVENTORY_ADJUSTMENT_CREATE"
       ? new Set(["actorStaffId"])
       : new Set(["initiatedByStaffId", "approvedByStaffId", "actorStaffId"]);
@@ -153,6 +158,8 @@ async function ingestMutation(pool: DatabasePool, mutation: ClientMutation): Pro
   const atomicExchange=mutation.mutationType==="EXCHANGE_CREATE";
   const atomicCreditPurchase=["CUSTOMER_PAYMENT_CREATE","SUPPLIER_PAYMENT_CREATE","PURCHASE_RECEIVE_CREATE","PURCHASE_RETURN_CREATE"].includes(mutation.mutationType);
   const atomicCashbook=["EXPENSE_CREATE","CASHBOOK_ADJUSTMENT_CREATE"].includes(mutation.mutationType);
+  const atomicOperations=ATOMIC_OPERATIONS_TYPES.has(mutation.mutationType);
+  const atomicInventory=mutation.mutationType==="INVENTORY_ADJUSTMENT_CREATE";
 
   try {
     await client.query("BEGIN");
@@ -174,6 +181,8 @@ async function ingestMutation(pool: DatabasePool, mutation: ClientMutation): Pro
     }
     if(atomicCashbook)await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
       ["tradeos-cashbook:"+mutation.businessId+":"+mutation.clientMutationId]);
+    if(atomicOperations||atomicInventory)await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+      ["tradeos-"+(atomicInventory?"inventory:":"operations-receipt:")+mutation.businessId+":"+mutation.clientMutationId]);
     const inserted = await client.query<{
       status: StoredStatus;
       result_payload: unknown | null;
@@ -314,7 +323,7 @@ async function ingestMutation(pool: DatabasePool, mutation: ClientMutation): Pro
       };
     }
 
-    if(atomicSale||atomicReturn||atomicExchange||atomicCreditPurchase||atomicCashbook){
+    if(atomicSale||atomicReturn||atomicExchange||atomicCreditPurchase||atomicCashbook||atomicOperations||atomicInventory){
       const result=atomicSale
         ? await applyNewSaleAndAcknowledge(client,mutation,serverReceivedAt)
         : atomicReturn
@@ -322,7 +331,9 @@ async function ingestMutation(pool: DatabasePool, mutation: ClientMutation): Pro
           : atomicExchange
             ? await applyNewExchangeAndAcknowledge(pool,client,mutation,serverReceivedAt)
             : atomicCashbook?await applyNewCashbookAndAcknowledge(pool,client,mutation,serverReceivedAt)
-            : await applyNewCreditPurchaseAndAcknowledge(pool,client,mutation,serverReceivedAt);
+            : atomicOperations||atomicInventory
+              ? await applyNewOperationalAndAcknowledge(pool,client,mutation,serverReceivedAt)
+              : await applyNewCreditPurchaseAndAcknowledge(pool,client,mutation,serverReceivedAt);
       await client.query("COMMIT");
       return result;
     }
@@ -332,7 +343,7 @@ async function ingestMutation(pool: DatabasePool, mutation: ClientMutation): Pro
     // A database/acknowledgement failure is not a final sale rejection. Roll
     // back the whole new sale and let the client retry the exact same ID. If
     // COMMIT succeeded but its response was lost, the committed receipt wins.
-    if(atomicSale||atomicReturn||atomicExchange||((atomicCashbook||atomicCreditPurchase)&&insertedNew))throw error;
+    if(atomicSale||atomicReturn||atomicExchange||((atomicCashbook||atomicCreditPurchase||atomicOperations||atomicInventory)&&insertedNew))throw error;
     return rejection(mutation.clientMutationId, serverReceivedAt, "SYNC_INGEST_FAILED", error);
   } finally {
     client.release();
@@ -552,6 +563,50 @@ async function applyNewCashbookAndAcknowledge(pool:DatabasePool,client:DatabaseC
     WHERE business_id=$1 AND client_id=$2 AND client_mutation_id=$3 AND status='RECEIVED'`,
     [mutation.businessId,mutation.clientId,mutation.clientMutationId,status,JSON.stringify(result)]);
   if(acknowledged.rowCount!==1)throw new Error("Cashbook acknowledgement lost");
+  return {clientMutationId:mutation.clientMutationId,status,serverReceivedAt,result,
+    ...(status==="REJECTED"&&isErrorPayload(result)?result:{})};
+}
+
+/** Stock, treasury and operating intervals share the new receipt transaction.
+ * Existing RECEIVED receipts remain reconciliation-only. */
+async function applyNewOperationalAndAcknowledge(pool:DatabasePool,client:DatabaseClient,mutation:ClientMutation,serverReceivedAt:string):Promise<MutationResult>{
+  await client.query("SAVEPOINT new_operational_post");
+  let status:"APPLIED"|"REJECTED"="APPLIED";
+  let result:unknown;
+  try{
+    if(!mutation.branchId)throw new CashbookError("branchId is required");
+    const context={businessId:mutation.businessId,branchId:mutation.branchId,clientMutationId:mutation.clientMutationId,occurredAt:mutation.occurredAt};
+    const inventory=mutation.mutationType==="INVENTORY_ADJUSTMENT_CREATE";
+    const types=inventory?[mutation.mutationType]:[...ATOMIC_OPERATIONS_TYPES];
+    const collision=await client.query(`SELECT 1 FROM sync_mutations WHERE business_id=$1 AND client_mutation_id=$2
+      AND (client_id<>$3 OR mutation_type<>$4) AND mutation_type=ANY($5::text[]) LIMIT 1`,
+      [mutation.businessId,mutation.clientMutationId,mutation.clientId,mutation.mutationType,types]);
+    if(collision.rowCount)throw new CashbookError("Existing operational identifier requires review","OPERATIONAL_REPLAY_CONFLICT");
+    if(inventory){
+      const prior=await client.query(`SELECT 1 FROM inventory_movements WHERE business_id=$1
+        AND idempotency_key=ANY($2::text[]) LIMIT 1`,[mutation.businessId,
+        [mutation.clientMutationId+":inventory-adjustment:source",mutation.clientMutationId+":inventory-adjustment:destination"]]);
+      if(prior.rowCount)throw new InventoryAdjustmentError("Existing stock movement requires reconciliation","OPERATIONAL_REPLAY_CONFLICT");
+      result=await applyInventoryAdjustmentMutation(pool,context,mutation.payload as InventoryAdjustmentMutationPayload,client);
+    }else{
+      const posted=mutation.mutationType.startsWith("MONEY_")
+        ?await applyTreasuryMutation(pool,context,mutation.payload as TreasuryPayload,mutation.mutationType,client)
+        :await applyReconciliationMutation(pool,context,mutation.payload as ReconciliationPayload,mutation.mutationType,client);
+      if(posted.idempotentReplay)throw new CashbookError("Existing operational posting requires reconciliation","OPERATIONAL_REPLAY_CONFLICT");
+      result=posted;
+    }
+    await client.query("RELEASE SAVEPOINT new_operational_post");
+  }catch(error){
+    if(!(error instanceof CashbookError||error instanceof InventoryAdjustmentError||error instanceof AuthError)
+      ||error.code.endsWith("_CREATE_FAILED"))throw error;
+    await client.query("ROLLBACK TO SAVEPOINT new_operational_post");
+    await client.query("RELEASE SAVEPOINT new_operational_post");
+    status="REJECTED";result={errorCode:error.code,errorMessage:error.message};
+  }
+  const acknowledged=await client.query(`UPDATE sync_mutations SET status=$4,result_payload=$5::jsonb,applied_at=now()
+    WHERE business_id=$1 AND client_id=$2 AND client_mutation_id=$3 AND status='RECEIVED'`,
+    [mutation.businessId,mutation.clientId,mutation.clientMutationId,status,JSON.stringify(result)]);
+  if(acknowledged.rowCount!==1)throw new Error("Operational acknowledgement lost");
   return {clientMutationId:mutation.clientMutationId,status,serverReceivedAt,result,
     ...(status==="REJECTED"&&isErrorPayload(result)?result:{})};
 }

@@ -32,6 +32,22 @@ describe("inventory adjustment engine", () => {
       actorStaffId: "00000000-0000-4000-8000-000000000000",
     };
 
+    await pool.query(`CREATE FUNCTION qa_stock_ack_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.client_mutation_id='reclass-1' AND NEW.status='APPLIED' THEN
+      RAISE EXCEPTION 'Synthetic stock acknowledgement failure'; END IF; RETURN NEW; END $$`);
+    try{
+      await pool.query("CREATE TRIGGER qa_stock_ack_failure BEFORE UPDATE ON sync_mutations FOR EACH ROW EXECUTE FUNCTION qa_stock_ack_failure()");
+      const failed=await app.inject({method:"POST",url:"/v1/sync",headers:bearer(setup.accessToken),
+        payload:{mutations:[mutation(setup,"reclass-1",payload)]}});
+      expect(failed.statusCode).toBe(500);
+      expect(await locationBalance(setup,"AVAILABLE")).toBe(10);
+      expect(await locationBalance(setup,"QUARANTINE")).toBe(0);
+      expect((await pool.query("SELECT count(*)::int AS n FROM sync_mutations WHERE client_mutation_id='reclass-1'")).rows[0].n).toBe(0);
+      expect((await pool.query("SELECT count(*)::int AS n FROM audit_events WHERE correlation_id='reclass-1'")).rows[0].n).toBe(0);
+    }finally{
+      await pool.query("DROP TRIGGER IF EXISTS qa_stock_ack_failure ON sync_mutations");
+      await pool.query("DROP FUNCTION IF EXISTS qa_stock_ack_failure()");
+    }
     const first = await push(setup, "reclass-1", payload);
     expect(first.status).toBe("APPLIED");
     expect(first.result).toMatchObject({
