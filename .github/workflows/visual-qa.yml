@@ -1135,7 +1135,7 @@ jobs:
               const reg=await buyer.request.post(WEB+"/v1/auth/register",{data:{displayName:"Synthetic competing customer",email:"stock-rival-"+width+"@tradeos.test",password:"Synthetic-QA-1234!",platform:"WEB",deviceKey:"stock-rival-"+width,appVersion:"test"}});
               if(!reg.ok())throw Error("Rival registration failed "+reg.status());
               rivalToken=(await reg.json()).session.accessToken;
-              const hold=await buyer.request.post(WEB+"/v1/marketplace/pickup-requests",{headers:{Authorization:"Bearer "+rivalToken},data:{storefrontId:store.id,clientRequestId:require("node:crypto").randomUUID(),currencyCode:"GHS",lines:[{unitId:rice.id,quantity:rice.availableQuantity-1,expectedPriceMinor:rice.priceMinor}]}});
+              const hold=await buyer.request.post(WEB+"/v1/marketplace/pickup-requests",{headers:{Authorization:"Bearer "+rivalToken},data:{storefrontId:store.id,clientRequestId:globalThis.crypto.randomUUID(),currencyCode:"GHS",lines:[{unitId:rice.id,quantity:rice.availableQuantity-1,expectedPriceMinor:rice.priceMinor}]}});
               if(!hold.ok())throw Error("Rival reservation failed "+hold.status());
               rivalRequestId=(await hold.json()).request.id;
               await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
