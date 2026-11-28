@@ -1,0 +1,56 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+import {pickupQuantityLimit,pickupAvailabilityLabel,type DeliveryQuote,type DeliveryQuoteInput,type DeliveryQuoteList,type DeliveryQuoteResponse,type MarketplaceDetailResponse} from "@tradeos/contracts";
+import {generateUuid} from "../../lib/offline-sync";
+import styles from "./near-me.module.css";
+export type QuoteSession={userId:string;name:string;accessToken:string};
+const path="/v1/marketplace/delivery-quotes";
+const money=(n:number,c:string)=>(c==="GHS"?"₵":c+" ")+(n/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
+const labels={REQUESTED:"Awaiting quotation",QUOTED:"Estimate received",DECLINED:"Declined",CANCELLED:"Cancelled",EXPIRED:"Expired"} as const;
+type Line={unitId:string;name:string;priceMinor:number;quantity:number};
+async function request<T>(session:QuoteSession,url:string,method="GET",body?:unknown):Promise<T>{
+ const res=await fetch(url,{method,cache:"no-store",credentials:"omit",headers:{Authorization:"Bearer "+session.accessToken,"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(res.status===401?"Sign in again to continue.":data.message??"Quotation unavailable. Refresh and review.");return data as T;
+}
+function matches(q:DeliveryQuote,input:DeliveryQuoteInput){
+ return q?.fulfillment==="DELIVERY_QUOTE"&&q.binding===false&&q.stockReserved===false&&q.paymentEnabled===false&&q.dispatchEnabled===false&&q.storefrontId===input.storefrontId&&q.currencyCode===input.currencyCode&&q.destinationLocality===input.destinationLocality&&q.listedSubtotalMinor===input.lines.reduce((n,l)=>n+l.quantity*l.expectedPriceMinor,0)&&q.lines.length===input.lines.length&&input.lines.every(l=>q.lines.some(x=>x.unitId===l.unitId&&x.quantity===l.quantity&&x.unitPriceMinor===l.expectedPriceMinor));
+}
+export function DeliveryQuotePanel({detail,session,onRefreshStock}:{detail:MarketplaceDetailResponse|null;session:QuoteSession|null;onRefreshStock:(id:string)=>void}){
+ if(!session)return detail?.storefront.delivery?<section className={styles.card} aria-label="Delivery quotations"><h2>Delivery quotations</h2><p>Sign in with your customer account to request an estimate. No order or payment is placed.</p></section>:null;
+ return <QuoteWorkspace key={session.userId+":"+session.accessToken} detail={detail} session={session} onRefreshStock={onRefreshStock}/>;
+}
+function QuoteWorkspace({detail,session,onRefreshStock}:{detail:MarketplaceDetailResponse|null;session:QuoteSession;onRefreshStock:(id:string)=>void}){
+ const [items,setItems]=useState<Line[]>([]),[storeId,setStoreId]=useState(""),[locality,setLocality]=useState(""),[consent,setConsent]=useState(false),[pending,setPending]=useState<DeliveryQuoteInput|null>(null);
+ const [quotes,setQuotes]=useState<DeliveryQuote[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[verified,setVerified]=useState(false);
+ const live=useRef(false),lock=useRef(false);
+ async function run(fn:()=>Promise<void>){if(lock.current||!live.current)return;lock.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(live.current)setError(e instanceof Error?e.message:"Quotation operation failed.");}finally{lock.current=false;if(live.current)setBusy(false);}}
+ async function refresh(){const data=await request<DeliveryQuoteList>(session,path);if(live.current){setQuotes(data.quotes);setVerified(true);}}
+ useEffect(()=>{live.current=true;void run(refresh);return()=>{live.current=false;};},[]);
+ useEffect(()=>{if(pending)return;if(detail?.storefront.id!==storeId){setItems([]);setStoreId(detail?.storefront.id??"");return;}
+  if(!detail)return;
+  setItems(old=>old.flatMap(l=>{const unit=detail.units.find(u=>u.id===l.unitId);const max=pickupQuantityLimit(unit?.availableQuantity);return unit&&unit.priceMinor===l.priceMinor&&max>0?[{...l,quantity:Math.min(l.quantity,max)}]:[];}));
+ },[detail,pending,storeId]);
+ const units=detail?.storefront.delivery?detail.units.filter(u=>u.kind!=="SERVICE"):[];
+ const subtotal=items.reduce((n,l)=>n+l.quantity*l.priceMinor,0),quantity=items.reduce((n,l)=>n+l.quantity,0);
+ const community=locality.trim().replace(/ +/g," ");
+ const valid=verified&&detail?.storefront.delivery&&storeId===detail.storefront.id&&items.length>0&&items.length<=20&&quantity<=200&&Number.isSafeInteger(subtotal)&&consent&&/^[\p{L}][\p{L}\p{M} .'-]{1,79}$/u.test(community);
+ function change(u:MarketplaceDetailResponse["units"][number],q:number){
+  if(pending||busy||!Number.isInteger(q))return;
+  const max=pickupQuantityLimit(u.availableQuantity),n=Math.max(0,Math.min(q,max));if(q>max)setError("Quantity adjusted to current availability. Review the estimate.");else setError("");
+  setItems(old=>{const other=old.filter(l=>l.unitId!==u.id);return n&&other.length<20?[...other,{unitId:u.id,name:u.name,priceMinor:u.priceMinor,quantity:n}]:other;});
+ }
+ function submit(){if(!pending&&!valid)return;const input=pending??{storefrontId:storeId,clientRequestId:generateUuid(),currencyCode:detail!.storefront.currencyCode,destinationLocality:community,shareLocalityConsent:true as const,lines:items.map(l=>({unitId:l.unitId,quantity:l.quantity,expectedPriceMinor:l.priceMinor}))};
+  void run(async()=>{setPending(input);const data=await request<DeliveryQuoteResponse>(session,path,"POST",input);if(!live.current)return;if(!matches(data.quote,input))throw Error("Quotation acknowledgement could not be verified. Check your history before retrying.");setQuotes(old=>[data.quote,...old.filter(x=>x.id!==data.quote.id)]);setPending(null);setItems([]);setConsent(false);setNotice("Quotation request recorded. No stock reserved or payment collected.");});
+ }
+ function discard(){if(!pending||!window.confirm("Clear the local retry reference? Check quotation history first. This does not cancel any submitted enquiry."))return;setPending(null);setItems([]);setConsent(false);setNotice("Reference cleared. Refresh current stock and quotation history before submitting again.");setVerified(false);onRefreshStock(pending.storefrontId);}
+ function cancel(q:DeliveryQuote){if(!window.confirm("Cancel this delivery quotation?"))return;void run(async()=>{const data=await request<DeliveryQuoteResponse>(session,path+"/"+encodeURIComponent(q.id)+"/cancel","POST",{expectedRevision:q.revision});if(!live.current)return;if(data.quote.id!==q.id||data.quote.state!=="CANCELLED"||data.quote.revision!==q.revision+1)throw Error("Cancellation not verified. Refresh history.");setQuotes(old=>old.map(x=>x.id===q.id?data.quote:x));setNotice("Quotation cancelled.");});}
+ return <section className={styles.card} aria-label="Delivery quotations"><h2>Delivery quotations</h2><p className={styles.notice}>Request a delivery estimate only. Availability and prices are checked, but stock is not reserved and no payment or delivery is booked.</p>
+ {detail?.storefront.delivery?<><h3>{detail.storefront.name}</h3><ul className={styles.menu}>{units.map(u=>{const line=items.find(l=>l.unitId===u.id),max=pickupQuantityLimit(u.availableQuantity);return <li key={u.id}><div><strong>{u.name} · {u.unitLabel}</strong><small>{money(u.priceMinor,detail.storefront.currencyCode)} · {pickupAvailabilityLabel(u.availableQuantity)}</small></div><label className={styles.field}>Quantity<input aria-label={"Delivery quantity for "+u.name} type="number" min={0} max={max} value={line?.quantity??0} disabled={busy||!!pending||!max} onChange={e=>change(u,Number(e.target.value))}/></label></li>;})}</ul>
+ <strong>Listed subtotal: {money(subtotal,detail.storefront.currencyCode)}</strong><label className={styles.field}>Destination community<input value={locality} maxLength={80} disabled={busy||!!pending} onChange={e=>setLocality(e.target.value)} placeholder="e.g. Madina"/></label>
+ <label><input type="checkbox" checked={consent} disabled={busy||!!pending} onChange={e=>setConsent(e.target.checked)}/> Share this community with the merchant for a delivery estimate. Do not enter a street address or phone number.</label>
+ <button className={styles.primary} disabled={busy||!!pending||!valid} onClick={submit}>Request delivery quotation</button></>:null}
+ {pending?<section className={styles.card} aria-label="Unconfirmed delivery quotation"><p>Reference {pending.clientRequestId.slice(0,8)}. Refresh quotation history before retrying. No automatic retry.</p><div className={styles.actions}><button className={styles.secondary} disabled={busy} onClick={submit}>Retry same quotation</button><button className={styles.secondary} disabled={busy} onClick={discard}>Clear retry reference</button></div></section>:null}
+ <div className={styles.actions}><button className={styles.secondary} disabled={busy} onClick={()=>void run(refresh)}>Refresh quotations</button>{detail?<button className={styles.secondary} disabled={busy||!!pending} onClick={()=>onRefreshStock(detail.storefront.id)}>Refresh delivery stock</button>:null}</div>
+ {quotes.length?<div className={styles.grid}>{quotes.map(q=><article className={styles.card} key={q.id}><h3>{q.storefrontName}</h3><strong>{labels[q.state]}</strong><small>{q.destinationLocality} · expires {new Date(q.expiresAt).toLocaleString()}</small><ul>{q.lines.map(l=><li key={l.unitId}>{l.name} × {l.quantity}</li>)}</ul><span>Listed subtotal: {money(q.listedSubtotalMinor,q.currencyCode)}</span>{q.deliveryMinor!==null&&q.estimatedSubtotalWithDeliveryMinor!==null?<><span>Estimated delivery fee: {money(q.deliveryMinor,q.currencyCode)}</span><strong>Estimated subtotal with delivery: {money(q.estimatedSubtotalWithDeliveryMinor,q.currencyCode)}</strong><small>Not a final payable total. Stock and final order must be confirmed separately.</small></>:null}{["REQUESTED","QUOTED"].includes(q.state)?<button className={styles.secondary} disabled={busy} onClick={()=>cancel(q)}>Cancel quotation</button>:null}</article>)}</div>:verified?<p>No delivery quotations yet.</p>:null}
+ {error?<p role="alert" className={styles.notice}>{error}</p>:null}{notice?<p role="status" className={styles.notice}>{notice}</p>:null}</section>;
+}
