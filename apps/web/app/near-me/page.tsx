@@ -14,7 +14,7 @@ export default function NearMe(){
  const request=useRef(0),detailRequest=useRef(0),controller=useRef<AbortController|null>(null),detailController=useRef<AbortController|null>(null);
  async function search(next:typeof filters,after?:string){
   const generation=++request.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
-  setNearbyMode(false);setLoading(true);setError("");if(!after){setRows([]);setCursor(null);}
+  setNearbyMode(false);setLocating(false);setLoading(true);setError("");if(!after){setRows([]);setCursor(null);}
   try{
    const q=new URLSearchParams();if(next.term.trim())q.set("search",next.term.trim());if(next.locality.trim())q.set("locality",next.locality.trim());if(next.category)q.set("category",next.category);if(after)q.set("after",after);
    const res=await fetch("/v1/marketplace/storefronts?"+q,{cache:"no-store",credentials:"omit",signal:abort.signal});

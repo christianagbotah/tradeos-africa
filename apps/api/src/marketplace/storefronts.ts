@@ -108,7 +108,7 @@ export function registerMarketplaceRoutes(app:FastifyInstance,pool:DatabasePool)
     WHERE marketplace_storefronts.business_id=EXCLUDED.business_id RETURNING *`,[b,br,name,category,locality,description,currency,pickup,delivery,visit,expected+1,state,latitude,longitude]);
   if(r.rowCount!==1)throw stale();const row=r.rows[0]!;
   await c.query("DELETE FROM marketplace_storefront_units WHERE storefront_id=$1",[row.id]);
-  for(const x of snapshots)await c.query("INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor) VALUES($1,$2,$3,$4,$5,$6,$7)",[row.id,x.item_id,x.unit_code,x.item_name,x.unit_label,x.item_kind,x.price_minor]);
+  for(const x of snapshots)await c.query("INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor,business_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",[row.id,x.item_id,x.unit_code,x.item_name,x.unit_label,x.item_kind,x.price_minor,b]);
   await audit(c,row,submit?"SUBMITTED":"DRAFT_SAVED",u,null);
   return {storefront:await merchantView(c,row)};
  })));

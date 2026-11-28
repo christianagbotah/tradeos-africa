@@ -73,6 +73,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_qa
           PORT: 4000
+          TRADEOS_MARKETPLACE_ENABLED: "true"
         run: |
           pnpm --filter @tradeos/api dev &
           API_PID=$!
@@ -255,6 +256,14 @@ jobs:
                         'programme-mentor-'||split_part(o.name,' ',3)||'@tradeos.test',
                         'programme-coordinator-'||split_part(o.name,' ',3)||'@tradeos.test')
           WHERE o.name IN ('Skills QA 390','Skills QA 1280');
+          -- Fictional published listing on isolated hosted QA only; approval lifecycle is tested by API integration tests.
+          INSERT INTO marketplace_storefronts(business_id,branch_id,display_name,category,locality,currency_code,pickup,delivery,visit,revision,state,public_latitude,public_longitude)
+          SELECT b.id,br.id,'Synthetic Nearby Grocery','GROCERIES','QA Community',b.currency_code,true,false,true,2,'PUBLISHED',5.604,-0.187
+          FROM businesses b JOIN branches br ON br.business_id=b.id WHERE b.name='QA Trading Co';
+          INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor,business_id)
+          SELECT s.id,i.id,cu.unit_code,i.name,cu.unit_label,i.kind,cu.default_sale_price_minor,s.business_id
+          FROM marketplace_storefronts s JOIN catalog_items i ON i.business_id=s.business_id JOIN catalog_item_units cu ON cu.item_id=i.id AND cu.business_id=s.business_id
+          WHERE s.display_name='Synthetic Nearby Grocery' AND i.name='Rice 5kg Bag' AND cu.can_sell;
           SQL
 
       # API_BASE_URL is EXPLICIT: web installs /v1 + /api rewrites against the
@@ -320,6 +329,30 @@ jobs:
           }
 
           const browser = await chromium.launch();
+
+          // Guest discovery uses a real API and a synthetic location, never a customer address.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900},geolocation:{latitude:5.604,longitude:-0.187},permissions:["geolocation"]});
+            const p=await ctx.newPage();
+            try{
+              await p.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
+              await p.getByRole("heading",{name:"Synthetic Nearby Grocery",exact:true}).waitFor({timeout:30000});
+              await p.getByLabel("Business or product").fill("Rice 5kg");
+              await p.getByRole("button",{name:"Use my location",exact:true}).click();
+              await p.getByRole("heading",{name:"Businesses near you",exact:true}).waitFor({timeout:30000});
+              await p.getByText("Approximate straight-line proximity, not road or delivery distance.",{exact:true}).waitFor();
+              const card=p.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"});
+              await card.getByRole("button",{name:"View storefront",exact:true}).click();
+              await p.getByText("Rice 5kg Bag",{exact:true}).waitFor({timeout:15000});
+              await p.getByText("₵72.00",{exact:true}).waitFor();
+              await p.getByText(/Online ordering and payments are not enabled yet/).waitFor();
+              if(await p.getByText("Club Beer",{exact:true}).count())throw Error("Unpublished item leaked");
+              if(await p.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2))throw Error("Horizontal overflow");
+              await assertCleanBody(p,"marketplace-"+width);
+              await p.screenshot({path:EVIDENCE+"/marketplace-"+width+".png",fullPage:true});screenshotCount++;
+            }catch(err){failures.push("marketplace-"+width+": "+err.message);}
+            finally{await ctx.close();}
+          }
 
           // Actual programme-only users must not be forced into merchant onboarding.
           for(const width of [390,1280]){

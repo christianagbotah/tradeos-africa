@@ -43,6 +43,7 @@ describe("opt-in marketplace storefronts",()=>{
   expect((await save({...payload,location:{...payload.location,publicLocationConsent:false}})).statusCode).toBe(400);
   const saved=await save(payload);expect(saved.statusCode,saved.body).toBe(200);
   const store=saved.json().storefront,sid=store.id;expect(store).toMatchObject({state:"PENDING",revision:1});
+  await expect(pool.query("INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor,business_id) VALUES($1,$2,'plate','Foreign item','Plate','PREPARED_PRODUCT',1000,$3)",[sid,b.itemId,a.businessId])).rejects.toMatchObject({code:"23503"});
   expect((await save(payload)).statusCode).toBe(409);
   expect((await app.inject({method:"GET",url:publicPath+"/"+sid})).statusCode).toBe(404);
   const review=(headers:typeof reviewer,rev:number,decision="APPROVED")=>app.inject({method:"POST",url:adminPath+"/"+sid+"/review",headers,payload:{expectedRevision:rev,decision,reason:"Synthetic storefront content reviewed"}});
