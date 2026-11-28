@@ -1,0 +1,71 @@
+name: Seed isolated marketplace demo
+on:
+  pull_request:
+    paths:
+      - 'apps/api/src/scripts/seed-marketplace-demo.ts'
+      - '.github/workflows/marketplace-demo-seed.yml'
+      - 'packages/db/migrations/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: tradeos_marketplace_demo
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_marketplace_demo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_marketplace_demo
+      TRADEOS_DEMO_SEED_CONFIRM: ISOLATED_MARKETPLACE_DEMO
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm --filter @tradeos/api... install --frozen-lockfile
+      - run: pnpm --filter @tradeos/contracts build && pnpm --filter @tradeos/domain build
+      - name: Apply migrations to disposable database
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$(realpath packages/db/migrations)"
+      - name: Seed and verify the synthetic Ghana marketplace
+        run: |
+          set -euo pipefail
+          export TRADEOS_DEMO_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$TRADEOS_DEMO_PASSWORD"
+          export TRADEOS_DEMO_REPORT_PATH="$RUNNER_TEMP/marketplace-demo-report.json"
+          pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts
+          # A repeat invocation must fail closed without inserting duplicate records.
+          if pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts > "$RUNNER_TEMP/seed-repeat.log" 2>&1; then
+            echo 'Repeat seed unexpectedly succeeded' >&2
+            exit 1
+          fi
+          grep -F 'Demo seed requires a fresh database' "$RUNNER_TEMP/seed-repeat.log"
+          # Reject the normal integration database before connecting.
+          if DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts > "$RUNNER_TEMP/seed-wrong-db.log" 2>&1; then
+            echo 'Wrong database unexpectedly accepted' >&2
+            exit 1
+          fi
+          grep -F 'Refusing seed' "$RUNNER_TEMP/seed-wrong-db.log"
+      - name: Upload non-secret synthetic fixture summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-demo-fixture-summary
+          path: ${{ runner.temp }}/marketplace-demo-report.json
+          if-no-files-found: error
+          retention-days: 7
