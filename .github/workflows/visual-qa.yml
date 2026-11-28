@@ -1174,6 +1174,13 @@ jobs:
                 await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
                 await card.getByText("CANCELLED",{exact:true}).waitFor();
                 await card.getByText("Stock hold ended",{exact:true}).waitFor();
+                // Sign out with an actual cart and historical request visible.
+                await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click({timeout:20000});
+                await panel.getByRole("heading",{name:/ · Cart$/}).waitFor();
+                await panel.getByRole("button",{name:"Sign out / sign in again",exact:true}).click();
+                await panel.getByRole("heading",{name:"Customer sign in",exact:true}).waitFor();
+                if(await panel.getByRole("heading",{name:/ · Cart$/}).count()||await panel.getByText(/Cancelled ·/).count())throw Error("Previous buyer data survived sign-out");
+                if(await panel.getByLabel("Email or phone",{exact:true}).inputValue())throw Error("Previous buyer identifier survived sign-out");
               }else{
                 await card.getByRole("button",{name:"Record cash collection",exact:true}).click();
                 const confirmation=owner.getByRole("region",{name:"Confirm decision"});
