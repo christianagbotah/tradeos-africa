@@ -3,7 +3,7 @@ import {Text,View,StyleSheet,Alert} from "react-native";
 import * as Crypto from "expo-crypto";
 import type {MarketplaceDetailResponse,PickupRequest,PickupRequestInput} from "@tradeos/contracts";
 import {MobileApiError,type MobileApiClient} from "../api-client";
-import {pickupQuantityLimit,reconcilePickupQuantities} from "@tradeos/contracts";
+import {pickupQuantityLimit,pickupAvailabilityLabel,reconcilePickupQuantities} from "@tradeos/contracts";
 import {Button} from "../components/Button";
 import {Card} from "../components/Card";
 import {Banner} from "../components/Banner";
@@ -31,7 +31,7 @@ export function NativePickupPanel({api,userId,online,detail,onBack,onRefreshStoc
   if(!detail||busy||pending||u.kind==="SERVICE"||!detail.storefront.pickup)return;
   if(cart?.lines.length&&cart.store.id!==detail.storefront.id){setError("Finish or clear your other shop cart first.");return;}
   const max=limit(u),current=cart?.lines.find(l=>l.unitId===u.id)?.quantity??0;
-  if(current>=max){setError(max===0?u.name+" is unavailable.":"Only "+max+" available for "+u.name+".");return;}
+  if(current>=max){setError(max===0?u.name+" is unavailable.":(max===99?"Maximum 99 per request for ":"Only "+max+" available for ")+u.name+".");return;}
   setError("");setCart(old=>{
    const lines=old?.store.id===detail.storefront.id?old.lines:[],existing=lines.find(l=>l.unitId===u.id);
    if(existing)return {store:detail.storefront,lines:lines.map(l=>l.unitId===u.id?{...l,quantity:Math.min(max,l.quantity+1),maxQuantity:max}:l)};
@@ -39,7 +39,7 @@ export function NativePickupPanel({api,userId,online,detail,onBack,onRefreshStoc
    return {store:detail.storefront,lines:[...lines,{unitId:u.id,name:u.name,unitLabel:u.unitLabel,priceMinor:u.priceMinor,quantity:1,maxQuantity:max}]};
   });
  }
- function adjust(id:string,delta:number){if(busy||pending)return;const line=cart?.lines.find(l=>l.unitId===id);if(!line)return;const q=line.quantity+delta;if(q>line.maxQuantity)setError("Only "+line.maxQuantity+" available for "+line.name+".");else setError("");setCart(c=>c?{...c,lines:c.lines.map(l=>l.unitId===id?{...l,quantity:Math.min(l.maxQuantity,q)}:l).filter(l=>l.quantity>0)}:c);}
+ function adjust(id:string,delta:number){if(busy||pending)return;const line=cart?.lines.find(l=>l.unitId===id);if(!line)return;const q=line.quantity+delta;if(q>line.maxQuantity)setError((line.maxQuantity===99?"Maximum 99 per request for ":"Only "+line.maxQuantity+" available for ")+line.name+".");else setError("");setCart(c=>c?{...c,lines:c.lines.map(l=>l.unitId===id?{...l,quantity:Math.min(l.maxQuantity,q)}:l).filter(l=>l.quantity>0)}:c);}
  const total=cart?.lines.reduce((n,l)=>n+l.quantity*l.priceMinor,0)??0,quantity=cart?.lines.reduce((n,l)=>n+l.quantity,0)??0;
  function send(){if(!userId||!cart?.lines.length||!Number.isSafeInteger(total)||quantity>200||lock.current||!online)return;
   const input=pending??{storefrontId:cart.store.id,clientRequestId:Crypto.randomUUID(),currencyCode:cart.store.currencyCode,lines:cart.lines.map(l=>({unitId:l.unitId,quantity:l.quantity,expectedPriceMinor:l.priceMinor}))};
@@ -49,7 +49,7 @@ export function NativePickupPanel({api,userId,online,detail,onBack,onRefreshStoc
  if(!enabled||!online)return null;
  return <Card padding="comfortable"><Text style={styles.heading}>Pickup requests</Text><Banner tone="info" message="Stock checked and held temporarily on submission. Final price and payment not confirmed."/>
  {!userId?<><Text style={styles.meta}>Sign in using your TradeOS account. You do not need a business membership.</Text><Button variant="secondary" accessibilityLabel="Back to sign in" onPress={onBack}>Back to sign in</Button></>:<>
- {detail?.storefront.pickup?detail.units.filter(u=>u.kind!=="SERVICE").map(u=><View key={u.id} style={styles.line}><View style={styles.flex}><Text style={styles.name}>{u.name}</Text><Text style={styles.meta}>{u.unitLabel} · {limit(u)>0?limit(u)+" available":u.availableQuantity===null?"Availability unverified":"Out of stock"}</Text></View><Button size="compact" variant="secondary" disabled={busy||!!pending||limit(u)===0} accessibilityLabel={"Add "+u.name} onPress={()=>add(u)}>Add</Button></View>):null}
+ {detail?.storefront.pickup?detail.units.filter(u=>u.kind!=="SERVICE").map(u=><View key={u.id} style={styles.line}><View style={styles.flex}><Text style={styles.name}>{u.name}</Text><Text style={styles.meta}>{u.unitLabel} · {pickupAvailabilityLabel(u.availableQuantity==null?null:limit(u))}</Text></View><Button size="compact" variant="secondary" disabled={busy||!!pending||limit(u)===0} accessibilityLabel={"Add "+u.name} onPress={()=>add(u)}>Add</Button></View>):null}
  {cart?.lines.length?<><Text style={styles.heading}>{cart.store.name} · Cart</Text>{cart.lines.map(l=><View key={l.unitId} style={styles.cartLine}><Text style={styles.name}>{l.name} · {l.unitLabel}</Text><View style={styles.line}><Button size="compact" variant="secondary" disabled={busy||!!pending} accessibilityLabel={"Reduce "+l.name} onPress={()=>adjust(l.unitId,-1)}>−</Button><Text style={styles.name}>{l.quantity}</Text><Button size="compact" variant="secondary" disabled={busy||!!pending} accessibilityLabel={"Increase "+l.name} onPress={()=>adjust(l.unitId,1)}>+</Button><Text style={styles.name}>{money(l.quantity*l.priceMinor,cart.store.currencyCode)}</Text></View></View>)}
  <Text style={styles.name}>Listed subtotal: {money(total,cart.store.currencyCode)}</Text>
  <Button disabled={busy||quantity>200||!Number.isSafeInteger(total)} accessibilityLabel={pending?"Retry same request":"Send pickup request"} onPress={send}>{pending?"Retry same request":"Send pickup request"}</Button>
