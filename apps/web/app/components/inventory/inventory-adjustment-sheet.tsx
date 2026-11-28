@@ -213,7 +213,7 @@ export function InventoryAdjustmentSheet({ row, onClose, onSaved }: InventoryAdj
             </div>
             <div className="tos-stock-hero__qty-row">
               <span className="tos-stock-hero__qty-label">Available</span>
-              <span className="tos-stock-hero__qty">{available}</span>{(row.reservedForPickup??0)>0?<small>Pickup held {row.reservedForPickup} · Sellable {row.sellableAvailable}. Release holds before removing protected stock.</small>:null}
+              <span className="tos-stock-hero__qty">{available}</span>{(row.stock?.reservedForPickup??0)>0?<small>Pickup held {row.stock?.reservedForPickup} · Sellable {row.stock?.sellableAvailable}. Release holds before removing protected stock.</small>:null}
               <span className="tos-stock-hero__qty-unit">{unitCode}</span>
             </div>
           </div>
