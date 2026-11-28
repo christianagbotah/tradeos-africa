@@ -100,3 +100,24 @@ export interface DeliveryOrderRequestResponse {order:DeliveryOrderRequest;replay
 export interface DeliveryOrderRequestList {orders:DeliveryOrderRequest[]}
 export interface DeliveryOrderRecoveryResponse {order:DeliveryOrderRequest|null;clientRequestId:string}
 export interface DeliveryOrderCapabilities {deliveryOrderRequestsEnabled:boolean;finalTotalConfirmed:false;dispatchEnabled:false;paymentEnabled:false}
+
+export interface DeliveryOrderRecovery {version:1;clientRequestId:string;quoteId:string;createdAt:number}
+export function deliveryOrderRecoveryKey(userId:string){if(!quoteUuid.test(userId))throw Error("Invalid delivery account");return "tradeos.delivery-order-recovery.v1."+userId.toLowerCase();}
+export function decodeDeliveryOrderRecovery(raw:string|null):DeliveryOrderRecovery|null{
+ if(raw===null)return null;if(raw.length>1024)throw Error("Invalid order recovery reference");
+ let r:Partial<DeliveryOrderRecovery>|null;try{r=JSON.parse(raw);}catch{throw Error("Invalid order recovery reference");}
+ if(!r||r.version!==1||typeof r.clientRequestId!=="string"||!quoteUuid.test(r.clientRequestId)||typeof r.quoteId!=="string"||!quoteUuid.test(r.quoteId)||!Number.isSafeInteger(r.createdAt)||r.createdAt!<=0)throw Error("Invalid order recovery reference");
+ return {version:1,clientRequestId:r.clientRequestId.toLowerCase(),quoteId:r.quoteId.toLowerCase(),createdAt:r.createdAt!};
+}
+export function isDeliveryOrder(value:unknown):value is DeliveryOrderRequest{
+ if(!value||typeof value!=="object")return false;
+ const o=value as DeliveryOrderRequest;
+ return typeof o.quoteId==="string"&&quoteUuid.test(o.quoteId)&&Number.isSafeInteger(o.quoteRevision)&&o.quoteRevision>0&&o.fulfillment==="DELIVERY_ORDER_REQUEST"&&o.finalTotalConfirmed===false&&o.merchantConfirmed===false&&o.dispatchEnabled===false&&o.paymentEnabled===false&&["REQUESTED","CANCELLED","DECLINED","EXPIRED"].includes(o.state)&&typeof o.stockReserved==="boolean"&&(o.state==="REQUESTED"||!o.stockReserved)&&Number.isSafeInteger(o.deliveryMinor)&&o.deliveryMinor>=0&&Number.isSafeInteger(o.acceptedEstimateMinor)&&o.acceptedEstimateMinor===o.listedSubtotalMinor+o.deliveryMinor&&typeof o.expiresAt==="string"&&Number.isFinite(Date.parse(o.expiresAt))&&isDeliveryQuote({...o,fulfillment:"DELIVERY_QUOTE",binding:false,stockReserved:false,state:"QUOTED",estimatedSubtotalWithDeliveryMinor:o.acceptedEstimateMinor});
+}
+export function deliveryOrderMatchesInput(value:unknown,input:DeliveryOrderRequestInput):value is DeliveryOrderRequest{
+ return isDeliveryOrder(value)&&value.quoteId===input.quoteId&&value.quoteRevision===input.expectedQuoteRevision&&value.currencyCode===input.currencyCode&&value.acceptedEstimateMinor===input.expectedEstimateMinor;
+}
+export function deliveryOrderMatchesRecovery(value:unknown,record:DeliveryOrderRecovery):value is DeliveryOrderRecoveryResponse&{order:DeliveryOrderRequest}{
+ if(!value||typeof value!=="object")return false;const r=value as Partial<DeliveryOrderRecoveryResponse>;
+ return r.clientRequestId===record.clientRequestId&&isDeliveryOrder(r.order)&&r.order.quoteId===record.quoteId;
+}
