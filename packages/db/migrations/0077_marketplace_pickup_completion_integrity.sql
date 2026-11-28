@@ -30,17 +30,18 @@ CREATE TRIGGER marketplace_pickup_completion_guard BEFORE INSERT OR UPDATE OR DE
 -- The API writes request state before posting the sale inside one transaction.
 -- Validate the terminal state at COMMIT, not at that intermediate point.
 CREATE FUNCTION marketplace_assert_pickup_completion_link() RETURNS trigger LANGUAGE plpgsql AS $$
- DECLARE completed boolean; linked boolean;
+ DECLARE completed boolean; linked boolean; due bigint; collected bigint;
  BEGIN
-  SELECT state='COMPLETED' INTO completed FROM marketplace_pickup_requests WHERE id=NEW.id;
+  SELECT state='COMPLETED',subtotal_minor INTO completed,due FROM marketplace_pickup_requests WHERE id=NEW.id;
   SELECT EXISTS(SELECT 1 FROM marketplace_pickup_completions WHERE request_id=NEW.id) INTO linked;
-  IF COALESCE(completed,false)<>linked THEN
+  SELECT amount_minor INTO collected FROM marketplace_pickup_completions WHERE request_id=NEW.id;
+  IF COALESCE(completed,false)<>linked OR (linked AND due IS DISTINCT FROM collected) THEN
    RAISE EXCEPTION 'Pickup terminal state and collection evidence must agree' USING ERRCODE='23514',CONSTRAINT='marketplace_pickup_completion_link_guard';
   END IF;
   RETURN NULL;
  END $$;
 CREATE CONSTRAINT TRIGGER marketplace_pickup_completion_link_guard
- AFTER INSERT OR UPDATE OF state ON marketplace_pickup_requests
+ AFTER INSERT OR UPDATE ON marketplace_pickup_requests
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION marketplace_assert_pickup_completion_link();
 -- Verify existing historical links without reinterpreting refunded sales.
 DO $$ BEGIN
