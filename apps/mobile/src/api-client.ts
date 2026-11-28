@@ -252,6 +252,10 @@ export class MobileApiClient {
     const scope=new URLSearchParams({businessId,branchId});
     return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/"+encodeURIComponent(requestId)+(decision==="RESERVE"?"/reserve":"/decision")+"?"+scope,{method:"POST",body:JSON.stringify({expectedRevision,...(decision==="RESERVE"?{}:{decision})})});
   }
+  completeMerchantPickupCash(userId:string,businessId:string,branchId:string,requestId:string,expectedRevision:number,expectedTotalMinor:number,cashReceivedMinor:number):Promise<PickupRequestResponse>{
+    const scope=new URLSearchParams({businessId,branchId});
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/"+encodeURIComponent(requestId)+"/complete-cash?"+scope,{method:"POST",body:JSON.stringify({expectedRevision,expectedTotalMinor,cashReceivedMinor,confirmCashReceived:true})});
+  }
   // Pin each consumer operation to the already signed-in identity. Never retry a
   // request using credentials from a changed account or overwrite merchant storage.
   private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{

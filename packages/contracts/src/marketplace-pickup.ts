@@ -9,6 +9,11 @@ export function reconcilePickupQuantities<T extends {unitId:string;quantity:numb
  const limits=new Map(changes.map(c=>[c.unitId,c.availableQuantity]));
  return lines.map(l=>limits.has(l.unitId)?{...l,maxQuantity:limits.get(l.unitId)!,quantity:Math.min(l.quantity,limits.get(l.unitId)!)}:l).filter(l=>l.quantity>0);
 }
+/** Parse exact two-decimal cash, never round an entered amount. */
+export function pickupCashMinor(value:string):number|null{
+ const clean=value.trim();if(!/^\d{1,14}(?:\.\d{1,2})?$/.test(clean))return null;
+ const [whole,fraction=""]=clean.split(".");const result=BigInt(whole!)*100n+BigInt(fraction.padEnd(2,"0"));return result>0n&&result<=BigInt(Number.MAX_SAFE_INTEGER)?Number(result):null;
+}
 export type PickupRequestState="REQUESTED"|"ACKNOWLEDGED"|"DECLINED"|"CANCELLED"|"EXPIRED"|"COMPLETED";
 export interface PickupRequest {
  id:string;storefrontId:string;storefrontName:string;locality:string;currencyCode:string;subtotalMinor:number;revision:number;state:PickupRequestState;
