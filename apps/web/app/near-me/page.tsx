@@ -12,6 +12,7 @@ export default function NearMe(){
  const [filters,setFilters]=useState({term:"",locality:"",category:""}),[rows,setRows]=useState<PublicStorefront[]>([]),[cursor,setCursor]=useState<string|null>(null);
  const [radius,setRadius]=useState(5),[nearbyMode,setNearbyMode]=useState(false),[locating,setLocating]=useState(false);
  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[detail,setDetail]=useState<MarketplaceDetailResponse|null>(null),[detailBusy,setDetailBusy]=useState(false);
+ const detailId=useRef<string|null>(null);detailId.current=detail?.storefront.id??null;
  const request=useRef(0),detailRequest=useRef(0),controller=useRef<AbortController|null>(null),detailController=useRef<AbortController|null>(null);
  async function search(next:typeof filters,after?:string){
   const generation=++request.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
@@ -44,8 +45,9 @@ export default function NearMe(){
   },()=>{if(generation===request.current){setLocating(false);setLoading(false);setError("Location permission unavailable. Search by community instead.");}},{enableHighAccuracy:false,timeout:10000,maximumAge:0});
  }
  function submit(e:FormEvent){e.preventDefault();const next={term,locality,category};setFilters(next);void search(next);}
- function closeDetail(){detailRequest.current++;detailController.current?.abort();setDetail(null);setDetailBusy(false);}
+ function closeDetail(){detailId.current=null;detailRequest.current++;detailController.current?.abort();setDetail(null);setDetailBusy(false);}
  async function open(s:PublicStorefront){
+  detailId.current=null;
   const generation=++detailRequest.current;detailController.current?.abort();const abort=new AbortController();detailController.current=abort;
   setDetailBusy(true);setDetail(null);setError("");
   try{
@@ -54,6 +56,12 @@ export default function NearMe(){
    const data=await res.json() as MarketplaceDetailResponse;if(generation===detailRequest.current)setDetail(data);
   }catch(e){if(generation===detailRequest.current&&!abort.signal.aborted)setError(e instanceof Error?e.message:"Could not load storefront");}
   finally{if(generation===detailRequest.current)setDetailBusy(false);}
+ }
+ async function refreshStock(storeId:string){
+  if(detailId.current!==storeId)return;
+  const generation=++detailRequest.current;detailController.current?.abort();const abort=new AbortController();detailController.current=abort;
+  try{const res=await fetch("/v1/marketplace/storefronts/"+encodeURIComponent(storeId),{cache:"no-store",credentials:"omit",signal:abort.signal});if(!res.ok)throw Error("Could not verify current stock. Reopen the storefront.");const data=await res.json() as MarketplaceDetailResponse;if(generation===detailRequest.current&&detailId.current===storeId)setDetail(data);}
+  catch(e){if(generation===detailRequest.current&&!abort.signal.aborted)setError(e instanceof Error?e.message:"Stock refresh failed.");}
  }
  return <main className={styles.page}>
   <header className={styles.header}><Link href="/" className={styles.brand}>TradeOS Africa</Link><span className={styles.tag}>Near Me · Pilot</span></header>
@@ -81,6 +89,6 @@ export default function NearMe(){
    {cursor?<button className={styles.secondary} onClick={()=>void search(filters,cursor)} disabled={loading}>Load more</button>:null}
   </>}
   {error?<p role="alert" className={styles.notice}>{error}</p>:null}
-  <PickupPanel detail={detail}/>
+  <PickupPanel detail={detail} onRefreshStock={id=>void refreshStock(id)}/>
  </main>;
 }
