@@ -10,4 +10,4 @@ export interface PickupRequestInput {
  lines:{unitId:string;quantity:number;expectedPriceMinor:number}[];
 }
 export interface PickupRequestResponse {request:PickupRequest;replayed?:boolean}
-export interface PickupRequestList {requests:PickupRequest[]}
+export interface PickupRequestList {requests:PickupRequest[];stockHoldsEnabled?:boolean}

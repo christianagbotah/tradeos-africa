@@ -52,7 +52,7 @@ async function liveLine(c:DatabaseClient,s:Store,x:Selection):Promise<Line>{
 }
 async function lines(c:DatabaseClient,requestId:string){return (await c.query<Line>("SELECT * FROM marketplace_pickup_request_lines WHERE request_id=$1 ORDER BY public_unit_id",[requestId])).rows;}
 async function view(c:DatabaseClient,r:OrderRow){
- const active=!!r.stock_hold_expires_at&&r.state==="ACKNOWLEDGED"&&!r.expired&&r.stock_hold_expires_at.getTime()>Date.now();
+ const active=!!r.stock_hold_expires_at&&r.state==="ACKNOWLEDGED"&&!r.expired&&(await c.query("SELECT 1 FROM marketplace_pickup_requests WHERE id=$1 AND revision=$2 AND state='ACKNOWLEDGED' AND stock_hold_expires_at>clock_timestamp() AND expires_at>clock_timestamp()",[r.id,r.revision])).rowCount===1;
  return {id:r.id,storefrontId:r.storefront_id,storefrontName:r.storefront_name,locality:r.locality,currencyCode:r.currency_code.trim(),subtotalMinor:Number(r.subtotal_minor),revision:r.revision,
  state:r.expired&&["REQUESTED","ACKNOWLEDGED"].includes(r.state)?"EXPIRED":r.state,createdAt:r.created_at.toISOString(),expiresAt:r.expires_at.toISOString(),updatedAt:r.updated_at.toISOString(),
  lines:(await lines(c,r.id)).map(l=>({unitId:l.public_unit_id,name:l.item_name,unitLabel:l.unit_label,quantity:l.quantity,unitPriceMinor:Number(l.unit_price_minor),lineTotalMinor:Number(l.line_total_minor)})),
@@ -101,7 +101,7 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
  app.get(merchantPath,(req,reply)=>handle(req,reply,async(c,a)=>{
   const q=object(req.query,["businessId","branchId"]),b=id(q.businessId),br=id(q.branchId);await merchant(c,a,b,br);
   const r=await c.query<OrderRow>("SELECT "+columns+" FROM marketplace_pickup_requests r WHERE business_id=$1 AND branch_id=$2 ORDER BY (state='REQUESTED' AND expires_at>now()) DESC,created_at DESC,id DESC LIMIT 50",[b,br]);
-  return {requests:await Promise.all(r.rows.map(x=>view(c,x)))};
+  return {requests:await Promise.all(r.rows.map(x=>view(c,x))),stockHoldsEnabled:process.env.TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED==="true"};
  }));
  async function transition(c:DatabaseClient,a:AuthContext,r:OrderRow,expected:number,next:string){
   if(r.state===next&&r.revision===expected+1)return {request:await view(c,r),replayed:true};
