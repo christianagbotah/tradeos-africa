@@ -229,6 +229,15 @@ export class MobileApiClient {
     return body;
   }
 
+  deliveryRoster(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryRosterResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/roster?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  myDeliveryProfile(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/me?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  setDeliveryAvailability(userId:string,businessId:string,branchId:string,expectedRevision:number,availability:import("@tradeos/contracts").DeliveryAvailability):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/me/availability?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify({expectedRevision,availability})});
+  }
   pickupCapabilities():Promise<{pickupRequestsEnabled:boolean}>{
     return this.publicMarketplaceJson("/v1/marketplace/pickup-capabilities");
   }
