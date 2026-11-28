@@ -5,6 +5,7 @@ on:
       - 'apps/api/src/scripts/seed-marketplace-demo.ts'
       - '.github/workflows/marketplace-demo-seed.yml'
       - 'packages/db/migrations/**'
+      - 'scripts/qa/marketplace-demo-browser.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,8 +38,8 @@ jobs:
         with:
           node-version: 22
       - run: corepack enable
-      - run: pnpm --filter @tradeos/api... install --frozen-lockfile
-      - run: pnpm --filter @tradeos/contracts build && pnpm --filter @tradeos/domain build
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tradeos/contracts build && pnpm --filter @tradeos/domain build && pnpm --filter @tradeos/client-core build
       - name: Apply migrations to disposable database
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -48,6 +49,7 @@ jobs:
           set -euo pipefail
           export TRADEOS_DEMO_PASSWORD="$(openssl rand -hex 24)"
           echo "::add-mask::$TRADEOS_DEMO_PASSWORD"
+          printf 'TRADEOS_DEMO_PASSWORD=%s\n' "$TRADEOS_DEMO_PASSWORD" >> "$GITHUB_ENV"
           export TRADEOS_DEMO_REPORT_PATH="$RUNNER_TEMP/marketplace-demo-report.json"
           pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts
           # A repeat invocation must fail closed without inserting duplicate records.
@@ -62,6 +64,38 @@ jobs:
             exit 1
           fi
           grep -F 'Refusing seed' "$RUNNER_TEMP/seed-wrong-db.log"
+      - name: Verify demo marketplace in mobile and desktop browsers
+        env:
+          API_BASE_URL: http://127.0.0.1:4000
+          TRADEOS_MARKETPLACE_ENABLED: "true"
+          TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
+          TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED: "true"
+          TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED: "true"
+          TRADEOS_DEMO_BROWSER_OUTPUT: ${{ runner.temp }}/marketplace-demo-browser
+        run: |
+          set -euo pipefail
+          pnpm --filter @tradeos/api build
+          pnpm exec playwright install --with-deps chromium
+          # Only run the HTTP application, without external worker schedulers.
+          node --input-type=module -e 'import {buildApp} from "./apps/api/dist/app.js"; import {createPool} from "./apps/api/dist/db.js"; const app=buildApp(createPool()); await app.listen({host:"127.0.0.1",port:4000});' > "$RUNNER_TEMP/demo-api.log" 2>&1 &
+          API_PID=$!
+          pnpm --filter @tradeos/web dev > "$RUNNER_TEMP/demo-web.log" 2>&1 &
+          WEB_PID=$!
+          trap 'kill "$API_PID" "$WEB_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1 && curl -fsS http://127.0.0.1:3000/ >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:4000/health >/dev/null
+          curl -fsS http://127.0.0.1:3000/ >/dev/null
+          node scripts/qa/marketplace-demo-browser.mjs
+      - name: Upload demo browser screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-demo-browser
+          path: ${{ runner.temp }}/marketplace-demo-browser/
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload non-secret synthetic fixture summary
         uses: actions/upload-artifact@v4
         with:
