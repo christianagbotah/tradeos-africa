@@ -18,7 +18,7 @@ function StorefrontWorkspace(){
  const scope=session?"?businessId="+encodeURIComponent(session.businessId)+"&branchId="+encodeURIComponent(session.branchId):null;
  const store=useApiFetch<MerchantStorefrontResponse>(scope&&queue.online?"/v1/marketplace/merchant/storefront"+scope:null);
  const catalog=useApiFetch<Catalog>(scope&&queue.online?"/v1/catalog/items?businessId="+encodeURIComponent(session!.businessId):null);
- return <main className={styles.page}><header><h1>Online storefront</h1><p>Choose exactly what customers can see. Private business records remain private.</p></header>
+ return <main className={styles.page}><header><h1>Online storefront</h1><p>Choose exactly what customers can see. Private business records remain private.</p><Link href="/marketplace/requests">Customer pickup requests →</Link></header>
   {!queue.online?<p className={styles.notice}>Connect to manage publication. Offline sales are unaffected.</p>:store.loading||catalog.loading?<p role="status">Loading storefront…</p>:store.error||catalog.error||!store.data||!catalog.data?<p role="alert" className={styles.notice}>Storefront management is unavailable. {store.error||catalog.error} <button onClick={()=>{store.refetch();catalog.refetch();}}>Retry</button></p>:
   <Editor key={store.data.storefront?.revision??0} current={store.data.storefront} items={catalog.data.items} scope={scope!} onSaved={value=>store.setData({storefront:value})}/>}
  </main>;

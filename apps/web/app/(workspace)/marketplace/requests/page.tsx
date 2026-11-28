@@ -1,0 +1,43 @@
+"use client";
+import {useRef,useState} from "react";
+import Link from "next/link";
+import type {PickupRequest,PickupRequestList,PickupRequestResponse} from "@tradeos/contracts";
+import {useWorkspace} from "../../../components/workspace/use-workspace";
+import {useApiFetch} from "../../../../lib/use-api-fetch";
+import {getOfflineQueue} from "../../../../lib/offline-sync";
+import {readApiErrorMessage} from "../../../../lib/auth-fetch";
+import styles from "../../../near-me/near-me.module.css";
+const path="/v1/marketplace/merchant/pickup-requests";
+const money=(n:number,c:string)=>(c==="GHS"?"₵":c+" ")+(n/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
+export default function MerchantPickupRequests(){
+ const {session,role}=useWorkspace();
+ if(!session||role!=="OWNER")return <p role="alert">Only business owners can review pickup requests.</p>;
+ return <Inbox key={[session.businessId,session.branchId,session.staffId,session.clientId].join(":")}/>;
+}
+function Inbox(){
+ const {session,role,queue}=useWorkspace();
+ const scope=session?"?businessId="+encodeURIComponent(session.businessId)+"&branchId="+encodeURIComponent(session.branchId):"";
+ const resource=useApiFetch<PickupRequestList>(session&&queue.online?path+scope:null);
+ const [selected,setSelected]=useState<{order:PickupRequest;decision:"ACKNOWLEDGED"|"DECLINED"}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const lock=useRef(false);
+ async function confirm(){
+  if(!session||role!=="OWNER"||!queue.online||!selected||lock.current)return;
+  const current=getOfflineQueue().sessions.load();
+  if(!current||current.businessId!==session.businessId||current.branchId!==session.branchId||current.staffId!==session.staffId||current.clientId!==session.clientId||current.role!=="OWNER"){setError("Workspace changed. Refresh before continuing.");return;}
+  lock.current=true;setBusy(true);setError("");setNotice("");
+  try{
+   const res=await getOfflineQueue().authenticatedFetch(path+"/"+selected.order.id+"/decision"+scope,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({decision:selected.decision,expectedRevision:selected.order.revision})});
+   if(!res.ok)throw Error(await readApiErrorMessage(res));
+   const data=await res.json() as PickupRequestResponse;
+   resource.setData(old=>old?{requests:old.requests.map(r=>r.id===data.request.id?data.request:r)}:old);
+   setSelected(null);setNotice("Decision recorded. No stock or payment was posted.");resource.refetch();
+  }catch(e){setError(e instanceof Error?e.message:"Decision failed. Refresh to verify.");}
+  finally{lock.current=false;setBusy(false);}
+ }
+ return <main className={styles.page}><Link href="/marketplace">← Online storefront</Link><h1>Pickup requests</h1><p className={styles.notice}>Branch-scoped customer requests. Acknowledgement is not acceptance, stock reservation, price confirmation or payment. Verify availability before completing any sale separately.</p>
+  <button className={styles.secondary} disabled={busy||!queue.online||resource.loading} onClick={()=>{setSelected(null);resource.refetch();}}>Refresh inbox</button>
+  {!queue.online?<p role="status">Connect to review requests.</p>:resource.loading?<p role="status">Loading requests…</p>:resource.error?<p role="alert">{resource.error}</p>:!resource.data?.requests.length?<p>No customer requests.</p>:<div className={styles.grid}>{resource.data.requests.map(r=><article className={styles.card} key={r.id}><strong>{r.state==="ACKNOWLEDGED"?"Acknowledged":r.state==="REQUESTED"?"Awaiting review":r.state}</strong><p>Request {r.id.slice(0,8)} · {money(r.subtotalMinor,r.currencyCode)}</p><small>Expires {new Date(r.expiresAt).toLocaleString()}</small><ul>{r.lines.map(l=><li key={l.unitId}>{l.name} · {l.unitLabel} × {l.quantity}</li>)}</ul><div className={styles.actions}>{r.state==="REQUESTED"?<button disabled={busy} className={styles.primary} onClick={()=>setSelected({order:r,decision:"ACKNOWLEDGED"})}>Acknowledge</button>:null}{["REQUESTED","ACKNOWLEDGED"].includes(r.state)?<button disabled={busy} className={styles.secondary} onClick={()=>setSelected({order:r,decision:"DECLINED"})}>Decline</button>:null}</div></article>)}</div>}
+  {selected?<section className={styles.card} role="region" aria-label="Confirm decision"><h2>{selected.decision==="ACKNOWLEDGED"?"Acknowledge request?":"Decline request?"}</h2><p>Request {selected.order.id.slice(0,8)}. This updates the customer's request only.</p><div className={styles.actions}><button className={styles.secondary} disabled={busy} onClick={()=>setSelected(null)}>Cancel</button><button className={styles.primary} disabled={busy||!queue.online} onClick={()=>void confirm()}>Confirm decision</button></div></section>:null}
+  {error?<p role="alert">{error}</p>:null}{notice?<p role="status">{notice}</p>:null}
+ </main>;
+}
