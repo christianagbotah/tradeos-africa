@@ -460,7 +460,8 @@ export function registerProgrammeRoutes(app:FastifyInstance,pool:DatabasePool){
   app.get("/v1/programmes/:orgId/businesses/summary",(req,reply)=>handle(req,reply,async(c,u)=>{
     const org=orgOf(req);await access(c,org,u,[...managers,"REPORT_VIEWER"]);
     // Fixed organisation-wide snapshot; no participant/cohort filters.
-    // Suppress small populations and small nonzero positive/negative cells.
+    // Suppress both small cells, including zero and all-linked results.
+    if(Object.keys((req.query??{}) as object).length)throw invalid("Business activation filters are not supported");
     const result=await c.query<{participants:number;linked:number}>(`SELECT count(*)::integer AS participants,
       count(*) FILTER(WHERE EXISTS(
         SELECT 1 FROM programme_business_links l
@@ -473,7 +474,7 @@ export function registerProgrammeRoutes(app:FastifyInstance,pool:DatabasePool){
       WHERE p.organisation_id=$1 AND p.withdrawn_at IS NULL AND m.role='PARTICIPANT' AND m.status='ACTIVE'`,[org]);
     const {participants,linked}=result.rows[0]!;
     const other=participants-linked;
-    const suppressed=participants<5||(linked>0&&linked<5)||(other>0&&other<5);
+    const suppressed=linked<5||other<5;
     return {suppressed,minimumCellSize:5,participants:suppressed?null:participants,linked:suppressed?null:linked};
   }));
 
