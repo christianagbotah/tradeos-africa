@@ -2,7 +2,7 @@
 import {useRef,useState,type FormEvent} from "react";
 // Admin runtime intentionally has no shared package dependency.
 type MerchantStorefront={id:string;name:string;locality:string;category:string;description:string;revision:number;
- currencyCode:string;pickup:boolean;delivery:boolean;visit:boolean;
+ currencyCode:string;pickup:boolean;delivery:boolean;visit:boolean;location?:{latitude:number;longitude:number}|null;
  units:{id:string;name:string;unitLabel:string;priceMinor:number}[]};
 import {PageHeader,Section} from "../../components/admin-ui";
 import {usePlatformAdminSession,useAdminResource} from "../../components/platform-admin-session";
@@ -31,7 +31,7 @@ function ReviewQueue(){
   <Section title="Pending storefronts" sub="Inspect content, locality and catalog. Never publish private addresses or sensitive data." actions={<button className="admin-secondary-button" disabled={busy||resource.loading} onClick={()=>void resource.reload()}>Refresh</button>}>
   {resource.loading?<p role="status">Loading reviews…</p>:resource.error?<p role="alert">{resource.error}</p>:!resource.data?.storefronts.length?<p>No pending reviews.</p>:resource.data.storefronts.map(s=><div key={s.id} style={{borderBottom:"1px solid #cbd5e1",padding:"12px 0",display:"flex",gap:12,flexWrap:"wrap",justifyContent:"space-between"}}><span><strong>{s.name}</strong> · {s.locality} · {s.units.length} units</span><button className="admin-secondary-button" disabled={busy} onClick={()=>{setSelected(s.id);setReason("");setNotice("");setError("");}}>Review</button></div>)}
   {row?<form onSubmit={submit} style={{display:"grid",gap:12,marginTop:18}}>
-   <h3>{row.name}</h3><p>{row.locality} · {row.category} · Revision {row.revision}</p><p>{row.description}</p><p>{[row.pickup?"Pickup":null,row.delivery?"Delivery offered":null,row.visit?"Visit":null].filter(Boolean).join(" · ")}</p>
+   <h3>{row.name}</h3><p>{row.locality} · {row.category} · Revision {row.revision}</p><p>{row.description}</p>{row.location?<p>Approximate public pickup area: {row.location.latitude}, {row.location.longitude}. Confirm this is a safe commercial or public meeting location.</p>:null}<p>{[row.pickup?"Pickup":null,row.delivery?"Delivery offered":null,row.visit?"Visit":null].filter(Boolean).join(" · ")}</p>
    <ul>{row.units.map(u=><li key={u.id}>{u.name} · {u.unitLabel} · {row.currencyCode==="GHS"?"₵":row.currencyCode+" "}{(u.priceMinor/100).toFixed(2)}</li>)}</ul>
    <label>Decision<select className="admin-field__input" value={decision} disabled={busy} onChange={e=>setDecision(e.target.value as "APPROVED"|"REJECTED")}><option value="APPROVED">Approve publication</option><option value="REJECTED">Reject</option></select></label>
    <label>Review reason<textarea className="admin-field__input" rows={3} value={reason} maxLength={300} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>

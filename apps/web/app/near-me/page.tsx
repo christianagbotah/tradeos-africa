@@ -9,11 +9,12 @@ const fulfilment=(s:PublicStorefront)=>[s.pickup?"Pickup":null,s.delivery?"Deliv
 export default function NearMe(){
  const [term,setTerm]=useState(""),[locality,setLocality]=useState(""),[category,setCategory]=useState("");
  const [filters,setFilters]=useState({term:"",locality:"",category:""}),[rows,setRows]=useState<PublicStorefront[]>([]),[cursor,setCursor]=useState<string|null>(null);
+ const [radius,setRadius]=useState(5),[nearbyMode,setNearbyMode]=useState(false),[locating,setLocating]=useState(false);
  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[detail,setDetail]=useState<MarketplaceDetailResponse|null>(null),[detailBusy,setDetailBusy]=useState(false);
  const request=useRef(0),detailRequest=useRef(0),controller=useRef<AbortController|null>(null),detailController=useRef<AbortController|null>(null);
  async function search(next:typeof filters,after?:string){
   const generation=++request.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;
-  setLoading(true);setError("");if(!after){setRows([]);setCursor(null);}
+  setNearbyMode(false);setLoading(true);setError("");if(!after){setRows([]);setCursor(null);}
   try{
    const q=new URLSearchParams();if(next.term.trim())q.set("search",next.term.trim());if(next.locality.trim())q.set("locality",next.locality.trim());if(next.category)q.set("category",next.category);if(after)q.set("after",after);
    const res=await fetch("/v1/marketplace/storefronts?"+q,{cache:"no-store",credentials:"omit",signal:abort.signal});
@@ -26,6 +27,21 @@ export default function NearMe(){
   finally{if(generation===request.current)setLoading(false);}
  }
  useEffect(()=>{void search({term:"",locality:"",category:""});return()=>{request.current++;detailRequest.current++;controller.current?.abort();detailController.current?.abort();};},[]);
+ function nearby(){
+  if(!navigator.geolocation){setError("Location is unavailable. Search by community instead.");return;}
+  controller.current?.abort();const generation=++request.current;setLocating(true);setError("");
+  navigator.geolocation.getCurrentPosition(async position=>{
+   if(generation!==request.current)return;setLocating(false);setLoading(true);setRows([]);setCursor(null);
+   const abort=new AbortController();controller.current=abort;
+   try{
+    const res=await fetch("/v1/marketplace/nearby",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"omit",cache:"no-store",signal:abort.signal,body:JSON.stringify({latitude:position.coords.latitude,longitude:position.coords.longitude,radiusKm:radius,...(category?{category}:{}),...(term.trim()?{search:term.trim()}: {})})});
+    if(!res.ok)throw Error("Nearby search unavailable. Search by community instead.");
+    const data=await res.json() as MarketplaceSearchResponse;if(generation!==request.current)return;
+    setNearbyMode(true);setRows(data.storefronts);
+   }catch(e){if(generation===request.current&&!abort.signal.aborted)setError(e instanceof Error?e.message:"Nearby search unavailable.");}
+   finally{if(generation===request.current)setLoading(false);}
+  },()=>{if(generation===request.current){setLocating(false);setLoading(false);setError("Location permission unavailable. Search by community instead.");}},{enableHighAccuracy:false,timeout:10000,maximumAge:0});
+ }
  function submit(e:FormEvent){e.preventDefault();const next={term,locality,category};setFilters(next);void search(next);}
  function closeDetail(){detailRequest.current++;detailController.current?.abort();setDetail(null);setDetailBusy(false);}
  async function open(s:PublicStorefront){
@@ -49,16 +65,18 @@ export default function NearMe(){
    <p className={styles.notice}>Listed prices only. Availability must be confirmed with the vendor. Online ordering and payments are not enabled yet.</p>
   </section>:<>
    <form className={styles.search} onSubmit={submit}>
-    <label>Business name<input value={term} onChange={e=>setTerm(e.target.value)} maxLength={100} placeholder="e.g. Waakye kitchen"/></label>
+    <label>Business or product<input value={term} onChange={e=>setTerm(e.target.value)} maxLength={100} placeholder="e.g. Waakye kitchen"/></label>
     <label>Community<input value={locality} onChange={e=>setLocality(e.target.value)} maxLength={100} placeholder="e.g. Adenta"/></label>
     <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">All categories</option>{MARKETPLACE_CATEGORIES.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
     <button className={styles.primary} disabled={loading} type="submit">Search businesses</button>
    </form>
    <div className={styles.categories}>{MARKETPLACE_CATEGORIES.map(([key,label])=><button key={key} type="button" className={styles.chip} aria-pressed={category===key} onClick={()=>{setCategory(key);const next={term,locality,category:key};setFilters(next);void search(next);}}>{label}</button>)}</div>
-   <h2>Local businesses</h2><p className={styles.meta}>Community search only. Live GPS distances will be introduced after location validation.</p>
+   <div className={styles.actions}><label className={styles.field}>Nearby radius<select value={radius} onChange={e=>setRadius(Number(e.target.value))}>{[1,3,5,10,25].map(k=><option key={k} value={k}>{k} km</option>)}</select></label><button className={styles.primary} disabled={locating||loading} onClick={nearby}>{locating?"Requesting location…":"Use my location"}</button></div>
+   <p className={styles.meta}>Location is requested only when you choose. It is not saved. You can always search by community instead.</p>
+   <h2>{nearbyMode?"Businesses near you":"Local businesses"}</h2><p className={styles.meta}>{nearbyMode?"Approximate straight-line proximity, not road or delivery distance.":"Search by business or published product name and community."}</p>
    {loading?<p role="status">Loading businesses…</p>:null}{detailBusy?<p role="status">Opening storefront… <button onClick={closeDetail}>Cancel</button></p>:null}
    {!loading&&!error&&!rows.length?<p className={styles.notice}>No published businesses match this search.</p>:null}
-   <div className={styles.grid}>{rows.map(s=><article className={styles.card} key={s.id}><p className={styles.meta}>{categoryName(s.category)} · {s.locality}</p><h3>{s.name}</h3><p>{s.description}</p><small>{fulfilment(s)}</small><button className={styles.secondary} onClick={()=>void open(s)} disabled={detailBusy}>View storefront</button></article>)}</div>
+   <div className={styles.grid}>{rows.map(s=><article className={styles.card} key={s.id}><p className={styles.meta}>{categoryName(s.category)} · {s.locality}{s.distanceKm!==undefined?" · "+s.distanceKm.toFixed(1)+" km approx.":""}</p><h3>{s.name}</h3><p>{s.description}</p><small>{fulfilment(s)}</small><button className={styles.secondary} onClick={()=>void open(s)} disabled={detailBusy}>View storefront</button></article>)}</div>
    {cursor?<button className={styles.secondary} onClick={()=>void search(filters,cursor)} disabled={loading}>Load more</button>:null}
   </>}
   {error?<p role="alert" className={styles.notice}>{error}</p>:null}

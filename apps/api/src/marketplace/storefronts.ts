@@ -17,15 +17,19 @@ function text(v:unknown,max:number,optional=false){
  if(typeof v!=="string"||v.length>max||(!optional&&!v.trim())||/[\u0000-\u001f\u007f]/.test(v))throw invalid("Invalid text");
  return v.trim();
 }
+function coordinate(v:unknown,max:number){
+ if(typeof v!=="number"||!Number.isFinite(v)||Math.abs(v)>max)throw invalid("Invalid coordinates");
+ return v;
+}
 function version(v:unknown){if(typeof v!=="number"||!Number.isSafeInteger(v)||v<0||v>=2147483647)throw invalid("Valid revision required");return v;}
 function bool(v:unknown){if(typeof v!=="boolean")throw invalid("Choose fulfillment options");return v;}
 function object(v:unknown,keys:string[]):Record<string,unknown>{
  if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).some(k=>!keys.includes(k)))throw invalid("Invalid request fields");
  return v as Record<string,unknown>;
 }
-type Row={id:string;business_id:string;branch_id:string;display_name:string;category:string;locality:string;description:string;currency_code:string;pickup:boolean;delivery:boolean;visit:boolean;revision:number;state:string;updated_at:Date};
+type Row={id:string;business_id:string;branch_id:string;display_name:string;category:string;locality:string;description:string;currency_code:string;pickup:boolean;delivery:boolean;visit:boolean;revision:number;state:string;updated_at:Date;public_latitude:number|null;public_longitude:number|null};
 type Unit={id:string;item_id:string;unit_code:string;item_name:string;unit_label:string;item_kind:string;price_minor:string};
-const cols="s.id,s.business_id,s.branch_id,s.display_name,s.category,s.locality,s.description,s.currency_code,s.pickup,s.delivery,s.visit,s.revision,s.state,s.updated_at";
+const cols="s.id,s.business_id,s.branch_id,s.display_name,s.category,s.locality,s.description,s.currency_code,s.pickup,s.delivery,s.visit,s.revision,s.state,s.updated_at,s.public_latitude,s.public_longitude";
 function project(r:Row){return {id:r.id,name:r.display_name,category:r.category,locality:r.locality,description:r.description,currencyCode:r.currency_code.trim(),pickup:r.pickup,delivery:r.delivery,visit:r.visit,updatedAt:r.updated_at.toISOString()};}
 function unit(r:Unit){return {id:r.id,name:r.item_name,unitLabel:r.unit_label,kind:r.item_kind,priceMinor:Number(r.price_minor)};}
 function privateUnit(r:Unit){return {...unit(r),itemId:r.item_id,unitCode:r.unit_code};}
@@ -50,7 +54,7 @@ async function units(c:DatabaseClient,id:string,live=false){
  WHERE u.storefront_id=$1 ORDER BY u.item_name,u.unit_label,u.id LIMIT 100`,[id]);
  return r.rows;
 }
-async function merchantView(c:DatabaseClient,r:Row|null){return r?{...project(r),revision:r.revision,state:r.state,units:(await units(c,r.id)).map(privateUnit)}:null;}
+async function merchantView(c:DatabaseClient,r:Row|null){return r?{...project(r),revision:r.revision,state:r.state,location:r.public_latitude===null||r.public_longitude===null?null:{latitude:r.public_latitude,longitude:r.public_longitude},units:(await units(c,r.id)).map(privateUnit)}:null;}
 async function audit(c:DatabaseClient,r:Row,event:string,merchant:string|null,admin:string|null,reason=""){
  await c.query("INSERT INTO marketplace_storefront_audit(storefront_id,revision,event_type,merchant_user_id,platform_user_id,reason) VALUES($1,$2,$3,$4,$5,$6)",[r.id,r.revision,event,merchant,admin,reason]);
 }
@@ -68,7 +72,7 @@ export function registerMarketplaceRoutes(app:FastifyInstance,pool:DatabasePool)
  }
  app.get("/v1/marketplace/merchant/storefront",(req,reply)=>handle(req,reply,()=>merchantScope(req,pool,async(c,b,br)=>({storefront:await merchantView(c,await read(c,b,br))}))));
  app.put("/v1/marketplace/merchant/storefront",{bodyLimit:24000},(req,reply)=>handle(req,reply,()=>merchantScope(req,pool,async(c,b,br,u,currency)=>{
-  const data=object(req.body,["expectedRevision","name","category","locality","description","pickup","delivery","visit","units","submitForReview"]);
+  const data=object(req.body,["expectedRevision","name","category","locality","description","pickup","delivery","visit","units","submitForReview","location"]);
   const expected=version(data.expectedRevision),name=text(data.name,100),category=text(data.category,30),locality=text(data.locality,100),description=text(data.description,500,true);
   if(!categories.has(category))throw invalid("Select a category");
   const pickup=bool(data.pickup),delivery=bool(data.delivery),visit=bool(data.visit),submit=bool(data.submitForReview);
@@ -87,13 +91,21 @@ export function registerMarketplaceRoutes(app:FastifyInstance,pool:DatabasePool)
      FOR SHARE OF i,cu`,[b,x.itemId,x.unitCode]);
    if(r.rowCount!==1)throw invalid("A selected unit is unavailable in this catalog");snapshots.push(r.rows[0]!);
   }
+  let latitude:number|null=null,longitude:number|null=null;
+  if(data.location!==undefined&&data.location!==null){
+   const loc=object(data.location,["latitude","longitude","publicLocationConsent"]);
+   if(loc.publicLocationConsent!==true)throw invalid("Explicit public pickup-area consent is required");
+   latitude=coordinate(loc.latitude,90);longitude=coordinate(loc.longitude,180);
+   // Public discovery uses approximate pickup-area coordinates (~110m), not a home address.
+   latitude=Math.round(latitude*1000)/1000;longitude=Math.round(longitude*1000)/1000;
+  }
   const state=submit?"PENDING":"DRAFT";
-  const r=await c.query<Row>(`INSERT INTO marketplace_storefronts(business_id,branch_id,display_name,category,locality,description,currency_code,pickup,delivery,visit,revision,state)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+  const r=await c.query<Row>(`INSERT INTO marketplace_storefronts(business_id,branch_id,display_name,category,locality,description,currency_code,pickup,delivery,visit,revision,state,public_latitude,public_longitude)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
     ON CONFLICT(branch_id) DO UPDATE SET display_name=EXCLUDED.display_name,category=EXCLUDED.category,locality=EXCLUDED.locality,
     description=EXCLUDED.description,currency_code=EXCLUDED.currency_code,pickup=EXCLUDED.pickup,delivery=EXCLUDED.delivery,visit=EXCLUDED.visit,
-    revision=EXCLUDED.revision,state=EXCLUDED.state,updated_at=now()
-    WHERE marketplace_storefronts.business_id=EXCLUDED.business_id RETURNING *`,[b,br,name,category,locality,description,currency,pickup,delivery,visit,expected+1,state]);
+    revision=EXCLUDED.revision,state=EXCLUDED.state,public_latitude=EXCLUDED.public_latitude,public_longitude=EXCLUDED.public_longitude,updated_at=now()
+    WHERE marketplace_storefronts.business_id=EXCLUDED.business_id RETURNING *`,[b,br,name,category,locality,description,currency,pickup,delivery,visit,expected+1,state,latitude,longitude]);
   if(r.rowCount!==1)throw stale();const row=r.rows[0]!;
   await c.query("DELETE FROM marketplace_storefront_units WHERE storefront_id=$1",[row.id]);
   for(const x of snapshots)await c.query("INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor) VALUES($1,$2,$3,$4,$5,$6,$7)",[row.id,x.item_id,x.unit_code,x.item_name,x.unit_label,x.item_kind,x.price_minor]);
@@ -114,9 +126,31 @@ export function registerMarketplaceRoutes(app:FastifyInstance,pool:DatabasePool)
   const category=q.category===undefined?null:text(q.category,30);if(category&&!categories.has(category))throw invalid("Unknown category");
   const locality=q.locality===undefined?null:text(q.locality,100);const after=q.after===undefined?null:id(q.after);const search=q.search===undefined?null:text(q.search,100);
   const r=await pool.query<Row>("SELECT "+cols+publicFrom+` AND ($1::text IS NULL OR s.category=$1) AND ($2::text IS NULL OR lower(s.locality)=lower($2))
-   AND ($3::uuid IS NULL OR s.id>$3) AND ($4::text IS NULL OR strpos(lower(s.display_name),lower($4))>0)
+   AND ($3::uuid IS NULL OR s.id>$3) AND ($4::text IS NULL OR strpos(lower(s.display_name),lower($4))>0 OR EXISTS(SELECT 1 FROM marketplace_storefront_units u JOIN catalog_items i ON i.id=u.item_id AND i.business_id=s.business_id AND i.is_active AND i.name=u.item_name AND i.kind=u.item_kind JOIN catalog_item_units cu ON cu.item_id=i.id AND cu.business_id=s.business_id AND cu.unit_code=u.unit_code AND cu.can_sell AND cu.default_sale_price_minor=u.price_minor AND cu.unit_label=u.unit_label WHERE u.storefront_id=s.id AND strpos(lower(u.item_name),lower($4))>0))
    ORDER BY s.id LIMIT 51`,[category,locality,after,search]);
   return {storefronts:r.rows.slice(0,50).map(project),nextCursor:r.rows.length>50?r.rows[49]!.id:null};
+ }));
+ // Coordinates are provided only in a POST body, never persisted or reflected.
+ // Approximate straight-line proximity is not road distance or a delivery quote.
+ app.post("/v1/marketplace/nearby",{bodyLimit:2048},(req,reply)=>handle(req,reply,async()=>{
+  enabled();const q=object(req.body,["latitude","longitude","radiusKm","category","search"]);
+  const lat=coordinate(q.latitude,90),lon=coordinate(q.longitude,180);
+  const radius=q.radiusKm;if(typeof radius!=="number"||!Number.isFinite(radius)||radius<1||radius>25)throw invalid("Choose a radius from 1 to 25 km");
+  const cat=q.category===undefined?null:text(q.category,30);if(cat&&!categories.has(cat))throw invalid("Unknown category");
+  const term=q.search===undefined?null:text(q.search,100);
+  const r=await pool.query<Row&{distance_km:number}>(`WITH candidates AS (
+    SELECT ${cols}, 6371.0088*2*asin(sqrt(least(1.0,
+      power(sin(radians((s.public_latitude-$1::float8)/2)),2)+cos(radians($1::float8))*cos(radians(s.public_latitude))*
+      power(sin(radians((s.public_longitude-$2::float8)/2)),2)))) AS distance_km
+    ${publicFrom} AND s.public_latitude BETWEEN $1::float8-$3::float8/110.0 AND $1::float8+$3::float8/110.0
+    AND s.public_longitude IS NOT NULL
+    AND ($4::text IS NULL OR s.category=$4)
+    AND ($5::text IS NULL OR strpos(lower(s.display_name),lower($5))>0 OR EXISTS(
+      SELECT 1 FROM marketplace_storefront_units u JOIN catalog_items i ON i.id=u.item_id AND i.business_id=s.business_id AND i.is_active AND i.name=u.item_name AND i.kind=u.item_kind
+      JOIN catalog_item_units cu ON cu.item_id=i.id AND cu.business_id=s.business_id AND cu.unit_code=u.unit_code AND cu.can_sell AND cu.default_sale_price_minor=u.price_minor AND cu.unit_label=u.unit_label
+      WHERE u.storefront_id=s.id AND strpos(lower(u.item_name),lower($5))>0)))
+    SELECT * FROM candidates WHERE distance_km<=$3::float8 ORDER BY distance_km,id LIMIT 50`,[lat,lon,radius,cat,term]);
+  return {storefronts:r.rows.map(row=>({...project(row),distanceKm:Math.round(row.distance_km*2)/2})),nextCursor:null,distanceType:"APPROXIMATE_STRAIGHT_LINE"};
  }));
  app.get<{Params:{storefrontId:string}}>("/v1/marketplace/storefronts/:storefrontId",(req,reply)=>handle(req,reply,async()=>{
   enabled();const storefront=id(req.params.storefrontId);
