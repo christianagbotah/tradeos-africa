@@ -48,11 +48,13 @@ describe("opt-in marketplace storefronts",()=>{
   await expect(pool.query("INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor,business_id) VALUES($1,$2,'plate','Foreign item','Plate','PREPARED_PRODUCT',1000,$3)",[sid,b.itemId,a.businessId])).rejects.toMatchObject({code:"23503"});
   expect((await save(payload)).statusCode).toBe(409);
   expect((await app.inject({method:"GET",url:publicPath+"/"+sid})).statusCode).toBe(404);
-  const review=(headers:typeof reviewer,rev:number,decision="APPROVED")=>app.inject({method:"POST",url:adminPath+"/"+sid+"/review",headers,payload:{expectedRevision:rev,decision,reason:"Synthetic storefront content reviewed"}});
+  const review=(headers:typeof reviewer,rev:number,decision:unknown="APPROVED")=>app.inject({method:"POST",url:adminPath+"/"+sid+"/review",headers,payload:{expectedRevision:rev,decision,reason:"Synthetic storefront content reviewed"}});
   expect((await app.inject({method:"GET",url:adminPath})).statusCode).toBe(401);
   expect((await review(support,1)).statusCode).toBe(403);
   expect((await app.inject({method:"GET",url:adminPath,headers:reviewer})).json().storefronts.some((x:{id:string})=>x.id===sid)).toBe(true);
   expect((await review(reviewer,0)).statusCode).toBe(409);
+  for(const invalid of [["APPROVED"],["REJECTED"],{decision:"APPROVED"},true,null,123])expect((await review(reviewer,1,invalid)).statusCode).toBe(400);
+  expect((await app.inject({method:"GET",url:publicPath+"/"+sid})).statusCode).toBe(404);
   const approved=await review(reviewer,1);expect(approved.statusCode,approved.body).toBe(200);
   const detail=await app.inject({method:"GET",url:publicPath+"/"+sid});expect(detail.statusCode,detail.body).toBe(200);
   expect(detail.headers["cache-control"]).toBe("no-store");
