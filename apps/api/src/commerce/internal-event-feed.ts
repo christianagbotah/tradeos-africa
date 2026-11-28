@@ -205,7 +205,7 @@ export async function requeueInternalFeedReview(pool:DatabasePool,input:{
       [input.businessId,input.eventId]);
     if(previous.rowCount)throw new AuthError("Additional retry cycle already requested; contact support",409,"EVENT_REQUEUE_LIMIT");
     await tx.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,correlation_id,payload,occurred_at)
-      VALUES($1,$2,$3,'INTERNAL_EVENT_REQUEUE_REQUESTED','OUTBOX_EVENT',$4,$4::text,$5::jsonb,now())`,
+      VALUES($1,$2,$3,'INTERNAL_EVENT_REQUEUE_REQUESTED','OUTBOX_EVENT',$4::uuid,$4::uuid::text,$5::jsonb,now())`,
       [input.businessId,event.rows[0]!.branch_id,actor.rows[0]!.staff_id,input.eventId,
         JSON.stringify({reason,previousAttempts:event.rows[0]!.attempt_count,requestedBranchId:input.branchId})]);
     const changed=await tx.query(`UPDATE internal_event_feed_attempts SET state='RETRY',attempt_count=1,
