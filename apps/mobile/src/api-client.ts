@@ -244,6 +244,27 @@ export class MobileApiClient {
   setDeliveryAvailability(userId:string,businessId:string,branchId:string,expectedRevision:number,availability:import("@tradeos/contracts").DeliveryAvailability):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
     return this.customerScopedJson(userId,"/v1/marketplace/delivery/me/availability?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify({expectedRevision,availability})});
   }
+  deliveryOrderCapabilities():Promise<import("@tradeos/contracts").DeliveryOrderCapabilities>{
+    return this.publicMarketplaceJson("/v1/marketplace/delivery-order-capabilities");
+  }
+  listDeliveryOrders(userId:string):Promise<import("@tradeos/contracts").DeliveryOrderRequestList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests",{method:"GET"});
+  }
+  submitDeliveryOrder(userId:string,input:import("@tradeos/contracts").DeliveryOrderRequestInput):Promise<import("@tradeos/contracts").DeliveryOrderRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests",{method:"POST",body:JSON.stringify(input)});
+  }
+  recoverDeliveryOrder(userId:string,clientRequestId:string):Promise<import("@tradeos/contracts").DeliveryOrderRecoveryResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests/by-client-request/"+encodeURIComponent(clientRequestId),{method:"GET"});
+  }
+  cancelDeliveryOrder(userId:string,id:string,expectedRevision:number):Promise<import("@tradeos/contracts").DeliveryOrderRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests/"+encodeURIComponent(id)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  listMerchantDeliveryOrders(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryOrderRequestList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-order-requests?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  declineMerchantDeliveryOrder(userId:string,businessId:string,branchId:string,id:string,expectedRevision:number):Promise<import("@tradeos/contracts").DeliveryOrderRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-order-requests/"+encodeURIComponent(id)+"/decline?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
   deliveryQuoteCapabilities():Promise<import("@tradeos/contracts").DeliveryQuoteCapabilities>{
     return this.publicMarketplaceJson("/v1/marketplace/delivery-quote-capabilities");
   }
