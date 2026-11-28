@@ -375,3 +375,28 @@ describe("native delivery quote account binding",()=>{
   await expect(client.recoverDeliveryQuote("user-1","ref")).rejects.toBeInstanceOf(SessionExpiredError);
  });
 });
+
+describe("native delivery order account binding",()=>{
+ const body={quoteId:"quote",expectedQuoteRevision:2,clientRequestId:"ref",currencyCode:"GHS",expectedEstimateMinor:2500,confirmEstimateAndTemporaryHold:true as const};
+ it("pins order submission, recovery and merchant decline to current account and explicit scope",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);seen.push(url);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(url.includes("/by-client-request/"))return jsonResponse({order:null,clientRequestId:"ref/id"});
+   if(url.endsWith("/v1/marketplace/delivery-order-requests")){expect(init?.method).toBe("POST");expect(JSON.parse(String(init?.body))).toEqual(body);return jsonResponse({order:{id:"order/id"}});}
+   expect(url).toContain("/v1/marketplace/merchant/delivery-order-requests/order%2Fid/decline?businessId=business&branchId=branch");expect(init?.method).toBe("POST");expect(JSON.parse(String(init?.body))).toEqual({expectedRevision:1});return jsonResponse({order:{id:"order/id",state:"DECLINED"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.submitDeliveryOrder("user-1",body)).resolves.toMatchObject({order:{id:"order/id"}});
+  await expect(client.recoverDeliveryOrder("user-1","ref/id")).resolves.toEqual({order:null,clientRequestId:"ref/id"});
+  expect(seen[3]).toContain("/by-client-request/ref%2Fid");
+  await expect(client.declineMerchantDeliveryOrder("user-1","business","branch","order/id",1)).resolves.toMatchObject({order:{state:"DECLINED"}});
+  expect(seen).toHaveLength(6);
+ });
+ it("rejects changed identity before sending any delivery order mutation",async()=>{
+  const {client,persistence}=harness((async(input)=>{expect(String(input)).toMatch(/\/v1\/me$/);await persistence.saveSession(newSession);return jsonResponse(mePayload);}) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.submitDeliveryOrder("user-1",body)).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
