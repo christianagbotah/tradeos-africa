@@ -8,6 +8,9 @@ on:
       - 'scripts/qa/marketplace-demo-browser.mjs'
       - 'apps/web/app/(workspace)/marketplace/delivery/**'
       - 'apps/api/src/marketplace/delivery-roster.ts'
+      - 'apps/api/src/marketplace/delivery-quotes.ts'
+      - 'apps/web/app/near-me/**'
+      - 'apps/web/app/(workspace)/marketplace/delivery-quotes/**'
       - 'apps/mobile/src/screens/DeliveryRosterScreen.tsx'
       - 'apps/mobile/src/delivery-roster-model.ts'
   workflow_dispatch:
@@ -76,6 +79,7 @@ jobs:
           TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED: "true"
           TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED: "true"
           TRADEOS_MARKETPLACE_DELIVERY_ROSTER_ENABLED: "true"
+          TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED: "true"
           TRADEOS_DEMO_BROWSER_OUTPUT: ${{ runner.temp }}/marketplace-demo-browser
         run: |
           set -euo pipefail
