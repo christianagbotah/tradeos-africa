@@ -157,7 +157,7 @@ export type MobileApiClientOptions = {
   appVersion: string;
 };
 
-type ApiErrorPayload = { error?: string; message?: string };
+type ApiErrorPayload = { error?: string; message?: string; stockChanges?:unknown };
 type SessionResponse = { session?: MobileSessionTokens };
 
 export class MobileApiError extends Error {
@@ -165,6 +165,7 @@ export class MobileApiError extends Error {
     message: string,
     readonly statusCode: number,
     readonly code: string,
+    readonly stockChanges:MarketplaceStockChange[] = [],
   ) {
     super(message);
     this.name = "MobileApiError";
@@ -178,7 +179,7 @@ export class SessionExpiredError extends MobileApiError {
   }
 }
 
-import type {MarketplaceSearchResponse,MarketplaceDetailResponse,PickupRequestInput,PickupRequestList,PickupRequestResponse,PickupRequestSummary} from "@tradeos/contracts";
+import {parseMarketplaceStockChanges,type MarketplaceStockChange,type MarketplaceSearchResponse,type MarketplaceDetailResponse,type PickupRequestInput,type PickupRequestList,type PickupRequestResponse,type PickupRequestSummary} from "@tradeos/contracts";
 
 export class MobileApiClient {
   private readonly baseUrl: string;
@@ -623,6 +624,7 @@ function apiError(statusCode: number, payload: ApiErrorPayload): MobileApiError 
     payload.message ?? "TradeOS could not complete the request.",
     statusCode,
     payload.error ?? "API_REQUEST_FAILED",
+    payload.error==="MARKETPLACE_STOCK_CHANGED"?parseMarketplaceStockChanges(payload.stockChanges):[],
   );
 }
 

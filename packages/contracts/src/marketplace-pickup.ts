@@ -1,4 +1,14 @@
 export interface MarketplaceStockChange {unitId:string;availableQuantity:number;reason:"UNVERIFIED"|"INSUFFICIENT_STOCK"}
+/** Accept only server-issued corrections; never silently increase a customer's quantity. */
+export function parseMarketplaceStockChanges(value:unknown):MarketplaceStockChange[]{
+ if(!Array.isArray(value))return [];
+ return value.filter((v):v is MarketplaceStockChange=>!!v&&typeof v==="object"&&typeof v.unitId==="string"&&Number.isInteger(v.availableQuantity)&&v.availableQuantity>=0&&v.availableQuantity<=99&&(v.reason==="UNVERIFIED"||v.reason==="INSUFFICIENT_STOCK"));
+}
+export function pickupQuantityLimit(value:number|null|undefined){return typeof value==="number"&&Number.isSafeInteger(value)?Math.max(0,Math.min(99,value)):0;}
+export function reconcilePickupQuantities<T extends {unitId:string;quantity:number;maxQuantity:number}>(lines:T[],changes:MarketplaceStockChange[]){
+ const limits=new Map(changes.map(c=>[c.unitId,c.availableQuantity]));
+ return lines.map(l=>limits.has(l.unitId)?{...l,maxQuantity:limits.get(l.unitId)!,quantity:Math.min(l.quantity,limits.get(l.unitId)!)}:l).filter(l=>l.quantity>0);
+}
 export type PickupRequestState="REQUESTED"|"ACKNOWLEDGED"|"DECLINED"|"CANCELLED"|"EXPIRED";
 export interface PickupRequest {
  id:string;storefrontId:string;storefrontName:string;locality:string;currencyCode:string;subtotalMinor:number;revision:number;state:PickupRequestState;

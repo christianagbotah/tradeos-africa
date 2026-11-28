@@ -62,8 +62,8 @@ export default function NearMe(){
    <button className={styles.secondary} onClick={closeDetail}>← Back to businesses</button>
    <p className={styles.meta}>{categoryName(detail.storefront.category)} · {detail.storefront.locality}</p><h2>{detail.storefront.name}</h2><p>{detail.storefront.description}</p><p className={styles.meta}>{fulfilment(detail.storefront)}</p>
    <h3>Published products &amp; services</h3>
-   {!detail.units.length?<p>No current published prices. Check again later.</p>:<ul className={styles.menu}>{detail.units.map(u=><li key={u.id}><div><strong>{u.name}</strong><small>{u.unitLabel}</small></div><strong>{price(u.priceMinor,detail.storefront.currencyCode)}</strong></li>)}</ul>}
-   <p className={styles.notice}>Listed prices only. Availability must be confirmed with the vendor. Online ordering and payments are not enabled yet.</p>
+   {!detail.units.length?<p>No current published prices. Check again later.</p>:<ul className={styles.menu}>{detail.units.map(u=><li key={u.id}><div><strong>{u.name}</strong><small>{u.unitLabel}{u.kind==="SERVICE"?"":u.availableQuantity==null?" · Availability unverified":u.availableQuantity===0?" · Out of stock":" · "+u.availableQuantity+" available to order"}</small></div><strong>{price(u.priceMinor,detail.storefront.currencyCode)}</strong></li>)}</ul>}
+   <p className={styles.notice}>Listed prices and current orderable quantities. Stock is rechecked before a pickup request is recorded. Payments are not enabled.</p>
   </section>:<>
    <form className={styles.search} onSubmit={submit}>
     <label>Business or product<input value={term} onChange={e=>setTerm(e.target.value)} maxLength={100} placeholder="e.g. Waakye kitchen"/></label>
