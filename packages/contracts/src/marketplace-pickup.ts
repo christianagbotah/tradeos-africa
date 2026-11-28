@@ -25,6 +25,8 @@ export interface PickupRequest {
  createdAt:string;expiresAt:string;updatedAt:string;
  lines:{unitId:string;name:string;unitLabel:string;quantity:number;unitPriceMinor:number;lineTotalMinor:number}[];
  fulfillment:"PICKUP_REQUEST";stockReserved:boolean;stockHoldExpiresAt:string|null;paymentEnabled:false;finalTotalConfirmed:boolean;collection?:{method:"CASH";amountMinor:number;receivedAt:string};
+ /** Only present in the authenticated merchant inbox/collection response. Never returned to a buyer. */
+ merchantSaleId?:string;
 }
 export interface PickupRequestInput {
  storefrontId:string;clientRequestId:string;currencyCode:string;
