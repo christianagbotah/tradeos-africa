@@ -15,9 +15,10 @@ export function NearMeScreen({api,online,onBack,userId}:{api:MobileApiClient;onl
  const [term,setTerm]=useState(""),[locality,setLocality]=useState(""),[category,setCategory]=useState("");
  const [filters,setFilters]=useState({search:"",locality:"",category:""}),[rows,setRows]=useState<PublicStorefront[]>([]),[cursor,setCursor]=useState<string|null>(null);
  const [detail,setDetail]=useState<MarketplaceDetailResponse|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
+ const detailId=useRef<string|null>(null);detailId.current=detail?.storefront.id??null;
  const generation=useRef(0),connected=useRef(online);connected.current=online;
  async function search(next:typeof filters,after?:string){
-  const request=++generation.current;
+  detailId.current=null;const request=++generation.current;
   setDetail(null);setError("");setLoading(true);
   if(!after){setRows([]);setCursor(null);}
   if(!connected.current){setLoading(false);return;}
@@ -31,12 +32,13 @@ export function NearMeScreen({api,online,onBack,userId}:{api:MobileApiClient;onl
  }
  async function open(s:PublicStorefront){
   if(!connected.current)return;
-  const request=++generation.current;setLoading(true);setError("");setDetail(null);
+  detailId.current=null;const request=++generation.current;setLoading(true);setError("");setDetail(null);
   try{const data=await api.getPublicStorefront(s.id);if(request===generation.current&&connected.current)setDetail(data);}
   catch(e){if(request===generation.current)setError(e instanceof Error?e.message:"Storefront unavailable.");}
   finally{if(request===generation.current)setLoading(false);}
  }
  useEffect(()=>{setDetail(null);setRows([]);setCursor(null);if(online)void search(filters);else setLoading(false);return()=>{generation.current++;};},[api,online]);
+ async function refreshStock(storeId:string){if(!connected.current||detailId.current!==storeId)return;const request=++generation.current;try{const data=await api.getPublicStorefront(storeId);if(request===generation.current&&connected.current&&detailId.current===storeId)setDetail(data);}catch(e){if(request===generation.current)setError(e instanceof Error?e.message:"Stock refresh failed.");}}
  const run=(next:typeof filters)=>{setFilters(next);void search(next);};
  return <ScrollView style={styles.canvas} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
   <Button variant="ghost" size="compact" accessibilityLabel="Back to TradeOS" onPress={onBack}>← Back to TradeOS</Button>
@@ -65,7 +67,7 @@ export function NearMeScreen({api,online,onBack,userId}:{api:MobileApiClient;onl
    {online?rows.map(s=><Card key={s.id} padding="comfortable"><Text style={styles.meta}>{categoryLabel(s.category)} · {s.locality}</Text><Text style={styles.heading}>{s.name}</Text><Text style={styles.body}>{s.description}</Text><Text style={styles.meta}>{fulfilment(s)}</Text><Button variant="secondary" disabled={loading} accessibilityLabel={"View "+s.name} onPress={()=>void open(s)}>View storefront</Button></Card>):null}
    {cursor&&online?<Button variant="secondary" disabled={loading} accessibilityLabel="Load more businesses" onPress={()=>void search(filters,cursor)}>Load more</Button>:null}
   </>}
-  <NativePickupPanel key={userId??"guest"} api={api} userId={userId} online={online} detail={detail} onBack={onBack}/>
+  <NativePickupPanel key={userId??"guest"} api={api} userId={userId} online={online} detail={detail} onBack={onBack} onRefreshStock={id=>void refreshStock(id)}/>
  </ScrollView>;
 }
 const styles=StyleSheet.create({
