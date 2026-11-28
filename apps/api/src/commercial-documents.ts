@@ -1,4 +1,6 @@
 import {parseReceiptPaper,renderCommercialDocumentPdf} from "./sale-receipt-pdf.js";
+import {readStoredImage,MAX_IMAGE_BYTES} from "./media/media-storage.js";
+import sharp from "sharp";
 import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
@@ -311,7 +313,14 @@ export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:Databa
             throw new DocumentError("Only issued, unexpired documents can be prepared for customer sharing","DOCUMENT_NOT_SHAREABLE",409);
           const info=(await tx.query<{business_name:string;branch_name:string;address:string;phone:string;timezone:string}>(`SELECT b.name AS business_name,br.name AS branch_name,CONCAT_WS(', ',COALESCE(br.address_line1,b.address_line1),COALESCE(br.city,b.city)) AS address,COALESCE(br.phone,b.phone,'') AS phone,br.timezone FROM businesses b JOIN branches br ON br.business_id=b.id WHERE b.id=$1 AND br.id=$2`,[businessId,branchId])).rows[0];
           if(!info)throw new DocumentError("Branch not found","BRANCH_NOT_FOUND",404);
-          return {documentId:d.id,documentNumber:d.documentNumber,kind:d.kind,status:d.status,createdAt:d.issuedAt??d.createdAt,expiresAt:d.expiresAt,customerPhone:d.customerPhone??"",customerEmail:d.customerEmail??"",notes:d.notes,businessName:info.business_name,branchName:info.branch_name,address:info.address,phone:info.phone,timezone:info.timezone,customerName:d.customerName,currencyCode:d.currencyCode,totalMinor:d.totalMinor,lines:d.lines.map(l=>({name:l.itemName,quantity:l.quantity,unitCode:l.saleUnitCode,unitNetMinor:l.unitNetMinor,lineTaxMinor:l.lineTaxMinor,lineTotalMinor:l.lineTotalMinor}))};
+          const logo=(await tx.query<{storage_name:string;size_bytes:string}>(`SELECT m.storage_name,m.size_bytes FROM managed_media m JOIN businesses b ON b.id=m.business_id
+            WHERE b.id=$1 AND m.purpose='BUSINESS_LOGO' AND m.retired_at IS NULL AND b.logo_url='/v1/media/'||m.id::text`,[businessId])).rows[0];
+          let logoBytes:Buffer|undefined;
+          if(logo&&Number(logo.size_bytes)<=MAX_IMAGE_BYTES){
+            try{const raw=await readStoredImage(logo.storage_name);if(raw.length<=MAX_IMAGE_BYTES)logoBytes=await sharp(raw,{limitInputPixels:16_000_000,failOn:"error"}).rotate().resize({width:640,height:400,fit:"inside",withoutEnlargement:true}).png().toBuffer();}
+            catch{request.log.warn({businessId},"Managed company logo unavailable for commercial PDF");}
+          }
+          return {...(logoBytes?{logoBytes}:{}),documentId:d.id,documentNumber:d.documentNumber,kind:d.kind,status:d.status,createdAt:d.issuedAt??d.createdAt,expiresAt:d.expiresAt,customerPhone:d.customerPhone??"",customerEmail:d.customerEmail??"",notes:d.notes,businessName:info.business_name,branchName:info.branch_name,address:info.address,phone:info.phone,timezone:info.timezone,customerName:d.customerName,currencyCode:d.currencyCode,totalMinor:d.totalMinor,lines:d.lines.map(l=>({name:l.itemName,quantity:l.quantity,unitCode:l.saleUnitCode,unitNetMinor:l.unitNetMinor,lineTaxMinor:l.lineTaxMinor,lineTotalMinor:l.lineTotalMinor}))};
         });
         const pdf=await renderCommercialDocumentPdf(snapshot,paper);
         return reply.header("Content-Type","application/pdf").header("Cache-Control","private, no-store").header("X-Content-Type-Options","nosniff").header("Content-Disposition",'attachment; filename="TradeOS-'+snapshot.kind+'-'+documentId.slice(0,8)+'-'+paper+'.pdf"').send(pdf);
