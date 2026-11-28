@@ -14,6 +14,9 @@ import {ShiftSalePolicyError} from "../operations/shift-sale-policy.js";
 const fail=(message:string,status=400,code="PICKUP_REQUEST_INVALID")=>new AuthError(message,status,code);
 const missing=()=>fail("Pickup request unavailable",404,"PICKUP_REQUEST_NOT_FOUND");
 const conflict=()=>fail("Request or published prices changed. Refresh and review before proceeding.",409,"PICKUP_REQUEST_CONFLICT");
+// Only emitted after checking that this buyer/key has never created a request.
+// A previously accepted key must replay, never be treated as a fresh rejection.
+const listingChanged=()=>fail("Published prices or shop availability changed. No request was created. Review the current shop menu before ordering again.",409,"MARKETPLACE_LISTING_CHANGED");
 const forbidden=()=>fail("Merchant access unavailable",403,"PICKUP_REQUEST_FORBIDDEN");
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function id(v:unknown){if(typeof v!=="string"||!uuid.test(v))throw fail("Valid identifier required");return v.toLowerCase();}
@@ -93,10 +96,11 @@ export function registerPickupRequestRoutes(app:FastifyInstance,pool:DatabasePoo
   if(existing){if(existing.request_hash.trim()!==hash)throw conflict();return {request:await view(c,existing),replayed:true};}
   const quota=await c.query<{count:string}>("SELECT count(*)::text FROM marketplace_pickup_requests WHERE buyer_user_id=$1 AND created_at>now()-interval '24 hours'",[a.userId]);
   if(Number(quota.rows[0]!.count)>=20)throw fail("Daily pickup request limit reached",429,"PICKUP_REQUEST_LIMIT");
-  const s=await liveStore(c,sid);if(s.currency_code.trim()!==code)throw conflict();
+  let s:Store;try{s=await liveStore(c,sid);}catch(e){if(e instanceof AuthError&&e.code==="PICKUP_REQUEST_NOT_FOUND")throw listingChanged();throw e;}
+  if(s.currency_code.trim()!==code)throw listingChanged();
   const own=await c.query("SELECT 1 FROM business_memberships WHERE business_id=$1 AND user_id=$2 AND status='ACTIVE'",[s.business_id,a.userId]);if(own.rowCount)throw forbidden();
   const planned=await planPickupStock(c,s,requested);
-  const snapshot:Line[]=[];for(const x of requested)snapshot.push(await liveLine(c,s,x));
+  const snapshot:Line[]=[];try{for(const x of requested)snapshot.push(await liveLine(c,s,x));}catch(e){if(e instanceof AuthError&&e.code==="PICKUP_REQUEST_CONFLICT")throw listingChanged();throw e;}
   const total=snapshot.reduce((n,x)=>n+BigInt(x.line_total_minor),0n);if(total>BigInt(Number.MAX_SAFE_INTEGER))throw fail("Requested amount too large");
   const r=(await c.query<OrderRow>(`INSERT INTO marketplace_pickup_requests(storefront_id,business_id,branch_id,buyer_user_id,client_request_id,request_hash,storefront_name,locality,currency_code,subtotal_minor,expires_at,stock_hold_expires_at)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp()+interval '30 minutes',statement_timestamp()+interval '30 minutes') RETURNING *,false AS expired`,[sid,s.business_id,s.branch_id,a.userId,key,hash,s.display_name,s.locality,code,total.toString()])).rows[0]!;

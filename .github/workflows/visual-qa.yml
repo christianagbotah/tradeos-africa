@@ -1143,6 +1143,24 @@ jobs:
               await panel.getByLabel("Password",{exact:true}).fill("Synthetic-QA-1234!");
               await panel.getByRole("button",{name:"Create account",exact:true}).click();
               await panel.getByRole("button",{name:"Refresh requests",exact:true}).waitFor();
+              if(width===390){
+                // The real server rejects a stale expected price without posting a hold.
+                const submitPattern="**/v1/marketplace/pickup-requests";
+                const stalePriceRoute=async route=>{
+                  if(route.request().method()!=="POST")return route.continue();
+                  const input=route.request().postDataJSON();
+                  input.lines[0].expectedPriceMinor-=1;
+                  return route.continue({postData:JSON.stringify(input)});
+                };
+                await buyer.route(submitPattern,stalePriceRoute);
+                await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+                await panel.getByRole("alert").filter({hasText:"No request was created"}).waitFor({timeout:20000});
+                await buyer.unroute(submitPattern,stalePriceRoute);
+                if(await panel.getByRole("heading",{name:/ · Cart$/}).count())throw Error("Stale-price cart was not cleared");
+                await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click({timeout:20000});
+                await panel.getByLabel("Quantity for Rice 5kg Bag").fill("2");
+                await panel.getByText("Listed subtotal: ₵144.00",{exact:true}).waitFor();
+              }
               const stores=await (await buyer.request.get(WEB+"/v1/marketplace/storefronts?search="+encodeURIComponent("Synthetic Nearby Grocery"))).json();
               const store=stores.storefronts.find(x=>x.name==="Synthetic Nearby Grocery");
               if(!store)throw Error("Missing synthetic storefront");
