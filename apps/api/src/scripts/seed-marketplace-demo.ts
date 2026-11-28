@@ -62,7 +62,7 @@ async function run(){
  if(login.statusCode!==200)throw Error("Demo reviewer login failed");
  const raw=login.headers["set-cookie"],reviewer={cookie:(Array.isArray(raw)?raw[0]:raw)!.split(";")[0]!};
  const buyers:Account[]=[];
- for(const [slug,name] of [["ama","Demo Ama Mensah"],["kojo","Demo Kojo Asare"],["esi","Demo Esi Owusu"],["kwame","Demo Kwame Boateng"],["abena","Demo Abena Ofori"],["yaw","Demo Yaw Addo"]]){
+ for(const [slug,name] of [["ama","Demo Ama Mensah"],["kojo","Demo Kojo Asare"],["esi","Demo Esi Owusu"],["kwame","Demo Kwame Boateng"],["abena","Demo Abena Ofori"],["yaw","Demo Yaw Addo"]] as const){
   const a=await register("buyer."+slug,name);buyers.push(a);report.buyers.push(a.email);
  }
  const stores=new Map<string,{owner:Account;scope:string;sid:string;units:{id:string;name:string;priceMinor:number;availableQuantity:number|null}[]}>();
@@ -97,7 +97,7 @@ async function run(){
   report.vendors.push({name:v.name,email:owner.email,locality:v.locality,category:v.category,units:detail.units.map((u:{name:string;priceMinor:number;availableQuantity:number|null})=>({name:u.name,priceMinor:u.priceMinor,availableQuantity:u.availableQuantity}))});
  }
  const courier=await register("courier.owner","Demo Accra Courier coordinator"),cb=await onboard(courier,"Demo Accra Courier","SERVICES");
- for(const [slug,name,vehicle] of [["kofi","Demo Kofi Rider","MOTORBIKE"],["akua","Demo Akua Delivery","MOTORBIKE"],["samuel","Demo Samuel Van","VAN"],["yeboah","Demo Yeboah Tricycle","TRICYCLE"]]){
+ for(const [slug,name,vehicle] of [["kofi","Demo Kofi Rider","MOTORBIKE"],["akua","Demo Akua Delivery","MOTORBIKE"],["samuel","Demo Samuel Van","VAN"],["yeboah","Demo Yeboah Tricycle","TRICYCLE"]] as const){
   const rider=await register("rider."+slug,name);
   const staff=await call("POST","/v1/staff",{businessId:cb.businessId,displayName:name,email:rider.email,role:"STAFF"},courier.headers,201);
   const invitation=await call("POST","/v1/staff/"+staff.staff.id+"/invitations",{businessId:cb.businessId},courier.headers,201);
