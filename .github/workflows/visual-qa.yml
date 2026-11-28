@@ -1177,8 +1177,36 @@ jobs:
               await panel.getByRole("alert").filter({hasText:/only 1 available/}).waitFor({timeout:20000});
               if(await quantity.inputValue()!=="1")throw Error("Stale cart was not corrected to one");
               await panel.getByText("Listed subtotal: ₵72.00",{exact:true}).waitFor();
+              if(width===390){
+                // Commit the real request but interrupt delivery of the response.
+                const pattern="**/v1/marketplace/pickup-requests";
+                let committedId=null;
+                const dropResponse=async route=>{
+                  if(route.request().method()!=="POST")return route.continue();
+                  const response=await route.fetch();
+                  if(!response.ok())throw Error("Synthetic request did not commit");
+                  committedId=(await response.json()).request.id;
+                  await route.abort("failed");
+                };
+                await buyer.route(pattern,dropResponse);
+                await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+                await panel.getByRole("alert").waitFor({timeout:20000});
+                if(!committedId)throw Error("Missing committed interrupted request");
+                await buyer.unroute(pattern,dropResponse);
+                await buyer.reload({waitUntil:"domcontentloaded"});
+                await buyer.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"}).getByRole("button",{name:"View storefront"}).click({timeout:30000});
+                await panel.getByLabel("Email or phone",{exact:true}).fill("pickup-buyer-"+width+"@tradeos.test");
+                await panel.getByLabel("Password",{exact:true}).fill("Synthetic-QA-1234!");
+                await panel.getByRole("button",{name:"Sign in",exact:true}).click();
+                const recovery=panel.getByRole("region",{name:"Interrupted pickup request"});
+                await recovery.getByRole("button",{name:"Check original request",exact:true}).click({timeout:20000});
+                await panel.getByText(/Original request recovered: Awaiting merchant/).waitFor({timeout:20000});
+                await panel.getByText(new RegExp("^Request "+committedId.slice(0,8))).waitFor();
+                if(await recovery.count())throw Error("Verified recovery journal was not cleared");
+              }else{
               await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
               await panel.getByText(/Request recorded. Stock held temporarily/).waitFor({timeout:20000});
+              }
               await panel.getByText(/Stock held until/).waitFor({timeout:20000});
               await panel.getByText(/Rice 5kg Bag · bag · Out of stock/).waitFor({timeout:15000});
               if(!await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).isDisabled())throw Error("Sold-out product still orderable");
