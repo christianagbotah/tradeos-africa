@@ -45,7 +45,7 @@ function dbQuiet(){
  return run('/usr/sbin/runuser',['-u','postgres','--','/usr/local/apps/pgsql18/bin/psql','-X','-At','-v','ON_ERROR_STOP=1','-h','/home/lightworld/shared/tradeos-staging/pgsocket','-p','56380','-U','postgres','-d','tradeos_staging','-c',"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()"])==='0';
 }
 function snapshot(root){
- const args=['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','/usr/bin/node','--env-file='+envFile,path.join(scripts,'check-signed-release-readiness.mjs'),root,sha];
+ const args=['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','/usr/bin/node','--env-file='+envFile,path.join(scripts,'check-signed-release-readiness.mjs'),root,sha,'--admission=0081'];
  let output;
  try{output=execFileSync('/usr/sbin/runuser',args,{env,encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});}
  catch(error){if(error.status!==65||!error.stdout)fail('Database readiness check failed');output=error.stdout;}
@@ -87,6 +87,9 @@ try{
  if(![previousSha,oldRollback].every(s=>/^[a-f0-9]{40}$/.test(s)))fail('Invalid rollback metadata');
  const previous=path.join(releases,previousSha),rollback=path.join(releases,oldRollback),target=path.join(releases,sha);
  if(!fs.lstatSync(current).isSymbolicLink()||fs.realpathSync(current)!==previous||!fs.lstatSync(previous).isDirectory()||!fs.lstatSync(rollback).isDirectory()||fs.existsSync(target))fail('Release or rollback identity mismatch');
+ // This reviewed installation admits only the exact main source from which
+ // it was installed, never a later main commit or a maintenance proof.
+ if(rootFile(path.join(scripts,'installer-source-commit'))!==sha)fail('Activation requires the exact independently reviewed installed source');
  if(mainIdentity()!==sha)fail('Main advanced');
  const inventory=retention(previousSha,oldRollback);
  if(!inventory.readyForNewRelease)fail('Unmanaged release inventory requires independent recovery review before staging');
@@ -104,7 +107,7 @@ try{
    if(!storageReady) return {storageReady:false};
    if(mainIdentity()!==sha||!healthyAt(previous))fail('Previous runtime or source not verified');
    const report=snapshot(quarantine);
-   return {artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,previousVerified:true};
+   return {artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,previousVerified:true};
   },
   stage:async()=>{
    if(mainIdentity()!==sha)fail('Main advanced before staging');
@@ -135,7 +138,7 @@ try{
   recheck:async()=>{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed');
    const report=snapshot(target);
-   return {quiescent:dbQuiet(),financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,sourceCommit:report.sourceCommit,migrationRows:report.migration.ledger.appliedMigrations,migrationAction:report.migration.migrationAction};
+   return {quiescent:dbQuiet(),financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,sourceCommit:report.sourceCommit,migrationRows:report.migration.ledger.appliedMigrations,migrationAction:report.migration.migrationAction};
   },
   migrate:async()=>{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed before migration');
@@ -148,7 +151,7 @@ try{
   commit:async()=>{writeAtomic('previous-release',previousSha+'\n');writeAtomic('last-successful-release',sha+'\n');},
   restore:async()=>{common('activate_release_target',[previous]);restart();if(!healthyAt(previous))fail('Rollback health failed');writeAtomic('last-successful-release',previousSha+'\n');writeAtomic('previous-release',oldRollback+'\n');},
  };
- const result=await controlledCutover(ops,{sha,previousSha,explicitApproval:true});
+ const result=await controlledCutover(ops,{sha,previousSha,explicitApproval:true,targetMigrationRows:81});
  // Report the old rollback for review. A completed cutover is not an
  // authorization to delete historical runtimes. A later activation must
  // not stage another release until the inventory is reconciled.

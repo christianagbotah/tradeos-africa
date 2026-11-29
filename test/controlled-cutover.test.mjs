@@ -5,9 +5,9 @@ const id={sha:'b'.repeat(40),previousSha:'a'.repeat(40),explicitApproval:true};
 function fixture(overrides={}){
  const calls=[],state=[];
  const values={
- preflight:{artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,previousVerified:true},
+ preflight:{artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,targetMigrationRows:64,previousVerified:true},
  backup:{checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:60},
- recheck:{quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:60,migrationAction:'APPLY_REHEARSED_EXPANSION'},
+ recheck:{quiescent:true,financeClear:true,migrationEligible:true,targetMigrationRows:64,sourceCommit:id.sha,migrationRows:60,migrationAction:'APPLY_REHEARSED_EXPANSION'},
  verifySchema:{appliedMigrations:64,compatible:true},
  health:{api:true,web:true,admin:true,public:true,sourceIdentity:true}};
  const ops=Object.fromEntries(['preflight','stage','quiesce','backup','recheck','migrate','verifySchema','activate','restart','health','commit','restore'].map(n=>[n,async()=>{calls.push(n);return values[n]}]));
@@ -49,11 +49,36 @@ test('rollback failure is an explicit recovery-required state',async()=>{
  assert.equal(f.state.at(-1),'RECOVERY_REQUIRED');
 });
 test('approved no-op schema avoids rerunning migrations',async()=>{
- const f=fixture({backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:64}),recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:64,migrationAction:'NONE'})});
+ const f=fixture({backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:64}),recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,targetMigrationRows:64,sourceCommit:id.sha,migrationRows:64,migrationAction:'NONE'})});
  await controlledCutover(f.ops,id);
  assert.equal(f.calls.includes('migrate'),false);
 });
 test('missing explicit approval prevents any operations',async()=>{
  const f=fixture();await assert.rejects(controlledCutover(f.ops,{...id,explicitApproval:false}));
  assert.deepEqual(f.calls,[]);
+});
+
+test('explicit reviewed 0081 target binds every gate and requires a complete final ledger',async()=>{
+ const target={...id,targetMigrationRows:81};
+ const preflight={artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,previousVerified:true,targetMigrationRows:81};
+ const recheck={quiescent:true,financeClear:true,migrationEligible:true,targetMigrationRows:81,sourceCommit:id.sha,migrationRows:60,migrationAction:'APPLY_REHEARSED_EXPANSION'};
+ const options={preflight:async()=>preflight,recheck:async()=>recheck,verifySchema:async()=>({appliedMigrations:81,compatible:true})};
+ const good=fixture(options);assert.equal((await controlledCutover(good.ops,target)).committed,true);
+ for(const patch of [
+  {preflight:async()=>({...preflight,targetMigrationRows:64})},
+  {recheck:async()=>({...recheck,targetMigrationRows:64})},
+  {backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:70})},
+  {recheck:async()=>({...recheck,migrationRows:64})},
+  {verifySchema:async()=>({appliedMigrations:80,compatible:true})}
+ ]){
+  const bad=fixture({...options,...patch});
+  await assert.rejects(controlledCutover(bad.ops,target));
+  assert.equal(bad.calls.includes('activate'),false);
+ }
+});
+test('explicit 0081 no-op cannot rerun migrations and unknown targets fail before I/O',async()=>{
+ const preflight={artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,previousVerified:true,targetMigrationRows:81};
+ const f=fixture({preflight:async()=>preflight,backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:81}),recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,targetMigrationRows:81,sourceCommit:id.sha,migrationRows:81,migrationAction:'NONE'}),verifySchema:async()=>({appliedMigrations:81,compatible:true})});
+ await controlledCutover(f.ops,{...id,targetMigrationRows:81});assert.equal(f.calls.includes('migrate'),false);
+ const bad=fixture();await assert.rejects(controlledCutover(bad.ops,{...id,targetMigrationRows:82}));assert.deepEqual(bad.calls,[]);
 });

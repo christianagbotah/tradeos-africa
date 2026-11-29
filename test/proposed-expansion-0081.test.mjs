@@ -41,3 +41,15 @@ test('drift, failed state, duplicates and missing baseline rows fail closed',()=
  assert.equal(assessProposed0081(files,[...rows(60),rows(60)[0]],REVIEW_SOURCE).proposedAction,'HOLD');
  assert.equal(assessProposed0081(files,rows(60).slice(1),REVIEW_SOURCE).proposedAction,'HOLD');
 });
+
+test('explicit candidate admission still requires exact checksums and complete baseline or final state',()=>{
+ for(const n of [60,81]){
+  const r=assessExpansion(files,rows(n),'0081');
+  assert.equal(r.targetMigrationRows,81);
+  assert.equal(r.migrationAction,n===60?'APPLY_REHEARSED_EXPANSION':'NONE');
+ }
+ for(const n of [61,64,70,80])assert.equal(assessExpansion(files,rows(n),'0081').migrationAction,'HOLD');
+ assert.throws(()=>assessExpansion(files,rows(60),'0082'));
+ const altered=new Map(files);altered.set('0081_marketplace_delivery_order_reservations.sql','0'.repeat(64));
+ assert.equal(assessExpansion(altered,rows(60),'0081').migrationAction,'HOLD');
+});

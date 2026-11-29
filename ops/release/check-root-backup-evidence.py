@@ -31,7 +31,7 @@ def evidence(root, now):
     if checked(report_file).st_size > 8192:
         raise ValueError("Unexpected restore report size")
     report = json.loads(report_file.read_text())
-    if report.get("databaseCount") != 3 or report.get("isolatedRestoresVerified") != 3 or report.get("sourceDatabasesModified") is not False or report.get("financialTablesVerified") != 5 or report.get("migrationRows") not in (60, 64):
+    if report.get("databaseCount") != 3 or report.get("isolatedRestoresVerified") != 3 or report.get("sourceDatabasesModified") is not False or report.get("financialTablesVerified") != 5 or report.get("migrationRows") not in (60, 64, 81):
         raise ValueError("Restore report incomplete")
     sums = backup / "SHA256SUMS"
     if checked(sums).st_size > 8192:

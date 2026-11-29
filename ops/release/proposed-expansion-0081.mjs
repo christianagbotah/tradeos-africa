@@ -20,10 +20,10 @@ export const PROPOSED_0081_EXPANSION=Object.freeze({
  "0080_marketplace_delivery_quote_requests.sql":"97dc4b5bba8af2eabe2f5ab03aa4ec3a419f4f6899c339769b5565afcf93b87d",
  "0081_marketplace_delivery_order_reservations.sql":"7a3b5cae788b04b54d8da65043b5749dac319d6c97a0ffb3a3c7351960b6c7a3"
 });
-export function assessProposed0081(files,rows,sourceCommit){
+export function assessReviewed0081Inventory(files,rows){
  const ledger=assessMigrationLedger(files,rows);
  const sequence=[...files.keys()].map(n=>Number(n.slice(0,4))).sort((a,b)=>a-b);
- const exact=sourceCommit===REVIEW_SOURCE&&sequence.length===81&&sequence.every((n,i)=>n===i+1)&&
+ const exact=sequence.length===81&&sequence.every((n,i)=>n===i+1)&&
    Object.entries(PROPOSED_0081_EXPANSION).every(([name,hash])=>files.get(name)===hash);
  // Only the witnessed deployed 60 baseline is proposed. A partially
  // applied expansion (including 64 or 70) must be reviewed separately.
@@ -31,7 +31,13 @@ export function assessProposed0081(files,rows,sourceCommit){
    ledger.pendingMigrations.length===21&&ledger.pendingMigrations.every(n=>Object.hasOwn(PROPOSED_0081_EXPANSION,n))&&
    ledger.blockers.length===1&&ledger.blockers[0]==='21 bundled migrations are not in the applied ledger';
  const complete=ledger.appliedMigrations===81&&ledger.recordedMigrations===81&&ledger.compatible;
- return {sourceCommit,ledger,proposalMatches:exact&&(baseline||complete),
+ return {ledger,proposalMatches:exact&&(baseline||complete),
    proposedAction:exact&&baseline?'REVIEW_EXPANSION':exact&&complete?'REVIEW_NOOP':'HOLD',
    authorizedToDeploy:false};
+}
+
+export function assessProposed0081(files,rows,sourceCommit){
+ const result=assessReviewed0081Inventory(files,rows);
+ if(sourceCommit!==REVIEW_SOURCE)return {...result,sourceCommit,proposalMatches:false,proposedAction:'HOLD'};
+ return {...result,sourceCommit};
 }

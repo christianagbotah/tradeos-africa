@@ -59,3 +59,13 @@ class BackupEvidenceTests(unittest.TestCase):
     def test_writable_backup_rejected(self):
         (self.backup/"tradeos_staging.dump").chmod(0o644)
         with self.assertRaises(ValueError):module.evidence(self.root,NOW)
+
+    def test_exact_81_restore_count_and_partial_rejection(self):
+        report = self.backup / "restore-status.json"
+        data = json.loads(report.read_text())
+        data["migrationRows"] = 81
+        report.write_text(json.dumps(data))
+        self.assertEqual(module.evidence(self.root,NOW)["migrationRows"],81)
+        data["migrationRows"] = 80
+        report.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):module.evidence(self.root,NOW)

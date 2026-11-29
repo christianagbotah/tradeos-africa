@@ -13,7 +13,9 @@ export async function controlledCutover(ops, identity) {
       required.some(name=>typeof ops?.[name]!=='function')) {
     throw new CutoverRejected('Missing exact release identity, operator approval or adapter');
   }
-  const state={sha:identity.sha,previousSha:identity.previousSha,phase:'PREFLIGHT',migrationStarted:false,activated:false,committed:false};
+  const targetRows=identity.targetMigrationRows??64;
+  if(![64,81].includes(targetRows))throw new CutoverRejected('Unsupported approved target');
+  const state={targetMigrationRows:targetRows,sha:identity.sha,previousSha:identity.previousSha,phase:'PREFLIGHT',migrationStarted:false,activated:false,committed:false};
   const advance=async phase=>{state.phase=phase;await ops.journal({...state});};
   let interruption=false;
   try {
@@ -21,7 +23,7 @@ export async function controlledCutover(ops, identity) {
     const before=await ops.preflight(identity);
     if (before?.artifactVerified!==true||before?.scope!=='tradeos-africa/staging'||
         before?.storageReady!==true||before?.financeClear!==true||
-        before?.migrationEligible!==true||before?.previousVerified!==true)
+        before?.migrationEligible!==true||before?.previousVerified!==true||before?.targetMigrationRows!==targetRows)
       throw new CutoverRejected('Preflight is not clear');
     await advance('STAGE');
     await ops.stage(identity);
@@ -32,15 +34,15 @@ export async function controlledCutover(ops, identity) {
     await advance('BACKUP');
     const backup=await ops.backup(identity);
     if(backup?.checksumsVerified!==true||backup?.isolatedRestoresVerified!==3||
-        backup?.fresh!==true||![60,64].includes(backup?.migrationRows))
+        backup?.fresh!==true||![60,targetRows].includes(backup?.migrationRows))
       throw new CutoverRejected('Fresh independently verified backup required');
     await advance('RECHECK');
     const snapshot=await ops.recheck(identity,backup);
     if(snapshot?.quiescent!==true||snapshot?.financeClear!==true||snapshot?.migrationEligible!==true||
-       snapshot?.sourceCommit!==identity.sha||snapshot?.migrationRows!==backup.migrationRows||
+       snapshot?.sourceCommit!==identity.sha||snapshot?.targetMigrationRows!==targetRows||snapshot?.migrationRows!==backup.migrationRows||
        !['APPLY_REHEARSED_EXPANSION','NONE'].includes(snapshot?.migrationAction)||
        (snapshot.migrationAction==='APPLY_REHEARSED_EXPANSION'&&snapshot.migrationRows!==60)||
-       (snapshot.migrationAction==='NONE'&&snapshot.migrationRows!==64))
+       (snapshot.migrationAction==='NONE'&&snapshot.migrationRows!==targetRows))
        throw new CutoverRejected('Cutover snapshot no longer matches approved release and backup');
     if(snapshot.migrationAction==='APPLY_REHEARSED_EXPANSION'){
       state.migrationStarted=true;
@@ -49,7 +51,7 @@ export async function controlledCutover(ops, identity) {
     }
     await advance('VERIFY_SCHEMA');
     const schema=await ops.verifySchema(identity);
-    if(schema?.appliedMigrations!==64||schema?.compatible!==true)
+    if(schema?.appliedMigrations!==targetRows||schema?.compatible!==true)
       throw new CutoverRejected('Final migration ledger not compatible');
     await advance('ACTIVATE');
     state.activated=true;
