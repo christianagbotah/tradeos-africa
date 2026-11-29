@@ -52,7 +52,7 @@ jobs:
           node-version: 22
       - name: Verify exact review-only inventory and fail-closed admission
         working-directory: review
-        run: node --test test/proposed-expansion-0081.test.mjs
+        run: node --test test/proposed-expansion-0081.test.mjs test/root-signed-policy-upgrade.test.mjs test/controlled-cutover.test.mjs
       - run: corepack enable
       - name: Install PostgreSQL client
         run: |
