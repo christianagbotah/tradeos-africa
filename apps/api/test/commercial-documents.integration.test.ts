@@ -268,6 +268,9 @@ describe("gated commercial email delivery",()=>{
     process.env.TRADEOS_COMMERCIAL_EMAIL_ENABLED="true";
     const r=await prepare();expect(r.statusCode,r.body).toBe(201);
     const d=r.json().delivery;expect(d.status).toBe("PREPARED");
+    await expect(pool.query("UPDATE commercial_document_emails SET status='CANCELLED',sender_email='forged@example.test' WHERE id=$1",[d.id])).rejects.toThrow(/Immutable commercial email authorization/);
+    await expect(pool.query("UPDATE commercial_document_emails SET status='QUEUED',sender_email='forged@example.test',authorized_at=now(),authorized_by_staff_id=gen_random_uuid() WHERE id=$1",[d.id])).rejects.toThrow(/outside active business scope/);
+    expect((await pool.query("SELECT status FROM commercial_document_emails WHERE id=$1",[d.id])).rows[0]?.status).toBe("PREPARED");
     expect((await prepare()).json().delivery.id).toBe(d.id);
     expect((await app.inject({method:"POST",url:path,headers:bearer(token),payload:{...input,clientRequestId:randomUUID()}})).statusCode).toBe(409);
     const query="?businessId="+scope.businessId+"&branchId="+scope.branchId;
@@ -281,6 +284,9 @@ describe("gated commercial email delivery",()=>{
     process.env.TRADEOS_DOC_SMTP_VERIFIED="true";
     expect((await app.inject({method:"POST",url:path+"/"+d.id+"/authorize",headers:bearer(token),payload:{...scope,recipientEmail:input.recipientEmail,pdfSha256:d.pdfSha256}})).statusCode).toBe(409);
     expect((await auth()).json().delivery.status).toBe("QUEUED");
+    await expect(pool.query("UPDATE commercial_document_emails SET status='SENDING',attempted_at=now(),sender_email='changed@example.test' WHERE id=$1",[d.id])).rejects.toThrow(/Immutable commercial email authorization/);
+    await expect(pool.query("UPDATE commercial_document_emails SET status='CANCELLED',attempted_at=now() WHERE id=$1",[d.id])).rejects.toThrow(/Immutable commercial email attempt/);
+    expect((await pool.query("SELECT status FROM commercial_document_emails WHERE id=$1",[d.id])).rows[0]?.status).toBe("QUEUED");
     let sends=0;
     expect(await processCommercialEmailOnce(pool,async(job,attachment)=>{sends++;expect(job.recipient_email).toBe(input.recipientEmail);expect(attachment.content.equals(pdf.rawPayload)).toBe(true);return {accepted:true,messageId:"accepted-fake"};})).toBe("ACCEPTED");
     expect(await processCommercialEmailOnce(pool,async()=>{sends++;throw Error("unexpected send");})).toBe("EMPTY");
