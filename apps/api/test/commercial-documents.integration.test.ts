@@ -47,9 +47,9 @@ function payload(scope:{businessId:string;branchId:string},itemId:string,request
 function bearer(token:string){return {authorization:`Bearer ${token}`};}
 
 describe("tenant-scoped commercial quotations and proformas",()=>{
-  it("embeds only the current business-managed logo on all paper formats including WebP",async()=>{
-    const token=await owner("brand-doc@tradeos.test"),scope=await business(token,"Logo Test Business");
-    const other=await owner("brand-other@tradeos.test"),foreign=await business(other,"Other Brand");
+  it.each(["QUOTATION","PROFORMA"] as const)("embeds only the current business-managed logo on %s on all paper formats including WebP",async kind=>{
+    const token=await owner("brand-doc-"+kind.toLowerCase()+"@tradeos.test"),scope=await business(token,"Logo Test Business");
+    const other=await owner("brand-other-"+kind.toLowerCase()+"@tradeos.test"),foreign=await business(other,"Other Brand");
     const upload=async(t:string,b:string,format:"png"|"jpeg"|"webp")=>{
       const boundary="tradeos-logo-"+randomUUID();
       const image=await sharp({create:{width:160,height:80,channels:3,background:"#168456"}}).toFormat(format).toBuffer();
@@ -60,7 +60,7 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
     };
     const foreignLogo=await upload(other,foreign.businessId,"png");
     const itemId=await service(token,scope.businessId,1200);
-    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,itemId),kind:"PROFORMA"}});
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,itemId),kind}});
     expect(created.statusCode,created.body).toBe(201);const doc=created.json().document;
     const pdf=async(paper:string)=>app.inject({method:"GET",url:"/v1/commercial-documents/"+doc.id+"/pdf?businessId="+scope.businessId+"&branchId="+scope.branchId+"&paper="+paper,headers:bearer(token)});
     const hasImage=(r:{rawPayload:Buffer})=>/\/Subtype\s*\/Image\b/.test(r.rawPayload.toString("latin1"));
