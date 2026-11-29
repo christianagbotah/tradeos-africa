@@ -37,7 +37,12 @@ export interface SendResult {
   messageId:string;accepted:boolean;
 }
 export type DocumentEmailSender=(job:DeliveryJob)=>Promise<SendResult>;
-export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResult>{
+export interface VerifiedDocumentEmailJob {
+  id:string;sender_email:string;recipient_email:string;recipient_name:string;
+  subject:string;body_text:string;
+}
+/** One verified TLS transport for supplier and customer PDF delivery. */
+export async function smtpSendVerifiedDocument(job:VerifiedDocumentEmailJob,attachment:{filename:string;content:Buffer}):Promise<SendResult>{
   const config=documentEmailConfig();
   if(!config.ready||!config.senderEmail||job.sender_email!==config.senderEmail)
     throw new Error("DOC_SMTP_NOT_READY");
@@ -53,13 +58,11 @@ export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResu
     pool:false,
   } as SMTPTransport.Options);
   try{
-    const pdf = await renderSupplierPurchaseOrderPdf(job.payload_snapshot);
-    const filename = supplierPurchaseOrderPdfFilename(job.document_number);
     const result=await transporter.sendMail({
       from:{name:config.senderName,address:config.senderEmail},
       to:{name:job.recipient_name,address:job.recipient_email},
       subject:job.subject,text:job.body_text,
-      attachments:[{filename,content:pdf,contentType:"application/pdf",
+      attachments:[{filename:attachment.filename,content:attachment.content,contentType:"application/pdf",
         contentDisposition:"attachment"}],
       headers:{"X-TradeOS-Delivery-Id":job.id},
       disableFileAccess:true,disableUrlAccess:true,
@@ -69,6 +72,13 @@ export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResu
         (typeof address==="string"?address:address.address).toLowerCase()===
         job.recipient_email.toLowerCase())};
   }finally{transporter.close();}
+}
+export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResult>{
+  const config=documentEmailConfig();
+  if(!config.ready||!config.senderEmail||job.sender_email!==config.senderEmail)
+    throw new Error("DOC_SMTP_NOT_READY");
+  const pdf=await renderSupplierPurchaseOrderPdf(job.payload_snapshot);
+  return smtpSendVerifiedDocument(job,{filename:supplierPurchaseOrderPdfFilename(job.document_number),content:pdf});
 }
 async function audit(tx:DatabaseClient,job:DeliveryJob,eventType:string) {
   await tx.query(`INSERT INTO audit_events(
