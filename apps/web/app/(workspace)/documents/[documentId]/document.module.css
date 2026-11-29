@@ -34,3 +34,9 @@
   .document table{page-break-inside:auto}
   .document tr{break-inside:avoid;page-break-inside:avoid}
 }
+
+.brandHeader{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;min-width:0}
+.brandDetails{flex:1;min-width:0;overflow-wrap:anywhere}
+.companyLogo{width:clamp(64px,20vw,140px);height:clamp(48px,12vw,90px);object-fit:contain;object-position:right top;flex-shrink:0}
+.actions button:disabled{opacity:.55;cursor:not-allowed}
+@media print{.companyLogo{width:32mm;height:22mm}}

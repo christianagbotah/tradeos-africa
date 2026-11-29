@@ -129,8 +129,9 @@ async function loadDocument(db: Pick<DatabasePool,"query"> | Pick<DatabaseClient
       FROM commercial_document_lines
       WHERE document_id=$1 AND business_id=$2 ORDER BY sort_order`,
     [documentId,businessId]);
+  const brand=await db.query<{logo_url:string}>(`SELECT b.logo_url FROM businesses b JOIN managed_media m ON m.business_id=b.id AND m.purpose='BUSINESS_LOGO' AND m.retired_at IS NULL AND b.logo_url='/v1/media/'||m.id::text WHERE b.id=$1`,[businessId]);
   return {
-    ...asDocument(doc),
+    ...asDocument(doc),companyLogoUrl:brand.rows[0]?.logo_url??null,
     lines: details.rows.map(line => ({
       id:line.id,itemId:line.item_id,itemName:line.item_name_snapshot,
       itemKind:line.item_kind_snapshot,quantity:Number(line.quantity),

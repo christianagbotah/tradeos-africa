@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { formatMoney } from "@tradeos/contracts";
@@ -11,7 +12,7 @@ type Kind="QUOTATION"|"PROFORMA";
 type Status="DRAFT"|"ISSUED"|"CANCELLED";
 type Document={
   id:string;businessId:string;branchId:string;documentNumber:string;kind:Kind;
-  status:Status;customerName:string;customerPhone:string|null;
+  status:Status;companyLogoUrl?:string|null;customerName:string;customerPhone:string|null;
   customerEmail:string|null;currencyCode:string;notes:string;
   expiresAt:string|null;issuedAt:string|null;createdAt:string;
   subtotalMinor:number;taxMinor:number;totalMinor:number;
@@ -25,12 +26,20 @@ const day=(value:string|null,timezone:string)=>value?
 export default function CommercialDocumentDetail() {
   const params=useParams<{documentId:string}>();
   const {session,businessContext}=useWorkspace();
+  const [logoAttempt,setLogoAttempt]=useState(0);
+  const [logoResult,setLogoResult]=useState<{key:string;status:"ready"|"failed"}|null>(null);
+  const printLogo=useRef<HTMLImageElement|null>(null);
   const valid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.documentId);
   const path=session && valid?
     `/v1/commercial-documents/${encodeURIComponent(params.documentId)}?businessId=${encodeURIComponent(session.businessId)}`:null;
   const {data,loading,error}=useApiFetch<{document:Document}>(path);
-  const document=data?.document;
-  const business=businessContext?.business;
+  const candidate=data?.document;
+  const document=candidate&&candidate.businessId===session?.businessId&&candidate.id===params.documentId?candidate:undefined;
+  const business=businessContext?.business?.id===session?.businessId?businessContext?.business:undefined;
+  const logoUrl=document?.companyLogoUrl&&/^\/v1\/media\/[0-9a-f-]{36}$/i.test(document.companyLogoUrl)?document.companyLogoUrl:null;
+  const logoKey=logoUrl?`${logoUrl}:${logoAttempt}`:"";
+  const logoState=logoResult?.key===logoKey?logoResult.status:"loading";
+  const printReady=!logoUrl||logoState==="ready";
   const branch=businessContext?.branches.find(b=>b.id===document?.branchId);
   const tz=branch?.timezone||business?.timezone||"Africa/Accra";
   const money=(minor:number)=>formatMoney(minor,document?.currencyCode??session?.currencyCode??"GHS");
@@ -42,15 +51,22 @@ export default function CommercialDocumentDetail() {
   return <main className={styles.wrapper}>
     <div className={styles.actions}>
       <Link href="/documents">Back to quotations & proformas</Link>
-      {document.status==="ISSUED"?<button type="button" onClick={()=>window.print()}>Print / Save as PDF</button>:null}
+      {document.status==="ISSUED"?<button type="button" aria-label="Print document" disabled={!printReady} onClick={()=>{
+        if(logoUrl&&(!printLogo.current?.complete||!printLogo.current.naturalWidth)){setLogoResult({key:logoKey,status:"failed"});return;}
+        window.print();
+      }}>Print / Save as PDF</button>:null}
+      {logoUrl&&logoState==="loading"?<p role="status">Loading company logo for printing…</p>:null}
+      {logoUrl&&logoState==="failed"?<div role="alert">Company logo could not load. Retry before printing. <button type="button" onClick={()=>setLogoAttempt(n=>n+1)}>Retry company logo</button></div>:null}
+      {!logoUrl?<p role="status">No company logo is configured. Upload your business logo in business settings.</p>:null}
     </div>
     <article id="tradeos-commercial-document" className={`tos-print-document ${styles.document}`}>
       <header className={styles.header}>
-        <h1>{business?.name||session?.businessName||"Business"}</h1>
+        <div className={styles.brandHeader}><div className={styles.brandDetails}><h1>{business?.name||session?.businessName||"Business"}</h1>
         {branch?<p>{branch.name} branch</p>:null}
         <p>{[branch?.addressLine1||business?.addressLine1,
           branch?.city||business?.city].filter(Boolean).join(", ")}</p>
         {(branch?.phone||business?.phone)?<p>Tel: {branch?.phone||business?.phone}</p>:null}
+        </div>{logoUrl?<img key={logoKey} ref={printLogo} className={styles.companyLogo} src={logoUrl} alt={`${business?.name??"Company"} logo`} loading="eager" decoding="sync" onLoad={e=>setLogoResult({key:logoKey,status:e.currentTarget.naturalWidth>0?"ready":"failed"})} onError={()=>setLogoResult({key:logoKey,status:"failed"})}/>:null}</div>
         <div className={styles.documentHeading}>
           <h2>{isQuote?"QUOTATION":"PROFORMA INVOICE"}</h2>
           <span>{document.status}{expiry?" · EXPIRED":""}</span>
