@@ -35,6 +35,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
           ref: 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
           path: candidate
           persist-credentials: false
@@ -46,6 +50,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Verify exact review-only inventory and fail-closed admission
+        working-directory: review
+        run: node --test test/proposed-expansion-0081.test.mjs
       - run: corepack enable
       - name: Install PostgreSQL client
         run: |
