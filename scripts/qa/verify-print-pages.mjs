@@ -3,6 +3,7 @@ import {randomUUID} from "node:crypto";
 import {mkdir,writeFile} from "node:fs/promises";
 import {spawnSync} from "node:child_process";
 import {chromium} from "playwright";
+import {deflateSync} from "node:zlib";
 
 const API=process.env.PRINT_QA_API||"http://127.0.0.1:4000";
 const WEB=process.env.PRINT_QA_WEB||"http://localhost:3000";
@@ -31,6 +32,18 @@ async function fixtures(){
     countryCode:"GH",currencyCode:"GHS",timezone:"Africa/Accra",
   },token);
   const businessId=joined.business.id,branchId=joined.branch.id;
+  // Generate a valid synthetic RGB PNG using the standard library only.
+  // The deployed 0060 baseline has no sharp dependency.
+  const width=180,height=80;
+  const crc32=bytes=>{let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;};
+  const chunk=(type,data)=>{const tag=Buffer.from(type),length=Buffer.alloc(4),crc=Buffer.alloc(4);length.writeUInt32BE(data.length);crc.writeUInt32BE(crc32(Buffer.concat([tag,data])));return Buffer.concat([length,tag,data,crc]);};
+  const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(width,0);ihdr.writeUInt32BE(height,4);ihdr[8]=8;ihdr[9]=2;
+  const scan=Buffer.alloc((width*3+1)*height);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=y*(width*3+1)+1+x*3;scan[i]=22;scan[i+1]=132;scan[i+2]=86;}
+  const logo=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk("IHDR",ihdr),chunk("IDAT",deflateSync(scan)),chunk("IEND",Buffer.alloc(0))]);
+  const form=new FormData();form.append("file",new Blob([logo],{type:"image/png"}),"print-qa-logo.png");
+  const uploaded=await fetch(API+"/v1/businesses/"+businessId+"/logo",{method:"POST",headers:{authorization:"Bearer "+token},body:form});
+  if(!uploaded.ok)throw Error("Print QA logo upload failed: "+uploaded.status);
   const service=(await api("/v1/catalog/items","POST",{
     businessId,name:"Print QA Tailoring",kind:"SERVICE",
     units:[{code:"service",label:"Service",canSell:true,defaultSalePriceMinor:2500}],
@@ -50,6 +63,12 @@ async function fixtures(){
     lines:[{itemId:service,saleUnitCode:"service",quantity:2}],
   },token)).document.id;
   await api("/v1/commercial-documents/"+quote+"/issue","POST",{businessId},token);
+  const proforma=(await api("/v1/commercial-documents","POST",{
+    businessId,branchId,clientRequestId:randomUUID(),kind:"PROFORMA",
+    customerName:"Print QA Proforma Customer",
+    lines:[{itemId:service,saleUnitCode:"service",quantity:2}],
+  },token)).document.id;
+  await api("/v1/commercial-documents/"+proforma+"/issue","POST",{businessId},token);
   const po=(await api("/v1/purchase-orders","POST",{
     businessId,branchId,supplierId:supplier,clientRequestId:randomUUID(),
     lines:[{itemId:product,purchaseUnitCode:"piece",quantity:4,unitCostMinor:260}],
@@ -65,12 +84,25 @@ async function fixtures(){
   if(result?.status!=="APPLIED"||!result.result?.saleId){
     throw new Error("Print fixture sale was not posted: "+JSON.stringify(result));
   }
-  return {sale:result.result.saleId,quote,po};
+  return {sale:result.result.saleId,quote,proforma,po};
 }
-async function checkPrint(page,label,path,selector,needle){
+async function checkPrint(page,label,path,selector,needle,requireLogo=false){
   await page.goto(WEB+path,{waitUntil:"domcontentloaded",timeout:30000});
   await page.locator(selector).waitFor({state:"visible",timeout:30000});
+  if(requireLogo){
+    await page.waitForFunction(()=>{const i=document.querySelector("#tradeos-commercial-document img");return i?.complete&&i.naturalWidth>0;});
+    await page.getByRole("button",{name:"Print document",exact:true}).waitFor({state:"visible"});
+    await page.waitForFunction(()=>!document.querySelector('button[aria-label="Print document"]')?.disabled);
+  }
   await page.emulateMedia({media:"print"});
+  if(requireLogo){
+    const image=page.locator(selector+" img");
+    const header=page.locator(selector+" header");
+    await image.waitFor({state:"visible"});
+    const [i,h]=await Promise.all([image.boundingBox(),header.boundingBox()]);
+    if(!i||!h||i.width<40||i.height<30||Math.abs(i.x+i.width-h.x-h.width)>5||i.y-h.y>20)
+      throw Error("Company logo missing or not top-right in "+label+" print media");
+  }
   await page.evaluate(()=>document.fonts.ready);
   const state=await page.evaluate((selector)=>{
     const node=document.querySelector(selector);
@@ -93,6 +125,8 @@ async function checkPrint(page,label,path,selector,needle){
   const pdf=await page.pdf({printBackground:true,preferCSSPageSize:true});
   if(pdf.byteLength<7000)
     throw new Error("PDF too small for "+label+": "+pdf.byteLength);
+  if(requireLogo&&!/\/Subtype\s*\/Image\b/.test(Buffer.from(pdf).toString("latin1")))
+    throw Error("Printed "+label+" PDF contains no embedded company logo image");
   await writeFile(folder+"/"+label+".pdf",pdf);
   const extracted=spawnSync("pdftotext",["-","-"],{
     input:pdf,encoding:"utf8",timeout:15000,
@@ -120,7 +154,15 @@ try{
   await checkPrint(page,"sale-receipt","/sales/receipt/"+ids.sale,
     "#tos-verified-receipt","Print QA Tailoring");
   await checkPrint(page,"quotation","/documents/"+ids.quote,
-    "#tradeos-commercial-document","Print QA Customer");
+    "#tradeos-commercial-document","Print QA Customer",true);
+  await checkPrint(page,"proforma","/documents/"+ids.proforma,
+    "#tradeos-commercial-document","Print QA Proforma Customer",true);
+  await page.setViewportSize({width:390,height:850});
+  await checkPrint(page,"quotation-mobile","/documents/"+ids.quote,
+    "#tradeos-commercial-document","Print QA Customer",true);
+  await checkPrint(page,"proforma-mobile","/documents/"+ids.proforma,
+    "#tradeos-commercial-document","Print QA Proforma Customer",true);
+  await page.setViewportSize({width:1280,height:900});
   await checkPrint(page,"purchase-order","/purchase-orders/"+ids.po,
     "#tradeos-supplier-po","Print QA Wholesale");
 }finally{

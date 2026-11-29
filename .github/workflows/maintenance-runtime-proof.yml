@@ -1,0 +1,128 @@
+name: Schema 0060 maintenance runtime proof (not deployment)
+on:
+  push:
+    branches: [maintenance/schema-0060-print-logo]
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+concurrency:
+  group: tradeos-maintenance-proof
+  cancel-in-progress: true
+jobs:
+  proof:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: tradeos_ci
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove maintenance source and exact deployed migration inventory
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/maintenance/schema-0060-print-logo
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=46ab0a6856a7214d90653a770705d8f6b5be23e7
+          git merge-base --is-ancestor "$base" HEAD
+          test "$(git rev-parse HEAD:packages/db/migrations)" = c26302f9cff05b16fd46eea6c3452e5a518fdd9c
+          git diff --exit-code "$base" HEAD -- packages/db/migrations pnpm-lock.yaml package.json apps/api/package.json
+          python3 - <<'PY'
+          import subprocess
+          allowed={
+            '.github/workflows/visual-qa.yml',
+            '.github/workflows/maintenance-runtime-proof.yml',
+            'apps/api/src/commercial-documents.ts',
+            'apps/web/app/(workspace)/documents/[documentId]/document.module.css',
+            'apps/web/app/(workspace)/documents/[documentId]/page.tsx',
+            'scripts/qa/verify-print-pages.mjs',
+            'apps/web/next.config.ts','apps/system-admin/next.config.ts',
+            'ops/release/create-ci-artifact-pilot.sh','ops/release/inspect-ci-artifact-pilot.py',
+            'ops/release/rehearse-ci-artifact-pilot.py',
+            *('ops/release/runtime/bin/'+n for n in ['runtime-env.sh','start-api.sh','start-web.sh','start-system-admin.sh']),
+          }
+          actual=set(subprocess.check_output(['git','diff','--name-only','46ab0a6856a7214d90653a770705d8f6b5be23e7','HEAD'],text=True).splitlines())
+          assert actual==allowed,(actual-allowed,allowed-actual)
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - name: Apply exact 0060 schema to isolated PostgreSQL
+        env:
+          PGPASSWORD: tradeos
+        run: |
+          set -euo pipefail
+          test "$(find packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 60
+          for migration in packages/db/migrations/*.sql; do
+            psql -X -h localhost -U tradeos -d tradeos_ci -v ON_ERROR_STOP=1 -f "$migration" >/dev/null
+          done
+      - name: Build maintenance runtime on GitHub only
+        env:
+          TRADEOS_CI_ARTIFACT: '1'
+          TRADEOS_RELEASE_SHA: ${{ github.sha }}
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          pnpm --filter @tradeos/contracts build
+          pnpm --filter @tradeos/domain build
+          pnpm --filter @tradeos/client-core build
+          pnpm --filter @tradeos/api build
+          pnpm --filter @tradeos/web build
+          pnpm --filter @tradeos/system-admin build
+          bash ops/release/create-ci-artifact-pilot.sh "$GITHUB_SHA" "$RUNNER_TEMP/tradeos-maintenance-proof"
+      - name: Bounded extraction and smoke against 0060 schema
+        env:
+          DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+          TRADEOS_HUBTEL_POS_ENABLED: 'false'
+          MEDIA_STORAGE_ROOT: ${{ runner.temp }}/maintenance-proof-media
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/tradeos-rehearsal-maintenance"
+          python3 ops/release/rehearse-ci-artifact-pilot.py "$GITHUB_SHA" "$RUNNER_TEMP/tradeos-maintenance-proof" "$root"
+          node - "$root/manifest.json" "$GITHUB_SHA" <<'NODE'
+          const m=require(process.argv[2]);if(m.sourceCommit!==process.argv[3]||m.deployable!==false||m.type!=='TRADEOS_CI_RUNTIME_ARTIFACT_PILOT')process.exit(1);
+          NODE
+          : > "$RUNNER_TEMP/maintenance-proof.env"
+          export TRADEOS_ENV_FILE="$RUNNER_TEMP/maintenance-proof.env"
+          WEB_PORT=13036 WEB_HOST=127.0.0.1 bash "$root/bin/start-web.sh" > "$RUNNER_TEMP/maintenance-web.log" 2>&1 & web=$!
+          ADMIN_PORT=13038 ADMIN_HOST=127.0.0.1 bash "$root/bin/start-system-admin.sh" > "$RUNNER_TEMP/maintenance-admin.log" 2>&1 & admin=$!
+          PORT=14036 HOST=127.0.0.1 bash "$root/bin/start-api.sh" > "$RUNNER_TEMP/maintenance-api.log" 2>&1 & api=$!
+          trap 'kill "$web" "$admin" "$api" 2>/dev/null || true' EXIT
+          for service in 'web:13036:/' 'admin:13038:/' 'api:14036:/health'; do
+            IFS=: read -r name port route <<< "$service"
+            ready=0
+            for attempt in $(seq 1 30); do
+              status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$port$route" || true)
+              if [[ "$status" =~ ^[23][0-9]{2}$ ]]; then ready=1; break; fi
+              sleep 1
+            done
+            if [[ "$ready" != 1 ]]; then cat "$RUNNER_TEMP/maintenance-$name.log"; exit 1; fi
+            echo "Maintenance smoke $name HTTP $status"
+          done
+          for route in /v1/refunds/settlement-queue /v1/refunds/settlement-evidence-export; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:14036$route")" = 401
+          done
+      - name: Attest nondeployable proof bytes (maintenance ref only)
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/tradeos-maintenance-proof/tradeos-runtime-pilot-${{ github.sha }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tradeos-maintenance-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/tradeos-maintenance-proof/*
+          if-no-files-found: error
+          retention-days: 7

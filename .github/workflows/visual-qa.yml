@@ -68,6 +68,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_qa
           PORT: 4000
+          MEDIA_STORAGE_ROOT: ${{ runner.temp }}/tradeos-print-qa-media
         run: |
           pnpm --filter @tradeos/api dev &
           API_PID=$!
