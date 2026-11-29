@@ -628,6 +628,7 @@ function AuthForm({ tab, onTabChange, onAuthenticated }: AuthFormProps) {
           </div>
 
           <div className="tos-public__form-foot">
+            <a className="tos-public__form-link" href="/near-me">Explore local businesses</a>
             <span>Need help?</span>
             <a className="tos-public__form-link" href="mailto:support@tradeos.africa">Contact support</a>
           </div>

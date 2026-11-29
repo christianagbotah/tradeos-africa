@@ -16,6 +16,11 @@ export type MoreScreenProps = {
   onRefreshCatalog: () => void;
   onGoToNotifications: () => void;
   onGoToQuestions: () => void;
+  onBrowseNearby?:()=>void;
+  onGoToPickupRequests?:()=>void;
+  onGoToDeliveryQuotes?:()=>void;
+  onGoToDeliveryOrders?:()=>void;
+  onGoToDeliveryRoster?:()=>void;
   onGoToWorkspaceSwitch:()=>void;
   onGoToProviders:()=>void;
   onGoToBusinessAdmin:()=>void;
@@ -37,7 +42,7 @@ export function MoreScreen({
   onSync,
   onRefreshCatalog,
   onGoToNotifications,
-  onGoToQuestions,
+  onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryOrders,onGoToDeliveryRoster,
   onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToProviders,onGoToWorkspaceSwitch,
   onLogout,
 }: MoreScreenProps) {
@@ -84,6 +89,14 @@ export function MoreScreen({
         <MenuRow icon="store" label="Suppliers & purchases" accessibilityLabel="Open suppliers and purchases" onPress={onGoToSuppliers} />
         <MenuRow icon="sales" label="Purchase orders" accessibilityLabel="Open purchase orders" onPress={onGoToPurchaseOrders} />
         <MenuRow icon="sales" label="Quotes & proformas" accessibilityLabel="Open quotations and proformas" onPress={onGoToDocuments} />
+      </Card>
+      <Text accessibilityRole="header" style={styles.groupTitle}>Local marketplace</Text>
+      <Card padding="none" variant="flat">
+        {onBrowseNearby?<MenuRow icon="store" label="Explore Near Me" accessibilityLabel="Browse local businesses" onPress={onBrowseNearby} first/>:null}
+        {ready.membership.role==="OWNER"&&onGoToPickupRequests?<MenuRow icon="sales" label="Customer pickup requests" accessibilityLabel="Open customer pickup requests" onPress={onGoToPickupRequests}/>:null}
+        {ready.membership.role==="OWNER"&&onGoToDeliveryOrders?<MenuRow icon="sales" label="Delivery order requests" accessibilityLabel="Open delivery order requests" onPress={onGoToDeliveryOrders}/>:null}
+        {ready.membership.role==="OWNER"&&onGoToDeliveryQuotes?<MenuRow icon="sales" label="Delivery quotations" accessibilityLabel="Open delivery quotations" onPress={onGoToDeliveryQuotes}/>:null}
+        {["OWNER","STAFF"].includes(ready.membership.role)&&onGoToDeliveryRoster?<MenuRow icon="user" label={ready.membership.role==="OWNER"?"Delivery personnel":"My delivery availability"} accessibilityLabel="Open delivery personnel" onPress={onGoToDeliveryRoster}/>:null}
       </Card>
       <Text accessibilityRole="header" style={styles.groupTitle}>Finance &amp; operations</Text>
       <Card padding="none" variant="flat">

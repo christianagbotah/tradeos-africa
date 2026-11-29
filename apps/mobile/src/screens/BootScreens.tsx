@@ -27,10 +27,11 @@ export function LoadingScreen() {
  */
 export function NeedsBusinessScreen({
   snapshot,
-  onLogout,
+  onLogout,onBrowseNearby,
 }: {
   snapshot: MobileAppSnapshot;
   onLogout: () => void;
+  onBrowseNearby?:()=>void;
 }) {
   const user = snapshot.bootstrap?.status === "NEEDS_BUSINESS" ? snapshot.bootstrap.user : null;
   return (
@@ -48,6 +49,7 @@ export function NeedsBusinessScreen({
           Your account does not currently have an active business membership.
           Create or reactivate a business in the web workspace, then return here.
         </Text>
+        {onBrowseNearby?<Button variant="primary" fullWidth accessibilityLabel="Browse local businesses" onPress={onBrowseNearby}>Explore Near Me</Button>:null}
         <Button variant="secondary" fullWidth accessibilityLabel="Sign out" onPress={onLogout}>
           Sign out
         </Button>

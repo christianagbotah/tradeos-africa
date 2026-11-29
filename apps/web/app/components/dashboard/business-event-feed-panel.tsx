@@ -17,6 +17,8 @@ const labels:Record<string,string>={
   RETURN_ACCEPTED:"Return recorded",EXCHANGE_COMPLETED:"Exchange recorded",
   EXCHANGE_PROCESSING:"Exchange under review",CUSTOMER_PAYMENT_RECEIVED:"Customer payment recorded",
   SUPPLIER_PAYMENT_CREATED:"Supplier payment recorded",
+  MARKETPLACE_PICKUP_REQUESTED:"Marketplace pickup requested",MARKETPLACE_PICKUP_ACKNOWLEDGED:"Pickup request acknowledged",
+  MARKETPLACE_PICKUP_DECLINED:"Pickup request declined",MARKETPLACE_PICKUP_CANCELLED:"Pickup request cancelled",MARKETPLACE_PICKUP_STOCK_RESERVED:"Pickup stock held",
 };
 export function BusinessEventFeedPanel(){
   const {session,role,queue}=useWorkspace();

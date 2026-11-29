@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { listStorefrontReviews,reviewStorefront,marketplaceEnabled } from "../marketplace/storefronts.js";
+import {AuthError} from "../auth/security.js";
 import type { DatabasePool } from "../db.js";
 import { passwordRecoveryMailSettings, sendPasswordRecoveryEmail } from "../auth/password-recovery-mail.js";
 import { requestPlatformPasswordReset, confirmPlatformPasswordReset } from "./password-recovery-service.js";
@@ -45,6 +47,18 @@ import {
 const ADMIN_COOKIE = "__Host-tradeos_admin_session";
 
 export function registerPlatformAdminRoutes(app: FastifyInstance, pool: DatabasePool): void {
+  app.get("/api/admin/marketplace/storefronts",async(request,reply)=>{
+    reply.header("Cache-Control","no-store");
+    if(!marketplaceEnabled())return reply.code(404).send({error:"MARKETPLACE_NOT_FOUND"});
+    try{return await listStorefrontReviews(pool,await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie)));}
+    catch(error){if(error instanceof AuthError)return reply.code(error.statusCode).send({error:error.code,message:error.message});return sendAdminError(request,reply,error,"ADMIN_MARKETPLACE_FAILED","Storefront reviews unavailable");}
+  });
+  app.post<{Params:{storefrontId:string}}>("/api/admin/marketplace/storefronts/:storefrontId/review",{bodyLimit:4096},async(request,reply)=>{
+    reply.header("Cache-Control","no-store");
+    if(!marketplaceEnabled())return reply.code(404).send({error:"MARKETPLACE_NOT_FOUND"});
+    try{return await reviewStorefront(pool,await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie)),request.params.storefrontId,request.body);}
+    catch(error){if(error instanceof AuthError)return reply.code(error.statusCode).send({error:error.code,message:error.message});return sendAdminError(request,reply,error,"ADMIN_MARKETPLACE_FAILED","Storefront review unavailable");}
+  });
   app.post<{ Body: { email?: unknown } }>("/api/admin/password/forgot", async (request, reply) => {
     // The administrator link origin is configured separately from merchant UI.
     const settings = passwordRecoveryMailSettings({

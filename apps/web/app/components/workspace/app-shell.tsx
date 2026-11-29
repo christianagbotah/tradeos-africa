@@ -506,6 +506,7 @@ export function AppShell({ children }: AppShellProps) {
 }
 
 function deriveActiveSegment(pathname: string): string {
+  if(pathname==="/marketplace/delivery"||pathname.startsWith("/marketplace/delivery/"))return "marketplace/delivery";
   const match = pathname.match(/^\/([^/]+)/);
   return match?.[1] ?? "dashboard";
 }
