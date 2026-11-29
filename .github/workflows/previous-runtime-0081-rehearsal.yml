@@ -1,0 +1,95 @@
+name: Previous deployed API on exact main 0081 schema (review only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/previous-runtime-0081-rehearsal.yml'
+      - 'packages/db/migrations/**'
+      - 'apps/api/src/migrations/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  previous-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: tradeos_ci
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+      PGPASSWORD: tradeos
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: tradeos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Install candidate migration runner
+        working-directory: candidate
+        run: pnpm --filter @tradeos/api... install --frozen-lockfile
+      - name: Apply exactly the old baseline then expand to 0081
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_ACTIONS" = true
+          test "$DATABASE_URL" = postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+          test "$(git rev-parse HEAD)" = 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
+          test "$(find packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 81
+          test "$(git -C ../previous rev-parse HEAD)" = 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          for f in ../previous/packages/db/migrations/*.sql; do cmp -- "$f" "packages/db/migrations/$(basename "$f")"; done
+          base="$(mktemp -d)"
+          for f in packages/db/migrations/*.sql; do
+            n="$(basename "$f" | cut -c1-4)"
+            if (( 10#$n <= 60 )); then cp "$f" "$base/"; fi
+          done
+          test "$(find "$base" -name '*.sql' | wc -l)" -eq 60
+          pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$base"
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 60
+          pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$(realpath packages/db/migrations)"
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 81
+      - name: Verify pinned previous source and install old dependencies
+        working-directory: previous
+        run: |
+          test "$(git rev-parse HEAD)" = 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          pnpm --filter @tradeos/api... install --frozen-lockfile
+          pnpm --filter @tradeos/contracts build
+      - name: Run the actual previous release API suite on expanded schema
+        working-directory: previous
+        run: pnpm --filter @tradeos/api test
+      - name: Build previous API with its own original source and lockfile
+        working-directory: previous
+        run: pnpm --filter @tradeos/api build
+      - name: Verify old runtime has not altered migration ledger
+        run: |
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 81
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 81
+          echo 'Previous API tested against exact 322f1943 0081 schema using only synthetic CI data. No admission policy changed; no live activation authorized.'
