@@ -285,6 +285,26 @@ describe("gated commercial email delivery",()=>{
       const r=await pool.query<{n:string}>(`SELECT count(*)::text AS n FROM ${table} WHERE business_id=$1`,[scope.businessId]);expect(r.rows[0]!.n).toBe("0");
     }
   }),30000);
+  it("cancels unsent commercial emails with the source document",async()=>withSender(async()=>{
+    const token=await owner("email-cancel@tradeos.test"),scope=await business(token,"Cancelled Email");
+    const item=await service(token,scope.businessId,1200);
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,item),customerEmail:"buyer@example.test"}});
+    expect(created.statusCode,created.body).toBe(201);const root="/v1/commercial-documents/"+created.json().document.id;
+    expect((await app.inject({method:"POST",url:root+"/issue",headers:bearer(token),payload:{businessId:scope.businessId}})).statusCode).toBe(200);
+    const wrong=await app.inject({method:"POST",url:root+"/email-deliveries",headers:bearer(token),payload:{...scope,clientRequestId:randomUUID(),recipientEmail:"wrong@example.test"}});
+    expect(wrong.statusCode).toBe(409);
+    const p=await app.inject({method:"POST",url:root+"/email-deliveries",headers:bearer(token),payload:{...scope,clientRequestId:randomUUID(),recipientEmail:"buyer@example.test"}});
+    expect(p.statusCode,p.body).toBe(201);const d=p.json().delivery;
+    const auth=await app.inject({method:"POST",url:root+"/email-deliveries/"+d.id+"/authorize",headers:bearer(token),payload:{...scope,recipientEmail:"buyer@example.test",pdfSha256:d.pdfSha256,recipientConfirmed:true,consentConfirmed:true}});
+    expect(auth.statusCode,auth.body).toBe(200);
+    const cancelled=await app.inject({method:"POST",url:root+"/cancel",headers:bearer(token),payload:{businessId:scope.businessId}});
+    expect(cancelled.statusCode,cancelled.body).toBe(200);
+    let sends=0;
+    expect(await processCommercialEmailOnce(pool,async()=>{sends++;return {accepted:true,messageId:"unexpected"};})).toBe("EMPTY");
+    expect(sends).toBe(0);
+    const list=await app.inject({method:"GET",url:root+"/email-deliveries?businessId="+scope.businessId+"&branchId="+scope.branchId,headers:bearer(token)});
+    expect(list.json().deliveries[0]).toMatchObject({status:"CANCELLED",lastErrorCode:"DOCUMENT_CANCELLED",deliveryConfirmed:false});
+  }),30000);
   it("requires review after ambiguous SMTP and never resends",async()=>withSender(async()=>{
     const token=await owner("email-uncertain@tradeos.test"),scope=await business(token,"Uncertain Email");
     const item=await service(token,scope.businessId,1200);
