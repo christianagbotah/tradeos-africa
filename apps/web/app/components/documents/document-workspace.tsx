@@ -206,7 +206,7 @@ export function DocumentWorkspace() {
             </select>
           </label>
           <label className={styles.field}>Existing customer
-            <select aria-label="Existing customer" value={customerId} onChange={e=>{setCustomerId(e.target.value);requestId.current=null;}}>
+            <select aria-label="Existing customer" value={customerId} onChange={e=>{if(e.target.value!==customerId){setCustomerName("");setCustomerEmail("");}setCustomerId(e.target.value);requestId.current=null;}}>
               <option value="">Walk-in / new customer</option>
               {customers.filter(c=>c.active).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
