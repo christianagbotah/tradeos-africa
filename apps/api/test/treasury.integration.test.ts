@@ -53,6 +53,30 @@ describe('treasury accounts, transfers and reconciliation',()=>{
   expect((await pool.query('SELECT DISTINCT actor_staff_id FROM money_transfers')).rows).toEqual([{actor_staff_id:f.actor}]);
   expect((await f.sync('same','MONEY_TRANSFER_CREATE',{...payload,destinationAccountId:f.cash})).status).toBe('REJECTED');
  });
+ it('rolls back treasury transfer and interval posting on lost sync acknowledgement',async()=>{
+  const f=await fixture();await withTransaction(pool,c=>recordCashbookEntry(c,f.entry));
+  const transfer={sourceAccountId:f.cash,destinationAccountId:f.bank,amountMinor:300};
+  const day={businessDate:'2026-01-01',openingBalances:[{method:'CASH',countedMinor:1000}]};
+  await pool.query(`CREATE FUNCTION qa_operations_ack_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.client_mutation_id IN ('qa-transfer','qa-day') AND NEW.status='APPLIED' THEN
+    RAISE EXCEPTION 'Synthetic operations acknowledgement failure'; END IF; RETURN NEW; END $$`);
+  try{
+    await pool.query("CREATE TRIGGER qa_operations_ack_failure BEFORE UPDATE ON sync_mutations FOR EACH ROW EXECUTE FUNCTION qa_operations_ack_failure()");
+    expect((await f.sync('qa-transfer','MONEY_TRANSFER_CREATE',transfer)).http).toBe(500);
+    expect((await f.sync('qa-day','OPERATING_DAY_OPEN_CREATE',day)).http).toBe(500);
+    const counts=(await pool.query("SELECT (SELECT count(*)::int FROM money_transfers) AS transfers,(SELECT count(*)::int FROM operating_days) AS days,(SELECT count(*)::int FROM cashbook_entries) AS ledger,(SELECT count(*)::int FROM sync_mutations) AS sync")).rows[0];
+    expect(counts).toEqual({transfers:0,days:0,ledger:1,sync:0});
+  }finally{
+    await pool.query("DROP TRIGGER IF EXISTS qa_operations_ack_failure ON sync_mutations");
+    await pool.query("DROP FUNCTION IF EXISTS qa_operations_ack_failure()");
+  }
+  expect((await f.sync('qa-day','OPERATING_DAY_OPEN_CREATE',day)).status).toBe('APPLIED');
+  expect((await f.sync('qa-transfer','MONEY_TRANSFER_CREATE',transfer)).status).toBe('APPLIED');
+  expect((await f.sync('qa-transfer','MONEY_TRANSFER_CREATE',transfer)).status).toBe('APPLIED');
+  expect(await f.sync('qa-transfer','MONEY_TRANSFER_CREATE',{...transfer,amountMinor:301})).toMatchObject({status:'REJECTED',errorCode:'FINANCIAL_REPLAY_CONFLICT'});
+  expect((await pool.query("SELECT count(*)::int AS n FROM money_transfers")).rows[0].n).toBe(1);
+  expect((await pool.query("SELECT sum(amount_delta_minor)::int AS total FROM cashbook_entries")).rows[0].total).toBe(1000);
+ });
  it('snapshots as of period end, leaves variance unadjusted and resolves exact difference once with authoritative actors',async()=>{
   const f=await fixture();await withTransaction(pool,c=>recordCashbookEntry(c,f.entry));await withTransaction(pool,c=>recordCashbookEntry(c,{...f.entry,idempotencyKey:'later',occurredAt:'2026-02-01T00:00:00Z',amountDeltaMinor:500}));
   const payload={moneyAccountId:f.cash,type:'CASH_COUNT',periodStart:'2026-01-15',periodEnd:'2026-01-31',observedBalanceMinor:1000,actorStaffId:randomUUID()};

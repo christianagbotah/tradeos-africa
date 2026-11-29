@@ -31,7 +31,8 @@ describe("operating days and staff shifts",()=>{
     const f=await fixture();
     const opening={businessDate:"2026-10-06",openingBalances:[{method:"CASH",countedMinor:10000},{method:"MOMO",countedMinor:5000}],actorStaffId:randomUUID(),note:"Opening custody"};
     const day=await f.applied("day-open","OPERATING_DAY_OPEN_CREATE",opening);
-    const shift=await f.applied("shift-open","SHIFT_OPEN_CREATE",{openingBalances:[{method:"CASH",countedMinor:2000}],actorStaffId:randomUUID(),staffId:randomUUID()},"2026-10-06T09:01:00Z");
+    const shiftOpening={openingBalances:[{method:"CASH",countedMinor:2000}],actorStaffId:randomUUID(),staffId:randomUUID()};
+    const shift=await f.applied("shift-open","SHIFT_OPEN_CREATE",shiftOpening,"2026-10-06T09:01:00Z");
     expect((await pool.query(`SELECT COUNT(*) FROM cashbook_entries`)).rows[0].count).toBe("0");
     const initial=(await f.get("current")).json();expect(initial.openShiftCount).toBe(1);expect(initial.operatingDay.balances).toHaveLength(5);
     expect(initial.operatingDay.balances.find((b:any)=>b.method==="CASH").expectedClosingMinor).toBe(10000);
@@ -40,7 +41,8 @@ describe("operating days and staff shifts",()=>{
     expect(initial.operatingDay.openedByStaffId).toBe(f.actor);
     expect(initial.shift.balances.find((b:any)=>b.method==="CASH").expectedClosingMinor).toBe(2000);
     expect((await f.applied("day-open","OPERATING_DAY_OPEN_CREATE",opening)).id).toBe(day.id);
-    expect((await f.applied("shift-open","SHIFT_OPEN_CREATE",{})).id).toBe(shift.id);
+    expect((await f.applied("shift-open","SHIFT_OPEN_CREATE",shiftOpening)).id).toBe(shift.id);
+    expect(await f.sync("shift-open","SHIFT_OPEN_CREATE",{})).toMatchObject({status:"REJECTED",errorCode:"FINANCIAL_REPLAY_CONFLICT"});
     expect((await applyReconciliationMutation(pool,{businessId:f.businessId,branchId:f.branchId,clientMutationId:"day-open",occurredAt:"2026-10-06T09:00:00Z"},{...opening,actorStaffId:f.actor},"OPERATING_DAY_OPEN_CREATE")).idempotentReplay).toBe(true);
     const customerId=(await f.post("/v1/customers",{businessId:f.businessId,name:"Customer",creditLimitMinor:10000})).customer.id;
     const supplierId=(await f.post("/v1/suppliers",{businessId:f.businessId,name:"Supplier"})).supplier.id;

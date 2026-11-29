@@ -45,6 +45,73 @@ function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 }
 
+describe("Public marketplace discovery",()=>{
+ it("never sends a merchant bearer token or cookies and works without a merchant account",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+    seen.push(String(input));
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    expect(init?.credentials).toBe("omit");
+    return jsonResponse(String(input).includes("?")?{storefronts:[],nextCursor:null}:{storefront:{id:"public-id"},units:[],availability:"CONFIRM_WITH_VENDOR",orderingEnabled:false});
+  }) as typeof fetch);
+  await expect(client.searchPublicStorefronts({locality:"Adenta",search:"Waakye"})).resolves.toEqual({storefronts:[],nextCursor:null});
+  await persistence.saveSession(oldSession);
+  await expect(client.getPublicStorefront("public-id")).resolves.toMatchObject({orderingEnabled:false});
+  expect(seen[0]).toContain("locality=Adenta");expect(seen[1]).toContain("/storefronts/public-id");
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+});
+
+describe("Native customer pickup account isolation",()=>{
+ it("uses the verified current account for requests without changing merchant credentials",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);seen.push(url);
+   if(url.endsWith("/v1/marketplace/pickup-capabilities")){
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    return jsonResponse({pickupRequestsEnabled:true});
+   }
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   return jsonResponse({requests:[]});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  expect(await client.pickupCapabilities()).toEqual({pickupRequestsEnabled:true});
+  await expect(client.listPickupRequests("user-1")).resolves.toEqual({requests:[]});
+  await expect(client.listPickupRequests("another-user")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen.filter(x=>x.endsWith("/v1/marketplace/pickup-requests"))).toHaveLength(1);
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+ it("does not replay against another account if the session changes during verification",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input)=>{
+   const url=String(input);seen.push(url);
+   if(url.endsWith("/v1/me")){
+    await persistence.saveSession(newSession);
+    return jsonResponse(mePayload);
+   }
+   throw Error("Changed-account request must not be sent");
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.listPickupRequests("user-1")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(1);
+  expect(await persistence.loadSession()).toEqual(newSession);
+ });
+ it("does not retry a submitted request under a refreshed identity after 401",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input)=>{
+   const url=String(input);seen.push(url);
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   return jsonResponse({error:"ACCESS_REJECTED"},401);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const draft={storefrontId:"store",clientRequestId:"retry-key",currencyCode:"GHS",lines:[{unitId:"unit",quantity:2,expectedPriceMinor:1000}]};
+  await expect(client.submitPickupRequest("user-1",draft)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(2);
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+});
+
 describe("MobileApiClient authentication", () => {
   it("logs in with stable device identity and persists the returned session securely", async () => {
     let body: Record<string, unknown> | null = null;
@@ -224,4 +291,112 @@ describe("MobileApiClient commerce reads", () => {
       "cement & blocks",
     )).resolves.toEqual(expected);
   });
+});
+
+describe("native POS attendant restricted shift-status API",()=>{
+  it("reads only authenticated branch-scoped current status",async()=>{
+    const businessId="11111111-1111-4111-8111-111111111111";
+    const branchId="22222222-2222-4222-8222-222222222222";
+    const fixture={operatingDay:null,shift:null,openShiftCount:0};
+    const fetchImpl=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      expect(String(input)).toBe(
+        "https://tradeos.example/api/mobile/v1/operations/current?businessId="+
+        businessId+"&branchId="+branchId);
+      expect(init?.method).toBe("GET");
+      expect((init?.headers as Record<string,string>).authorization).toBe("Bearer access-old");
+      return jsonResponse(fixture);
+    }) as typeof fetch;
+    const {client,persistence}=harness(fetchImpl);
+    await persistence.saveSession(oldSession);
+    await expect(client.getOwnCashShift(businessId,branchId)).resolves.toEqual(fixture);
+  });
+  it("does not return simulated status if branch access is revoked",async()=>{
+    const fetchImpl=(async()=>jsonResponse({
+      error:"BRANCH_SCOPE_DENIED",message:"Not assigned to this branch",
+    },403)) as typeof fetch;
+    const {client,persistence}=harness(fetchImpl);
+    await persistence.saveSession(oldSession);
+    await expect(client.getOwnCashShift("x","y")).rejects.toMatchObject({
+      statusCode:403,code:"BRANCH_SCOPE_DENIED",
+    });
+  });
+});
+
+
+describe("native delivery roster owner mutation",()=>{
+ const body={expectedRevision:0,vehicleType:"MOTORBIKE" as const,serviceArea:"Madina",enabled:true};
+ it("pins staff reads and roster saves to the verified account and scoped endpoint",async()=>{
+  const calls:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);calls.push(url);
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(url.endsWith("/v1/staff?businessId=business"))return jsonResponse({staff:[]});
+   expect(url).toContain("/v1/marketplace/delivery/roster/staff%2Fid?businessId=business&branchId=branch");
+   expect(init?.method).toBe("PUT");expect(JSON.parse(String(init?.body))).toEqual(body);
+   return jsonResponse({rider:{staffId:"staff/id",revision:1},dispatchEnabled:false});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.deliveryStaff("user-1","business")).resolves.toEqual({staff:[]});
+  await expect(client.saveDeliveryRider("user-1","business","branch","staff/id",body)).resolves.toMatchObject({rider:{revision:1}});
+  expect(calls).toHaveLength(4);
+ });
+ it("does not send a rider save after the active session changes during identity verification",async()=>{
+  const {client,persistence}=harness((async(input)=>{
+   expect(String(input)).toMatch(/\/v1\/me$/);
+   await persistence.saveSession(newSession);return jsonResponse(mePayload);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.saveDeliveryRider("user-1","business","branch","staff",body)).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
+
+
+describe("native delivery quote account binding",()=>{
+ it("uses exact buyer reference and branch-scoped merchant decision with verified identity",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);seen.push(url);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(url.includes("/by-client-request/"))return jsonResponse({quote:null,clientRequestId:"ref/id"});
+   expect(url).toContain("/v1/marketplace/merchant/delivery-quotes/order%2Fid/decision?businessId=business&branchId=branch");
+   expect(init?.method).toBe("POST");expect(JSON.parse(String(init?.body))).toEqual({expectedRevision:1,decision:"QUOTED",deliveryMinor:1250});
+   return jsonResponse({quote:{id:"order/id"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.recoverDeliveryQuote("user-1","ref/id")).resolves.toEqual({quote:null,clientRequestId:"ref/id"});
+  expect(seen[1]).toContain("/by-client-request/ref%2Fid");
+  await expect(client.decideMerchantDeliveryQuote("user-1","business","branch","order/id",{expectedRevision:1,decision:"QUOTED",deliveryMinor:1250})).resolves.toMatchObject({quote:{id:"order/id"}});
+  expect(seen).toHaveLength(4);
+ });
+ it("rejects a changed session before any quote request is sent",async()=>{
+  const {client,persistence}=harness((async(input)=>{expect(String(input)).toMatch(/\/v1\/me$/);await persistence.saveSession(newSession);return jsonResponse(mePayload);}) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.recoverDeliveryQuote("user-1","ref")).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
+
+describe("native delivery order account binding",()=>{
+ const body={quoteId:"quote",expectedQuoteRevision:2,clientRequestId:"ref",currencyCode:"GHS",expectedEstimateMinor:2500,confirmEstimateAndTemporaryHold:true as const};
+ it("pins order submission, recovery and merchant decline to current account and explicit scope",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const url=String(input);seen.push(url);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(url.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(url.includes("/by-client-request/"))return jsonResponse({order:null,clientRequestId:"ref/id"});
+   if(url.endsWith("/v1/marketplace/delivery-order-requests")){expect(init?.method).toBe("POST");expect(JSON.parse(String(init?.body))).toEqual(body);return jsonResponse({order:{id:"order/id"}});}
+   expect(url).toContain("/v1/marketplace/merchant/delivery-order-requests/order%2Fid/decline?businessId=business&branchId=branch");expect(init?.method).toBe("POST");expect(JSON.parse(String(init?.body))).toEqual({expectedRevision:1});return jsonResponse({order:{id:"order/id",state:"DECLINED"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.submitDeliveryOrder("user-1",body)).resolves.toMatchObject({order:{id:"order/id"}});
+  await expect(client.recoverDeliveryOrder("user-1","ref/id")).resolves.toEqual({order:null,clientRequestId:"ref/id"});
+  expect(seen[3]).toContain("/by-client-request/ref%2Fid");
+  await expect(client.declineMerchantDeliveryOrder("user-1","business","branch","order/id",1)).resolves.toMatchObject({order:{state:"DECLINED"}});
+  expect(seen).toHaveLength(6);
+ });
+ it("rejects changed identity before sending any delivery order mutation",async()=>{
+  const {client,persistence}=harness((async(input)=>{expect(String(input)).toMatch(/\/v1\/me$/);await persistence.saveSession(newSession);return jsonResponse(mePayload);}) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.submitDeliveryOrder("user-1",body)).rejects.toBeInstanceOf(SessionExpiredError);
+ });
 });

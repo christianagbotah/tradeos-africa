@@ -6,7 +6,7 @@ import { authenticateAccessToken, AuthError } from "../auth/security.js";
 import { ReportError } from "../reports.js";
 import { buildBusinessBriefing } from "./briefing-service.js";
 import { listBusinessAttention, evaluateBusinessAttention } from "./attention-service.js";
-import { listBusinessActions, generateBusinessActions, transitionBusinessAction, listBusinessActionHistory, BusinessActionError } from "./action-service.js";
+import { listBusinessActions, generateBusinessActions, transitionBusinessAction, listBusinessActionHistory, explainBusinessAction, BusinessActionError } from "./action-service.js";
 import { readMerchantAutomation, configureMerchantAutomation, proposeMerchantAutomation, decideMerchantAutomationRun, MerchantAutomationError } from "./merchant-automation-service.js";
 import { loadInventoryIntelligence, InventoryIntelligenceError, type InventoryPlanningHorizon } from "./inventory-intelligence-service.js";
 import { answerBusinessQuestion, BusinessQuestionError } from "./question-service.js";
@@ -14,6 +14,7 @@ import { unsupportedBranchRanking } from "./question-periods.js";
 import { resolveBusinessFollowUp } from "./question-followups.js";
 import { classifyBusinessQuestion } from "./question-service.js";
 import { listBusinessNotifications, acknowledgeBusinessNotification, BusinessNotificationError } from "./notification-service.js";
+import { listBusinessEventFeed, readInternalFeedDeliveryStatus,listInternalFeedReview,requeueInternalFeedReview } from "../commerce/internal-event-feed.js";
 import type { BusinessNotificationKind } from "@tradeos/contracts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -21,6 +22,52 @@ const BRIEFING_ROLES: readonly BusinessRole[] = ["OWNER", "ADMIN", "MANAGER", "A
 type Query = { businessId?: string; branchId?: string; range?: string };
 
 export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: DatabasePool): void {
+
+  // Real, durable subscriber for canonical outbox events. Owners and
+  // financial managers only; every request is scoped to an active branch.
+  // This endpoint never exposes raw event/provider payloads.
+  app.get<{ Querystring: Query }>(
+    "/v1/intelligence/activity-feed", async (request, reply) => {
+      try {
+        const scope = await notificationScope(
+          pool, request.headers.authorization, request.query,
+        );
+        const result = await listBusinessEventFeed(
+          pool, scope.businessId, scope.branchId,
+        );
+        return reply.header("Cache-Control", "private, no-store, max-age=0").send(result);
+      } catch (error) {
+        return sendBusinessIntelligenceError(
+          request, reply, error, "BUSINESS_ACTIVITY_FEED_READ_FAILED",
+        );
+      }
+    },
+  );
+
+
+  app.get<{ Querystring: Query }>("/v1/intelligence/activity-feed/status", async(request,reply)=>{
+    try{
+      const scope=await notificationScope(pool,request.headers.authorization,request.query);
+      const result=await readInternalFeedDeliveryStatus(pool,scope.businessId,scope.branchId);
+      return reply.header("Cache-Control","private, no-store, max-age=0").send(result);
+    }catch(error){
+      return sendBusinessIntelligenceError(request,reply,error,"BUSINESS_ACTIVITY_STATUS_READ_FAILED");
+    }
+  });
+
+  app.get<{Querystring:Query}>("/v1/intelligence/activity-feed/review",async(request,reply)=>{
+    try{
+      const scope=await ownerAutomationScope(pool,request.headers.authorization,request.query);
+      return reply.header("Cache-Control","private, no-store, max-age=0").send(await listInternalFeedReview(pool,scope));
+    }catch(error){return sendBusinessIntelligenceError(request,reply,error,"EVENT_REVIEW_READ_FAILED");}
+  });
+  app.post<{Querystring:Query;Params:{eventId:string};Body:{reason?:unknown}}>("/v1/intelligence/activity-feed/review/:eventId/requeue",async(request,reply)=>{
+    try{
+      const scope=await ownerAutomationScope(pool,request.headers.authorization,request.query);
+      const eventId=validUuid(request.params.eventId,"eventId");
+      return reply.header("Cache-Control","private, no-store, max-age=0").send(await requeueInternalFeedReview(pool,{...scope,eventId,reason:request.body?.reason}));
+    }catch(error){return sendBusinessIntelligenceError(request,reply,error,"EVENT_REQUEUE_FAILED");}
+  });
 
   app.get<{ Querystring: Query }>("/v1/intelligence/notifications", async (request, reply) => {
     try {
@@ -178,6 +225,19 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
       return sendBusinessIntelligenceError(request, reply, error, "BUSINESS_ACTION_GENERATION_FAILED");
     }
   });
+
+  app.get<{ Params: { actionId: string }; Querystring: Query }>(
+    "/v1/intelligence/actions/:actionId/explanation", async (request, reply) => {
+      try {
+        const { businessId, branchId } = await readAuthorizedScope(pool, request.headers.authorization, request.query);
+        const actionId = validUuid(request.params.actionId, "actionId");
+        const explanation = await explainBusinessAction(pool,businessId,branchId,actionId);
+        return reply.header("Cache-Control","private, no-store, max-age=0").send(explanation);
+      } catch (error) {
+        return sendBusinessIntelligenceError(request,reply,error,"BUSINESS_ACTION_EXPLANATION_FAILED");
+      }
+    },
+  );
 
   app.get<{ Params: { actionId: string }; Querystring: Query }>(
     "/v1/intelligence/actions/:actionId/history", async (request, reply) => {

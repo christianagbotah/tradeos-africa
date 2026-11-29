@@ -17,6 +17,13 @@ export type { MutationResult, SyncPushRequest, SyncResponse };
 
 export const MAX_SYNC_BATCH_SIZE = 100;
 
+// A conflict can describe an operation already posted under its old ID.
+// Reissuing it with a fresh ID would bypass the server replay protection.
+const reconciliationRequiredCodes=new Set(["FINANCIAL_REPLAY_CONFLICT","PURCHASE_REPLAY_CONFLICT","SALE_DEVICE_REPLAY_CONFLICT","SALE_REPLAY_INCOMPLETE","SYNC_INGEST_FAILED","MUTATION_APPLY_FAILED"]);
+export function requiresReconciliationBeforeRetry(result:Pick<MutationResult,"errorCode">):boolean{
+  return typeof result.errorCode==="string"&&reconciliationRequiredCodes.has(result.errorCode);
+}
+
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const branchOptionalMutationTypes = new Set([
@@ -77,6 +84,23 @@ export type FlushOptions = {
 };
 
 export class OfflineMutationQueue {
+  // Bounded process-local evidence, recorded only after the APPLIED result
+  // and durable queue write. Absence from pending is not proof of posting.
+  private readonly acknowledged=new Map<string,{businessId:string;branchId:string|undefined;completedSaleId?:string;completedSaleTotalMinor?:number}>();
+  getCompletedSale(id:string,businessId:string,branchId:string|undefined):{saleId:string;totalMinor:number}|undefined{
+    const evidence=this.acknowledged.get(id);
+    if(evidence?.businessId!==businessId||evidence.branchId!==branchId||
+      !evidence.completedSaleId||evidence.completedSaleTotalMinor===undefined)return undefined;
+    return {saleId:evidence.completedSaleId,totalMinor:evidence.completedSaleTotalMinor};
+  }
+  getCompletedSaleId(id:string,businessId:string,branchId:string|undefined):string|undefined{
+    const evidence=this.acknowledged.get(id);
+    return evidence?.businessId===businessId&&evidence.branchId===branchId?evidence.completedSaleId:undefined;
+  }
+  hasAppliedAcknowledgement(id:string,businessId:string,branchId:string|undefined):boolean{
+    const evidence=this.acknowledged.get(id);
+    return !!evidence&&evidence.businessId===businessId&&evidence.branchId===branchId;
+  }
   private inFlight: Promise<FlushSummary> | null = null;
   private storageMutationChain: Promise<void> = Promise.resolve();
 
@@ -88,7 +112,7 @@ export class OfflineMutationQueue {
   enqueue(mutation: QueuedMutation): Promise<boolean> {
     return this.withStorageMutation(async () => {
       const snapshot = await this.readSnapshot();
-      if (snapshot.pending.some((entry) => entry.clientMutationId === mutation.clientMutationId)) return false;
+      if (this.acknowledged.has(mutation.clientMutationId)||snapshot.pending.some((entry) => entry.clientMutationId === mutation.clientMutationId)||snapshot.failed.some(entry=>entry.mutation.clientMutationId===mutation.clientMutationId)) return false;
       snapshot.pending.push(cloneJson(mutation));
       await this.writeSnapshot(snapshot);
       return true;
@@ -109,6 +133,7 @@ export class OfflineMutationQueue {
       const index = snapshot.failed.findIndex((entry) => entry.mutation.clientMutationId === clientMutationId);
       if (index < 0) return false;
 
+      if(requiresReconciliationBeforeRetry(snapshot.failed[index]!.result))return false;
       const [failed] = snapshot.failed.splice(index, 1);
       const replacement: QueuedMutation = {
         ...failed!.mutation,
@@ -153,7 +178,13 @@ export class OfflineMutationQueue {
     const response = await transport.push({ mutations: batch });
     return this.withStorageMutation(async () => {
       const latestSnapshot = await this.readSnapshot();
-      const resultsById = new Map(response.mutationResults.map((result) => [result.clientMutationId, result]));
+      const resultsById=new Map<string,MutationResult>();
+      const ambiguous=new Set<string>();
+      for(const result of response.mutationResults){
+        if(resultsById.has(result.clientMutationId))ambiguous.add(result.clientMutationId);
+        else resultsById.set(result.clientMutationId,result);
+      }
+      const appliedEvidence:QueuedMutation[]=[];
       const batchIds = new Set(batch.map((mutation) => mutation.clientMutationId));
       let applied = 0;
       let received = 0;
@@ -169,11 +200,11 @@ export class OfflineMutationQueue {
         }
 
         const result = resultsById.get(mutation.clientMutationId);
-        if (!result || result.status === "RECEIVED") {
+        if (!result || ambiguous.has(mutation.clientMutationId)||!["RECEIVED","APPLIED","REJECTED"].includes(result.status)||result.status === "RECEIVED") {
           nextPending.push(mutation);
           received += 1;
         } else if (result.status === "APPLIED") {
-          applied += 1;
+          applied += 1;appliedEvidence.push(mutation);
         } else {
           rejected += 1;
           if (!nextFailed.some((entry) => entry.mutation.clientMutationId === mutation.clientMutationId)) {
@@ -184,6 +215,18 @@ export class OfflineMutationQueue {
 
       const nextSnapshot = { pending: nextPending, failed: nextFailed };
       await this.writeSnapshot(nextSnapshot);
+      for(const m of appliedEvidence){
+        const result=resultsById.get(m.clientMutationId)?.result;
+        const sale=result&&typeof result==="object"&&!Array.isArray(result)?result as Record<string,unknown>:null;
+        const completedSaleId=m.mutationType==="SALE_CREATE"&&sale?.status==="COMPLETED"&&typeof sale.saleId==="string"&&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sale.saleId)?sale.saleId:undefined;
+        const completedSaleTotalMinor=completedSaleId&&typeof sale?.totalMinor==="number"&&
+          Number.isSafeInteger(sale.totalMinor)&&sale.totalMinor>=0?sale.totalMinor:undefined;
+        this.acknowledged.set(m.clientMutationId,{businessId:m.businessId,branchId:m.branchId,
+          ...(completedSaleId?{completedSaleId}:{}),
+          ...(completedSaleTotalMinor!==undefined?{completedSaleTotalMinor}:{})});
+      }
+      while(this.acknowledged.size>1000){const oldest=this.acknowledged.keys().next().value;if(oldest===undefined)break;this.acknowledged.delete(oldest);}
       return {
         ...queueStateFromSnapshot(nextSnapshot, activeBusinessId),
         applied,

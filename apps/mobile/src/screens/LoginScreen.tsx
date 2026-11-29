@@ -14,6 +14,7 @@ export type LoginScreenProps = {
   onIdentifier: (value: string) => void;
   onPassword: (value: string) => void;
   onLogin: () => void;
+  onBrowseNearby?:()=>void;
 };
 
 export function LoginScreen({
@@ -22,7 +23,7 @@ export function LoginScreen({
   password,
   onIdentifier,
   onPassword,
-  onLogin,
+  onLogin,onBrowseNearby,
 }: LoginScreenProps) {
   const canSubmit = identifier.trim().length > 0 && password.length > 0;
   const status = deriveSyncStatus({
@@ -97,6 +98,7 @@ export function LoginScreen({
             Open workspace
           </Button>
 
+          {onBrowseNearby?<Button variant="secondary" fullWidth accessibilityLabel="Browse local businesses" onPress={onBrowseNearby}>Explore Near Me</Button>:null}
           <View style={styles.securityNote}>
             <Text style={styles.securityIcon}>◆</Text>
             <Text style={styles.securityText}>

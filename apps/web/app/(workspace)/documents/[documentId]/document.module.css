@@ -3,6 +3,11 @@
 .actions a{text-decoration:underline;color:inherit}
 .actions button{border:none;background:#193354;color:white;border-radius:8px;padding:12px 19px;font-weight:700;cursor:pointer}
 .document{background:#fff;color:#152235;border:1px solid #dce2e9;border-radius:10px;padding:42px;box-shadow:0 10px 30px #0001;font:14px/1.5 system-ui,sans-serif}
+.brandHeader{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;min-width:0}
+.brandDetails{flex:1;min-width:0;overflow-wrap:anywhere}
+.companyLogo{width:clamp(64px,20vw,140px);height:clamp(48px,12vw,90px);object-fit:contain;object-position:right top;flex-shrink:0}
+.companyLogo[hidden]{display:none}
+@media print{.companyLogo{width:32mm;height:22mm}}
 .header h1{font-size:26px;font-weight:800;line-height:1.2;overflow-wrap:anywhere}
 .header p{font-size:13px;color:#4b5563;margin:4px 0}
 .documentHeading{border-top:2px solid #1b3451;border-bottom:2px solid #1b3451;padding:16px 0;margin:18px 0 8px;display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -34,3 +39,12 @@
   .document table{page-break-inside:auto}
   .document tr{break-inside:avoid;page-break-inside:avoid}
 }
+
+.actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.actions button svg{width:17px;height:17px;flex-shrink:0}
+.actions button:disabled{opacity:.55;cursor:not-allowed}
+.pdfControls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pdfControls label{display:flex;align-items:center;gap:6px;font-size:.85rem}
+.pdfControls select{max-width:180px;padding:8px;border:1px solid #9aa8b9;border-radius:7px;background:var(--tos-surface,#fff);color:var(--tos-text,#152235)}
+.pdfNotice{flex-basis:100%;font-size:.9rem;margin:0;overflow-wrap:anywhere}
+@media(max-width:640px){.pdfControls{width:100%}.actions button{padding:9px 11px}.actions button[aria-label] span{display:none}.pdfControls label{flex:1}.pdfControls select{min-width:0;max-width:100%}}

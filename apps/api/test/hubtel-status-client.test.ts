@@ -43,6 +43,20 @@ describe("Hubtel verified collection status",()=>{
     });
   });
 
+  it("uses independently verified payment method instead of POS preference",()=>{
+    const mobile=verifyHubtelStatusPayload({
+      ...paid,data:{...paid.data,paymentMethod:"mobilemoney"}
+    },expected,"11684");
+    expect(mobile.paymentMethod).toBe("MOMO");
+    const card=verifyHubtelStatusPayload({
+      ...paid,data:{...paid.data,paymentMethod:"card"}
+    },expected,"11684");
+    expect(card.paymentMethod).toBe("CARD");
+    const unknown=verifyHubtelStatusPayload({
+      ...paid,data:{...paid.data,paymentMethod:"unsupported-wallet"}
+    },expected,"11684");
+    expect(unknown.paymentMethod).toBeNull();
+  });
   it("accepts an unpaid status without reporting it as a paid invoice",()=>{
     const unpaid={...paid,data:{...paid.data,status:"Unpaid",amount:null,transactionId:null}};
     const response=verifyHubtelStatusPayload(unpaid,expected,"11684");
@@ -85,10 +99,13 @@ describe("Hubtel verified collection status",()=>{
       .rejects.toMatchObject({code:"HUBTEL_EXPECTED_PAYMENT_INVALID",statusCode:400});
   });
 
-  it("treats 403 IP-allowlist failures, malformed responses and outages as unavailable",async()=>{
+  it("distinguishes 401 credentials/scope and 403 IP or channel failures",async()=>{
+    const auth=client((async()=>new Response("Unauthorized",{status:401})) as typeof fetch);
+    await expect(auth.verifyStatus(expected))
+      .rejects.toMatchObject({code:"HUBTEL_STATUS_AUTH_REJECTED",statusCode:503});
     const denied=client((async()=>new Response("Forbidden",{status:403})) as typeof fetch);
     await expect(denied.verifyStatus(expected))
-      .rejects.toMatchObject({code:"HUBTEL_STATUS_UNAVAILABLE",statusCode:503});
+      .rejects.toMatchObject({code:"HUBTEL_STATUS_ACCESS_DENIED",statusCode:503});
     const offline=client((async()=>{throw new Error("Connection lost");}) as typeof fetch);
     await expect(offline.verifyStatus(expected))
       .rejects.toMatchObject({code:"HUBTEL_STATUS_UNAVAILABLE",statusCode:503});

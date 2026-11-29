@@ -68,6 +68,8 @@ export interface InventoryItem {
   name: string;
   stockUnitCode: string;
   available: number;
+  reservedForPickup?:number;
+  sellableAvailable?:number;
   quarantine: number;
   damaged: number;
   waste: number;
@@ -201,6 +203,7 @@ export function mapInventoryItem(raw: unknown): InventoryItem {
     name: asString(rec.name),
     stockUnitCode: asString(rec.stockUnitCode),
     available: asNumber(rec.available),
+    ...(typeof rec.reservedForPickup==="number"&&typeof rec.sellableAvailable==="number"?{reservedForPickup:asNumber(rec.reservedForPickup),sellableAvailable:asNumber(rec.sellableAvailable)}:{}),
     quarantine: asNumber(rec.quarantine),
     damaged: asNumber(rec.damaged),
     waste: asNumber(rec.waste),
@@ -238,7 +241,7 @@ export function projectSellableItems(
       priceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
-      availableStock: item.trackStock ? (inventoryById.get(item.id)?.available ?? null) : null,
+      availableStock: item.trackStock ? (inventoryById.get(item.id)?.sellableAvailable ?? inventoryById.get(item.id)?.available ?? null) : null,
     })));
 }
 

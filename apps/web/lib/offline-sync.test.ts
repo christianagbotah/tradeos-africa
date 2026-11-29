@@ -250,6 +250,44 @@ describe("WebOfflineQueue access-token recovery", () => {
     expect(queue.sessions.load()?.accessToken).toBe("fresh-access");
   });
 
+  it("never retries a rejected old request using a different cashier on the same device and business",async()=>{
+    installWindow(new FakeLocalStorage());
+    const queue=makeQueue();queue.sessions.save(session("business-a","old-access"));
+    const replacement={...session("business-a","new-access"),staffId:"staff-2",refreshToken:"new-refresh"};
+    const transport=vi.fn(async (_input:unknown,_init?:RequestInit)=>{
+      queue.sessions.save(replacement);
+      return new Response(JSON.stringify({error:"ACCESS_REJECTED"}),{status:401});
+    });
+    vi.stubGlobal("fetch",transport);
+    await expect(queue.authenticatedFetch("/v1/sync",{method:"POST",body:"{}"})).rejects.toThrow("account or workspace changed");
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(queue.sessions.load()).toEqual(replacement);
+  });
+
+  it("does not restore credentials after sign-out or branch switching during refresh",async()=>{
+    for(const change of ["sign-out","branch-switch","account-switch"]){
+      installWindow(new FakeLocalStorage());
+      const queue=makeQueue();const original=session("business-a","old-access");queue.sessions.save(original);
+      let release!:(value:Response)=>void;let started!:()=>void;
+      const refreshStarted=new Promise<void>(resolve=>{started=resolve;});
+      const deferred=new Promise<Response>(resolve=>{release=resolve;});
+      const transport=vi.fn(async (input:unknown,_init?:RequestInit)=>{
+        if(String(input)==="/v1/auth/refresh"){started();return deferred;}
+        return new Response(JSON.stringify({error:"ACCESS_REJECTED"}),{status:401});
+      });
+      vi.stubGlobal("fetch",transport);
+      const pending=queue.authenticatedFetch("/v1/sync",{method:"POST",body:"{}"});
+      await refreshStarted;
+      const replacement=change==="sign-out"?null:change==="branch-switch"?{...original,branchId:"branch-2"}:
+        {...original,staffId:"staff-2",accessToken:"other-access",refreshToken:"other-refresh"};
+      queue.sessions.save(replacement);
+      release(new Response(JSON.stringify({session:{accessToken:"late-access",refreshToken:"late-refresh",clientId:original.clientId}}),{status:200}));
+      await expect(pending).rejects.toThrow("account or workspace changed");
+      expect(queue.sessions.load()).toEqual(replacement);
+      expect(transport).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("shows a friendly session-expired error when the refresh token is also rejected", async () => {
     const storage = new FakeLocalStorage();
     installWindow(storage);
@@ -289,5 +327,63 @@ describe("WebOfflineQueue UI mutation rejection visibility", () => {
     const snapshot = await queue.getSnapshot();
     expect(snapshot.pending).toHaveLength(0);
     expect(snapshot.failed).toHaveLength(1);
+  });
+});
+
+describe("cash charge durable recovery",()=>{
+  const businessId="11111111-1111-4111-8111-111111111111";
+  const branchId="22222222-2222-4222-8222-222222222222";
+  const saleId="33333333-3333-4333-8333-333333333333";
+  function cash(queue:WebOfflineQueue){
+    queue.sessions.save({...session(businessId),branchId});
+    return queue.build({businessId,branchId,mutationType:"SALE_CREATE",
+      payload:{paymentMethod:"CASH",currencyCode:"GHS",lines:[{itemId:"item",saleUnitCode:"piece",quantity:1,expectedUnitPriceMinor:1000}]}});
+  }
+  it("does not transmit cash when durable storage fails",async()=>{
+    const storage=new FakeLocalStorage();installWindow(storage);
+    const queue=makeQueue();const mutation=cash(queue);
+    const transport=vi.fn();vi.stubGlobal("fetch",transport);
+    storage.failQueueWrites=true;
+    await expect(queue.submitDurableCashSale(mutation,true)).rejects.toThrow("Offline mutation persistence failed");
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it("persists before transport; a lost response and restart reuse the original identity and price",async()=>{
+    const storage=new FakeLocalStorage();installWindow(storage);
+    const queue=makeQueue();const mutation=cash(queue);
+    const posted=new Set<string>();const requests:unknown[]=[];
+    vi.stubGlobal("fetch",vi.fn(async (_input:unknown,init?:RequestInit)=>{
+      const m=JSON.parse(String(init?.body)).mutations[0];
+      expect(JSON.parse(storage.getItem("tradeos.web.mutationQueue.v2."+businessId)!).pending[0]).toEqual(m);
+      requests.push(m);
+      if(!posted.has(m.clientMutationId)){
+        posted.add(m.clientMutationId);
+        throw new TypeError("Network response lost after posting");
+      }
+      return new Response(JSON.stringify({mutationResults:[{clientMutationId:m.clientMutationId,status:"APPLIED",
+        result:{saleId,status:"COMPLETED",totalMinor:1000}}]}),{status:200});
+    }));
+    expect(await queue.submitDurableCashSale(mutation,true)).toEqual({status:"pending"});
+    expect((await queue.getSnapshot()).pending).toEqual([mutation]);
+    const restarted=makeQueue();
+    expect((await restarted.getSnapshot()).pending).toEqual([mutation]);
+    expect(await restarted.submitDurableCashSale(mutation,true)).toEqual({status:"completed",saleId,totalMinor:1000});
+    expect(requests).toEqual([mutation,mutation]);
+    expect(posted.size).toBe(1);
+    expect((await restarted.getSnapshot()).pending).toHaveLength(0);
+  });
+  it("does not claim a rejected or incomplete server response as a sale",async()=>{
+    const storage=new FakeLocalStorage();installWindow(storage);
+    const queue=makeQueue();const mutation=cash(queue);
+    vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify({mutationResults:[{
+      clientMutationId:mutation.clientMutationId,status:"REJECTED",errorCode:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"}]}),{status:200})));
+    expect(await queue.submitDurableCashSale(mutation,true)).toEqual({status:"rejected",message:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"});
+    expect((await queue.getSnapshot()).failed).toHaveLength(1);
+  });
+  it("rejects a cash submission in another branch and never sends it",async()=>{
+    const storage=new FakeLocalStorage();installWindow(storage);
+    const queue=makeQueue();const mutation=cash(queue);
+    const transport=vi.fn();vi.stubGlobal("fetch",transport);
+    await expect(queue.submitDurableCashSale({...mutation,branchId:"wrong"},true)).rejects.toThrow("scope");
+    expect(transport).not.toHaveBeenCalled();
   });
 });

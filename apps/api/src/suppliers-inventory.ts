@@ -3,12 +3,14 @@ import { quantityFromUnits, quantityUnits } from "./commerce/valuation.js";
 import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
+import { requireBranchScope } from "./auth/branch-scope.js";
 import type { DatabasePool } from "./db.js";
 import { createSupplier, deleteUnusedSupplier, loadSupplier, SUPPLIER_DELETE_ROLES, SUPPLIER_WRITE_ROLES, SupplierServiceError, updateSupplier } from "./supplier-service.js";
 
 const READ_ROLES: readonly BusinessRole[] = [
   "OWNER", "ADMIN", "MANAGER", "CASHIER", "SALES", "INVENTORY", "ACCOUNTANT", "STAFF", "VIEWER",
 ];
+const POS_STOCK_READ_ROLES: readonly BusinessRole[] = [...READ_ROLES, "POS_ATTENDANT"];
 type SupplierCreateBody = SupplierCreateInput & { businessId: string };
 type SupplierUpdateBody = SupplierUpdateInput & { businessId: string };
 
@@ -117,14 +119,44 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
       const businessId = required(request.query.businessId,"businessId");
       const branchId = required(request.query.branchId,"branchId");
-      await requireBusinessRole(pool,auth,businessId,READ_ROLES);
+      const access = await requireBusinessRole(pool,auth,businessId,POS_STOCK_READ_ROLES);
+      await requireBranchScope(pool,access,branchId);
       await assertBranch(pool,businessId,branchId);
       const query = request.query.query?.trim() ?? "";
+      // POS-only stock search returns item identity and sellable availability.
+      // Do not query or return costs, COGS or quarantine/damaged valuations.
+      if (access.role === "POS_ATTENDANT") {
+        const stock = await pool.query<{
+          id:string;sku:string|null;name:string;stock_unit_code:string;
+          available:string|number;
+        }>(
+          `
+          SELECT ci.id,ci.sku,ci.name,ci.stock_unit_code,
+                 COALESCE(SUM(im.quantity_delta) FILTER
+                   (WHERE im.location_type='AVAILABLE'),0)-marketplace_active_stock_holds(ci.business_id,$2,ci.id,ci.stock_unit_code) AS available
+          FROM catalog_items ci
+          LEFT JOIN inventory_movements im ON im.business_id=ci.business_id
+            AND im.item_id=ci.id AND im.branch_id=$2
+          WHERE ci.business_id=$1 AND ci.is_active=true
+            AND ci.kind='PRODUCT' AND ci.track_stock=true
+            AND ($3='' OR ci.name ILIKE $4 OR COALESCE(ci.sku,'') ILIKE $4)
+          GROUP BY ci.id,ci.sku,ci.name,ci.stock_unit_code,ci.business_id
+          ORDER BY ci.name,ci.id
+        `,
+          [businessId,branchId,query,"%"+query+"%"],
+        );
+        return {
+          items: stock.rows.map(row=>({
+            id:row.id,sku:row.sku,name:row.name,
+            stockUnitCode:row.stock_unit_code,available:Number(row.available),
+          })),
+        };
+      }
       const result = await pool.query<{
         id: string; sku: string | null; name: string; stock_unit_code: string;
         available: string | number; quarantine: string | number; damaged: string | number; waste: string | number;
         latest_stock_unit_cost_minor: string | number | null;
-        inventory_value_minor: string | number;
+        inventory_value_minor: string | number; reserved_for_pickup:string|number;
       }>(
         `SELECT ci.id,ci.sku,ci.name,ci.stock_unit_code,
                 COALESCE(SUM(im.quantity_delta) FILTER (WHERE im.location_type='AVAILABLE'),0) AS available,
@@ -133,7 +165,8 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
                 COALESCE(SUM(im.quantity_delta) FILTER (WHERE im.location_type='WASTE'),0) AS waste,
                 (SELECT v.value_minor / NULLIF(v.quantity,0) FROM inventory_valuations v
                  WHERE v.business_id=ci.business_id AND v.item_id=ci.id AND v.branch_id=$2 AND v.location_type='AVAILABLE') AS latest_stock_unit_cost_minor,
-                COALESCE((SELECT SUM(value_minor) FROM inventory_valuations v WHERE v.business_id=ci.business_id AND v.item_id=ci.id AND v.branch_id=$2),0) AS inventory_value_minor
+                COALESCE((SELECT SUM(value_minor) FROM inventory_valuations v WHERE v.business_id=ci.business_id AND v.item_id=ci.id AND v.branch_id=$2),0) AS inventory_value_minor,
+                marketplace_active_stock_holds(ci.business_id,$2,ci.id,ci.stock_unit_code) AS reserved_for_pickup
          FROM catalog_items ci
          LEFT JOIN inventory_movements im ON im.business_id=ci.business_id AND im.item_id=ci.id AND im.branch_id=$2
          WHERE ci.business_id=$1 AND ci.is_active=true AND ci.kind='PRODUCT' AND ci.track_stock=true
@@ -145,7 +178,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       return {
         items: result.rows.map((row) => ({
           id: row.id,sku: row.sku,name: row.name,stockUnitCode: row.stock_unit_code,
-          available: Number(row.available),quarantine: Number(row.quarantine),damaged: Number(row.damaged),waste: Number(row.waste),
+          available: Number(row.available),...(Number(row.reserved_for_pickup)>0?{reservedForPickup:Number(row.reserved_for_pickup),sellableAvailable:Math.max(0,Number(row.available)-Number(row.reserved_for_pickup))}:{}),quarantine: Number(row.quarantine),damaged: Number(row.damaged),waste: Number(row.waste),
           inventoryValueMinor: Number(row.inventory_value_minor),
           averageStockUnitCostMinor: row.latest_stock_unit_cost_minor === null ? null : Number(row.latest_stock_unit_cost_minor),
           latestStockUnitCostMinor: row.latest_stock_unit_cost_minor === null ? null : Math.round(Number(row.latest_stock_unit_cost_minor)),
@@ -177,7 +210,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
 
       const balanceResult = await pool.query<{
         available: string | number; quarantine: string | number; damaged: string | number; waste: string | number;
-        inventory_value_minor: string | number; latest_stock_unit_cost_minor: string | number | null;
+        inventory_value_minor: string | number; latest_stock_unit_cost_minor: string | number | null; reserved_for_pickup:string|number;
       }>(
         `SELECT
            COALESCE(SUM(im.quantity_delta) FILTER (WHERE im.location_type='AVAILABLE'),0) AS available,
@@ -186,10 +219,11 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
            COALESCE(SUM(im.quantity_delta) FILTER (WHERE im.location_type='WASTE'),0) AS waste,
            COALESCE((SELECT SUM(v.value_minor) FROM inventory_valuations v WHERE v.business_id=$1 AND v.branch_id=$2 AND v.item_id=$3),0) AS inventory_value_minor,
            (SELECT v.value_minor / NULLIF(v.quantity,0) FROM inventory_valuations v
-             WHERE v.business_id=$1 AND v.branch_id=$2 AND v.item_id=$3 AND v.location_type='AVAILABLE') AS latest_stock_unit_cost_minor
+             WHERE v.business_id=$1 AND v.branch_id=$2 AND v.item_id=$3 AND v.location_type='AVAILABLE') AS latest_stock_unit_cost_minor,
+           marketplace_active_stock_holds($1,$2,$3,$4) AS reserved_for_pickup
          FROM inventory_movements im
          WHERE im.business_id=$1 AND im.branch_id=$2 AND im.item_id=$3`,
-        [businessId, branchId, item.id],
+        [businessId, branchId, item.id,item.stock_unit_code],
       );
       const balance = balanceResult.rows[0]!;
 
@@ -209,7 +243,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       return {
         item: {
           id: item.id, sku: item.sku, name: item.name, stockUnitCode: item.stock_unit_code, active: item.is_active,
-          available: Number(balance.available), quarantine: Number(balance.quarantine), damaged: Number(balance.damaged), waste: Number(balance.waste),
+          available: Number(balance.available),...(Number(balance.reserved_for_pickup)>0?{reservedForPickup:Number(balance.reserved_for_pickup),sellableAvailable:Math.max(0,Number(balance.available)-Number(balance.reserved_for_pickup))}:{}), quarantine: Number(balance.quarantine), damaged: Number(balance.damaged), waste: Number(balance.waste),
           inventoryValueMinor: Number(balance.inventory_value_minor),
           averageStockUnitCostMinor: balance.latest_stock_unit_cost_minor === null ? null : Number(balance.latest_stock_unit_cost_minor),
         },

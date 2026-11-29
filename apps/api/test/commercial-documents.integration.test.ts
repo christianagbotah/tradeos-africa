@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
@@ -6,9 +10,10 @@ import { createPool } from "../src/db.js";
 process.env.DATABASE_URL ??= "postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
 const pool=createPool();
 const app=buildApp(pool);
-beforeAll(async()=>{await app.ready();});
+let mediaRoot="";const previousMediaRoot=process.env.MEDIA_STORAGE_ROOT;
+beforeAll(async()=>{mediaRoot=await mkdtemp(join(tmpdir(),"tradeos-commercial-logo-test-"));process.env.MEDIA_STORAGE_ROOT=mediaRoot;await app.ready();});
 beforeEach(async()=>{await pool.query("TRUNCATE TABLE app_users,businesses CASCADE");});
-afterAll(async()=>{await app.close();await pool.end();});
+afterAll(async()=>{await app.close();await pool.end();if(mediaRoot)await rm(mediaRoot,{recursive:true,force:true});if(previousMediaRoot===undefined)delete process.env.MEDIA_STORAGE_ROOT;else process.env.MEDIA_STORAGE_ROOT=previousMediaRoot;});
 
 async function owner(email:string) {
   const r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{
@@ -42,6 +47,35 @@ function payload(scope:{businessId:string;branchId:string},itemId:string,request
 function bearer(token:string){return {authorization:`Bearer ${token}`};}
 
 describe("tenant-scoped commercial quotations and proformas",()=>{
+  it("embeds only the current business-managed logo on all paper formats including WebP",async()=>{
+    const token=await owner("brand-doc@tradeos.test"),scope=await business(token,"Logo Test Business");
+    const other=await owner("brand-other@tradeos.test"),foreign=await business(other,"Other Brand");
+    const upload=async(t:string,b:string,format:"png"|"jpeg"|"webp")=>{
+      const boundary="tradeos-logo-"+randomUUID();
+      const image=await sharp({create:{width:160,height:80,channels:3,background:"#168456"}}).toFormat(format).toBuffer();
+      const mime="image/"+format;
+      const body=Buffer.concat([Buffer.from("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"logo."+format+"\"\r\nContent-Type: "+mime+"\r\n\r\n"),image,Buffer.from("\r\n--"+boundary+"--\r\n")]);
+      const res=await app.inject({method:"POST",url:"/v1/businesses/"+b+"/logo",headers:{...bearer(t),"content-type":"multipart/form-data; boundary="+boundary},payload:body});
+      expect(res.statusCode,res.body).toBe(201);return res.json().media.url as string;
+    };
+    const foreignLogo=await upload(other,foreign.businessId,"png");
+    const itemId=await service(token,scope.businessId,1200);
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,itemId),kind:"PROFORMA"}});
+    expect(created.statusCode,created.body).toBe(201);const doc=created.json().document;
+    const pdf=async(paper:string)=>app.inject({method:"GET",url:"/v1/commercial-documents/"+doc.id+"/pdf?businessId="+scope.businessId+"&branchId="+scope.branchId+"&paper="+paper,headers:bearer(token)});
+    const hasImage=(r:{rawPayload:Buffer})=>/\/Subtype\s*\/Image\b/.test(r.rawPayload.toString("latin1"));
+    expect(hasImage(await pdf("A5"))).toBe(false);
+    for(const format of ["png","jpeg","webp"] as const){
+      await upload(token,scope.businessId,format);
+      for(const paper of ["A5","80mm","58mm"]){
+        const result=await pdf(paper);expect(result.statusCode,result.body).toBe(200);expect(hasImage(result)).toBe(true);
+      }
+    }
+    // Even a legacy profile URL pointing at another business's logo cannot embed it.
+    await pool.query("UPDATE businesses SET logo_url=$2 WHERE id=$1",[scope.businessId,foreignLogo]);
+    expect(hasImage(await pdf("A5"))).toBe(false);
+  },30000);
+
   it("snapshots authoritative catalog prices without stock, sale or cashbook postings",async()=>{
     const token=await owner("quote-one@tradeos.test");
     const scope=await business(token,"Quote Business");
@@ -57,6 +91,10 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
     expect(doc.status).toBe("DRAFT");
     expect(doc.documentNumber).toMatch(/^Q-\d{4}-000001$/);
     expect(doc.totalMinor).toBe(3000);
+    const pdf=await app.inject({method:"GET",url:"/v1/commercial-documents/"+doc.id+"/pdf?businessId="+scope.businessId+"&branchId="+scope.branchId+"&paper=A5",headers:bearer(token)});
+    expect(pdf.statusCode).toBe(200);expect(pdf.headers["content-type"]).toContain("application/pdf");expect(pdf.rawPayload.subarray(0,5).toString()).toBe("%PDF-");
+    const wrongBranch=await app.inject({method:"GET",url:"/v1/commercial-documents/"+doc.id+"/pdf?businessId="+scope.businessId+"&branchId="+randomUUID(),headers:bearer(token)});
+    expect(wrongBranch.statusCode).toBe(404);
     expect(doc.lines).toMatchObject([{itemName:"Service item",lineTotalMinor:3000}]);
     const retry=await app.inject({method:"POST",url:"/v1/commercial-documents",
       headers:bearer(token),payload:request});
@@ -86,6 +124,40 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
       const count=await pool.query<{count:string}>(`SELECT COUNT(*)::text AS count FROM ${table} WHERE business_id=$1`,
         [scope.businessId]);
       expect(Number(count.rows[0]?.count)).toBe(0);
+    }
+  });
+
+  it.each(["QUOTATION","PROFORMA"] as const)("shares only issued, unexpired %s PDFs without changing accounting",async kind=>{
+    const token=await owner("share-"+kind.toLowerCase()+"@tradeos.test");
+    const scope=await business(token,"PDF Sharing");
+    const item=await service(token,scope.businessId,1200);
+    const result=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),
+      payload:{...payload(scope,item),kind,expiresAt:new Date(Date.now()+86400_000).toISOString()}});
+    expect(result.statusCode).toBe(201);
+    const doc=result.json().document;
+    const root="/v1/commercial-documents/"+doc.id;
+    const query="?businessId="+scope.businessId+"&branchId="+scope.branchId+"&purpose=share";
+    const get=async(paper="A5")=>app.inject({method:"GET",url:root+"/pdf"+query+"&paper="+paper,headers:bearer(token)});
+    expect((await get()).statusCode).toBe(409);
+    expect((await app.inject({method:"POST",url:root+"/issue",headers:bearer(token),payload:{businessId:scope.businessId}})).statusCode).toBe(200);
+    for(const paper of ["A5","80mm","58mm"]){
+      const response=await get(paper);
+      expect(response.statusCode).toBe(200);
+      expect(response.rawPayload.subarray(0,5).toString()).toBe("%PDF-");
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.headers["content-disposition"]).toContain(kind);
+    }
+    expect((await get("invalid")).statusCode).toBe(400);
+    expect((await app.inject({method:"GET",url:root+"/pdf"+query})).statusCode).toBe(401);
+    const foreign=await owner("foreign-share-"+kind.toLowerCase()+"@tradeos.test");
+    expect((await app.inject({method:"GET",url:root+"/pdf"+query,headers:bearer(foreign)})).statusCode).toBe(403);
+    await pool.query("UPDATE commercial_documents SET expires_at=now()-interval '1 day' WHERE id=$1",[doc.id]);
+    expect((await get()).statusCode).toBe(409);
+    expect((await app.inject({method:"POST",url:root+"/cancel",headers:bearer(token),payload:{businessId:scope.businessId}})).statusCode).toBe(200);
+    expect((await get()).statusCode).toBe(409);
+    for(const table of ["sales","payments","inventory_movements","cashbook_entries"]){
+      const count=await pool.query<{count:string}>(`SELECT COUNT(*)::text AS count FROM ${table} WHERE business_id=$1`,[scope.businessId]);
+      expect(count.rows[0]!.count).toBe("0");
     }
   });
 
@@ -119,6 +191,35 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
       url:`/v1/commercial-documents/${id}/issue`,headers:bearer(ownerA),
       payload:{businessId:tenantA.businessId}});
     expect(issueAfterCancel.statusCode).toBe(409);
+  });
+
+  it.each(["QUOTATION","PROFORMA"] as const)("edits %s drafts atomically, keeps references and rejects stale or issued edits",async kind=>{
+    const token=await owner("edit-"+kind.toLowerCase()+"@tradeos.test");
+    const scope=await business(token,"Draft editor");
+    const item=await service(token,scope.businessId,1200);
+    const original=await app.inject({method:"POST",url:"/v1/commercial-documents",
+      headers:bearer(token),payload:{...payload(scope,item),kind}});
+    expect(original.statusCode).toBe(201);
+    const doc=original.json().document;
+    const url=`/v1/commercial-documents/${doc.id}`;
+    const edit={...payload(scope,item),kind,expectedUpdatedAt:doc.updatedAt,
+      customerName:"Corrected customer",notes:"Revised terms",
+      lines:[{itemId:item,saleUnitCode:"service",quantity:3}]};
+    const updated=await app.inject({method:"PATCH",url,headers:bearer(token),payload:edit});
+    expect(updated.statusCode).toBe(200);
+    const revised=updated.json().document;
+    expect(revised).toMatchObject({id:doc.id,documentNumber:doc.documentNumber,status:"DRAFT",
+      customerName:"Corrected customer",notes:"Revised terms",totalMinor:3600});
+    expect(revised.lines).toHaveLength(1);
+    expect(revised.lines[0].quantity).toBe(3);
+    expect(revised.updatedAt).not.toBe(doc.updatedAt);
+    const list=await app.inject({method:"GET",url:`/v1/commercial-documents?businessId=${scope.businessId}&branchId=${scope.branchId}`,headers:bearer(token)});
+    expect(list.json().documents[0]).toMatchObject({id:doc.id,totalMinor:3600});
+    expect((await app.inject({method:"PATCH",url,headers:bearer(token),payload:edit})).statusCode).toBe(409);
+    expect((await app.inject({method:"POST",url:url+"/issue",headers:bearer(token),payload:{businessId:scope.businessId}})).statusCode).toBe(200);
+    expect((await app.inject({method:"PATCH",url,headers:bearer(token),payload:{...edit,expectedUpdatedAt:revised.updatedAt}})).statusCode).toBe(409);
+    const audit=await pool.query("SELECT event_type FROM audit_events WHERE entity_id=$1 AND event_type='COMMERCIAL_DOCUMENT_UPDATED'",[doc.id]);
+    expect(audit.rowCount).toBe(1);
   });
 
   it("distinguishes PROFORMA documents and issues sequential unique references",async()=>{

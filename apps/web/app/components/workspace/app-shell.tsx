@@ -45,6 +45,7 @@ export function AppShell({ children }: AppShellProps) {
     contextBusy,
     signOut,
     queue,
+    flushQueue,
     switchBusiness,
     switchBranch,
   } = useWorkspace();
@@ -57,6 +58,7 @@ export function AppShell({ children }: AppShellProps) {
   const moreCloseRef = useRef<HTMLButtonElement>(null);
   const [contextOpen, setContextOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [manualSyncBusy,setManualSyncBusy]=useState(false);
   const [shellFeedback, setShellFeedback] = useState<ShellFeedback>(null);
 
   // Keep the desktop preference per device without coupling it to business access.
@@ -90,7 +92,7 @@ export function AppShell({ children }: AppShellProps) {
     return () => {
       document.body.style.overflow = "";
     };
-  }, [drawerOpen, moreOpen]);
+  }, [drawerOpen, moreOpen, pathname]);
 
   useEffect(() => {
     if (moreOpen) moreCloseRef.current?.focus();
@@ -125,6 +127,7 @@ export function AppShell({ children }: AppShellProps) {
   };
 
   const activeSegment = deriveActiveSegment(pathname);
+  const attendantOnly = role === "POS_ATTENDANT";
   const activeItem = findNavItem(activeSegment);
   const groups = groupedNavItems(role);
   const primary = primaryNavItems(role);
@@ -227,11 +230,11 @@ export function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="tos-sidebar__foot">
-          {queue.pending > 0 || !queue.online ? (
+          {queue.pending > 0 || queue.failed > 0 || !queue.online ? (
             <div className="tos-sidebar__queue" title={queue.online ? `${queue.pending} pending offline changes` : "Offline — changes will sync once online"}>
-              <span className="tos-sidebar__queue-title">{queue.online ? `${queue.pending} pending` : "Offline"}</span>
+              <span className="tos-sidebar__queue-title">{queue.failed > 0 ? `${queue.failed} need review` : queue.online ? `${queue.pending} pending` : "Offline"}</span>
               <span className="tos-sidebar__queue-text">
-                {queue.online ? "Queued offline changes will sync automatically." : "Sales will queue locally and sync when you reconnect."}
+                {queue.failed > 0 ? "Check the original transaction before retrying." : queue.online ? "Queued offline changes will sync automatically." : "Sales will queue locally and sync when you reconnect."}
               </span>
             </div>
           ) : null}
@@ -359,7 +362,12 @@ export function AppShell({ children }: AppShellProps) {
           </div>
 
           {queue.online ? (
-            queue.pending > 0 ? (
+            queue.failed > 0 ? (
+              <span className="tos-topbar__pill tos-topbar__pill--danger" role="status" title="Review original transactions before retrying.">
+                <span className="tos-topbar__pill-dot" />
+                {queue.failed} need review
+              </span>
+            ) : queue.pending > 0 ? (
               <span className="tos-topbar__pill tos-topbar__pill--warning" title={queue.lastError ?? undefined}>
                 <span className="tos-topbar__pill-dot" />
                 {queue.pending} syncing
@@ -400,9 +408,17 @@ export function AppShell({ children }: AppShellProps) {
                     <span>{account?.email ?? account?.phoneE164 ?? "TradeOS account"}</span>
                   </div>
                 </div>
+                <div className="tos-shell-popover__section" aria-label="Synchronization status">
+                  <span className="tos-shell-popover__section-title">Synchronization</span>
+                  <div className="tos-shell-feedback tos-shell-feedback--info" role="status">{queue.pending} pending · {queue.failed} need review</div>
+                  {queue.failed>0?<div className="tos-shell-feedback tos-shell-feedback--error">Check original transactions with your manager before entering them again.</div>:null}
+                  <Button variant="outline" size="sm" block disabled={!queue.online||manualSyncBusy||contextBusy||queue.pending===0} loading={manualSyncBusy} onClick={async()=>{setManualSyncBusy(true);try{await flushQueue();}finally{setManualSyncBusy(false);}}}>Sync pending changes</Button>
+                </div>
+                {!attendantOnly ? <>
                 <Link href="/settings?section=profile" className="tos-account-link" role="menuitem" onClick={() => setAccountOpen(false)}><IconUser />My profile</Link>
                 <Link href="/settings?section=security" className="tos-account-link" role="menuitem" onClick={() => setAccountOpen(false)}><IconShield />Security</Link>
                 <Link href="/settings?section=business" className="tos-account-link" role="menuitem" onClick={() => setAccountOpen(false)}><IconBuilding />Settings</Link>
+                </> : null}
                 <button type="button" className="tos-account-link tos-account-link--danger" role="menuitem" onClick={handleSignOut}>
                   <IconLogout />Sign out
                 </button>
@@ -411,11 +427,27 @@ export function AppShell({ children }: AppShellProps) {
           </div>
         </header>
 
-        <main className="tos-content">{children}</main>
+        <main className="tos-content">{attendantOnly && activeSegment !== "sell" ? (
+          <section className="tos-boundary" role="status">
+            <div className="tos-boundary__panel">
+              <h1 className="tos-boundary__title">Sales-only access</h1>
+              <p className="tos-boundary__text">This attendant account can operate the POS.
+                Ask the owner or manager for permission to use another business module.</p>
+              <Link href="/sell" className="tos-btn tos-btn--primary">Return to POS</Link>
+            </div>
+          </section>
+        ) : children}</main>
 
-        <nav className="tos-bottomnav" aria-label="Primary">
+        <nav className="tos-bottomnav" aria-label="Primary" data-pos-attendant={attendantOnly}>
           <div className="tos-bottomnav__inner">
             {primary.map((item) => <BottomNavLink key={item.id} item={item} active={item.segment === activeSegment} />)}
+            {attendantOnly ? (
+              <button type="button" className="tos-bottomnav__link" onClick={handleSignOut}
+                aria-label="Sign out of POS">
+                <IconLogout className="tos-bottomnav__link-icon" />
+                <span>Sign out</span>
+              </button>
+            ) : (
             <button
               ref={moreTriggerRef}
               type="button"
@@ -430,10 +462,11 @@ export function AppShell({ children }: AppShellProps) {
               <IconMore className="tos-bottomnav__link-icon" />
               <span>More</span>
             </button>
+            )}
           </div>
         </nav>
 
-        {moreOpen ? (
+        {moreOpen && !attendantOnly ? (
           <>
             <div className="tos-sheet-scrim" onClick={dismissMore} aria-hidden="true" />
             <div id="tradeos-more-sheet" className="tos-sheet tos-sheet--more" role="dialog"
@@ -473,6 +506,7 @@ export function AppShell({ children }: AppShellProps) {
 }
 
 function deriveActiveSegment(pathname: string): string {
+  if(pathname==="/marketplace/delivery"||pathname.startsWith("/marketplace/delivery/"))return "marketplace/delivery";
   const match = pathname.match(/^\/([^/]+)/);
   return match?.[1] ?? "dashboard";
 }

@@ -146,3 +146,28 @@ test('staging deployment keeps manual dispatch and supports an explicit main-bra
   assert.equal(fs.existsSync(markerPath), true, 'the explicit staging deployment marker must be tracked');
   assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/, 'deployment job must retain the main-branch guard');
 });
+
+
+test('TradeOS release retention is explicit, and other apps inherit no destructive default', () => {
+  const sample = fs.readFileSync(path.join(repoRoot, 'ops/lightworld-vps/apps/tradeos-africa.staging.conf.example'), 'utf8');
+  const common = fs.readFileSync(path.join(repoRoot, 'ops/lightworld-vps/lib/common.sh'), 'utf8');
+  const deploy = fs.readFileSync(path.join(repoRoot, 'ops/lightworld-vps/libexec/lightworld-deploy'), 'utf8');
+  assert.match(sample, /^RELEASE_RETENTION='active-and-rollback'$/m);
+  assert.match(common, /RELEASE_RETENTION="\$\{RELEASE_RETENTION:-off\}"/);
+  assert.match(deploy, /prune_stale_release_archives "\$sha"/);
+  assert.match(deploy, /verify_configured_health/);
+});
+
+test('signed runtime release covers every main push without weakening activation or disclosure gates', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/runtime-release.yml'), 'utf8');
+  const trigger = workflow.split(/^permissions:/m)[0];
+  assert.match(trigger, /^on:\s*\n  push:\s*\n    branches: \[main\]/m);
+  assert.doesNotMatch(trigger, /^\s+(?:paths|paths-ignore|branches-ignore):/m);
+  assert.doesNotMatch(trigger, /^\s*(?:workflow_dispatch|pull_request):/m);
+  assert.match(workflow, /runs-on: ubuntu-22\.04/);
+  assert.match(workflow, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /uses: actions\/attest@v4/);
+  assert.match(workflow, /github\.event\.repository\.private == true \|\| vars\.TRADEOS_PUBLIC_RUNTIME_RELEASES == 'true'/);
+  assert.match(workflow, /requiresOperatorApproval/);
+  assert.doesNotMatch(workflow, /self-hosted|lightworld-deploy-tradeos-staging|pm2 restart/);
+});

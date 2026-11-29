@@ -32,6 +32,7 @@ export type WorkspaceRole =
   | "ADMIN"
   | "MANAGER"
   | "CASHIER"
+  | "POS_ATTENDANT"
   | "SALES"
   | "INVENTORY"
   | "ACCOUNTANT"
@@ -76,6 +77,7 @@ const WRITE_ROLES: readonly WorkspaceRole[] = [
   "ADMIN",
   "MANAGER",
   "CASHIER",
+  "POS_ATTENDANT",
   "SALES",
   "INVENTORY",
   "ACCOUNTANT",
@@ -98,8 +100,12 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavItem[] = [
   { id: "sell", segment: "sell", label: "Sell (POS)", shortLabel: "Sell", group: "Trade", icon: IconSell, visibleTo: WRITE_ROLES, primary: true },
   { id: "sales", segment: "sales", label: "Sales", shortLabel: "Sales", group: "Trade", icon: IconSales, primary: true },
   { id: "documents", segment: "documents", label: "Quotes & proformas", shortLabel: "Quotes", group: "Trade", icon: IconReceipt },
+  { id: "pricing", segment: "pricing", label: "Prices & approvals",
+    shortLabel: "Pricing", group: "Trade", icon: IconCatalog, visibleTo: WRITE_ROLES },
   { id: "customers", segment: "customers", label: "Customers", shortLabel: "Customers", group: "Master data", icon: IconCustomers, primary: true },
   { id: "catalog", segment: "catalog", label: "Catalog", shortLabel: "Catalog", group: "Master data", icon: IconCatalog },
+  { id: "marketplace", segment: "marketplace", label: "Online storefront", shortLabel: "Storefront", group: "Trade", icon: IconBuilding, visibleTo: ["OWNER"] },
+  { id: "delivery-roster", segment: "marketplace/delivery", label: "Delivery personnel", shortLabel: "Delivery", group: "Trade", icon: IconUsers, visibleTo: ["OWNER","STAFF"] },
   { id: "inventory", segment: "inventory", label: "Inventory", shortLabel: "Stock", group: "Inventory", icon: IconInventory, visibleTo: WRITE_ROLES },
   { id: "returns", segment: "returns", label: "Returns & refunds", shortLabel: "Returns", group: "Trade", icon: IconReturns, visibleTo: MANAGER_ROLES },
   { id: "purchases", segment: "purchases", label: "Purchases & suppliers", shortLabel: "Purchases", group: "Inventory", icon: IconPurchases, visibleTo: MANAGER_ROLES },
@@ -113,6 +119,9 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavItem[] = [
 /** Returns the nav items visible to the given role. */
 export function visibleNavItems(role: WorkspaceRole | null | undefined): readonly WorkspaceNavItem[] {
   if (!role) return [];
+  // SELL is shared with wider WRITE_ROLES; never let this list implicitly
+  // grant attendant access to pricing/inventory or future write modules.
+  if (role === "POS_ATTENDANT") return WORKSPACE_NAV_ITEMS.filter(item=>item.segment==="sell");
   return WORKSPACE_NAV_ITEMS.filter((item) => (item.visibleTo ?? ALL_ROLES).includes(role));
 }
 
@@ -164,6 +173,8 @@ export interface MobileMoreGroup {
 
 export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefined): readonly MobileMoreGroup[] {
   if (!role) return [];
+  // A dedicated POS login must never promote other workspace routes.
+  if (role === "POS_ATTENDANT") return [];
   const secondary = secondaryNavItems(role);
   const linksFor = (segments: readonly string[]) => secondary
     .filter((item) => segments.includes(item.segment))
@@ -183,7 +194,7 @@ export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefine
   ];
 
   return [
-    { id: "stock", title: "Sales & stock", items: linksFor(["documents", "catalog", "inventory", "returns", "purchases", "purchase-orders"]) },
+    { id: "stock", title: "Sales & stock", items: linksFor(["documents", "pricing", "catalog", "marketplace", "marketplace/delivery", "inventory", "returns", "purchases", "purchase-orders"]) },
     { id: "insights", title: "Operations & insights", items: linksFor(["cashbook", "operations", "reports"]) },
     { id: "account", title: "Business & account", items: accountLinks },
   ].filter((group) => group.items.length > 0);

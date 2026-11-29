@@ -10,6 +10,10 @@ import {
 import { withTransaction } from "../db.js";
 import { createCustomerCreditObligation } from "./credit-obligations.js";
 import { requireHubtelPosConnection } from "./hubtel-pos-config.js";
+import {requireHubtelPreference} from "../payment-providers/service.js";
+import {resolveCustomerPrice} from "./price-rules.js";
+import {consumeApprovedDiscount} from "./discount-approvals.js";
+import {assertBranchShiftAtSaleTime} from "../operations/shift-sale-policy.js";
 
 export type PaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "CUSTOMER_CREDIT" | "OTHER";
 
@@ -17,7 +21,10 @@ export interface SaleMutationPayload {
   currencyCode?: string;
   customerId?: string;
   cashierStaffId?: string;
-  lines: Array<{ itemId: string; quantity: number; saleUnitCode?: string; saleUnit?: string }>;
+  cashierMembershipId?: string;
+  lines: Array<{ itemId: string; quantity: number; saleUnitCode?: string;
+    saleUnit?: string; priceApprovalId?: string;
+    expectedUnitPriceMinor?: number }>;
   payments?: Array<{ method: PaymentMethod; amountMinor: number; moneyAccountId?: string; providerReference?: string }>;
   paymentMethod?: PaymentMethod;
   paymentProvider?: "HUBTEL";
@@ -90,10 +97,14 @@ export async function applySaleMutationInTransaction(
       throw new SaleMutationError("Unsupported payment provider","SALE_PAYMENT_PROVIDER_INVALID");
     }
     if(hubtel) {
-      if(payload.paymentMethod!=="MOMO"||payload.payments?.length||options.settlePayments===false) {
-        throw new SaleMutationError("Hubtel requires a single full-amount MoMo payment",
+      if(!["MOMO","CARD"].includes(payload.paymentMethod??"")||
+         payload.payments?.length||options.settlePayments===false) {
+        throw new SaleMutationError("Hubtel requires a single full-amount electronic payment",
           "SALE_HUBTEL_PAYMENT_INVALID");
       }
+      // Switching preferred gateway must not silently fall back to Hubtel
+      // for NEW sales. Existing pending Hubtel attempts still reconcile.
+      await requireHubtelPreference(client,context.businessId);
       await requireHubtelPosConnection(client,context.businessId);
     }
 
@@ -105,6 +116,13 @@ export async function applySaleMutationInTransaction(
     );
     const businessCurrency = branch.rows[0]?.currency_code;
     if (!businessCurrency) throw new SaleMutationError("Branch was not found for this business", "BRANCH_NOT_FOUND");
+
+    // Strict shift policy is opt-in per branch and evaluated as-of the
+    // original offline sale timestamp, before any economic writes.
+    await assertBranchShiftAtSaleTime(client,{
+      businessId:context.businessId,branchId:context.branchId,
+      cashierStaffId:payload.cashierStaffId,occurredAt:context.occurredAt,
+    });
 
     const currencyCode = (payload.currencyCode ?? businessCurrency).toUpperCase();
     if (!/^[A-Z]{3}$/.test(currencyCode)) throw new SaleMutationError("Currency must be a three-letter code");
@@ -155,9 +173,29 @@ export async function applySaleMutationInTransaction(
       if (!saleUnitCode) throw new SaleMutationError("Each sale line needs a sale unit");
 
       const item = await loadItem(client, context.businessId, requested.itemId, saleUnitCode);
-      const unitNetMinor = Number(item.default_sale_price_minor);
-      if (!Number.isSafeInteger(unitNetMinor) || unitNetMinor < 0) {
+      const catalogMinor = Number(item.default_sale_price_minor);
+      if (!Number.isSafeInteger(catalogMinor) || catalogMinor < 0) {
         throw new SaleMutationError(`${item.name} has no valid price for ${saleUnitCode}`, "PRICE_NOT_CONFIGURED");
+      }
+      const effective=await resolveCustomerPrice(client,{
+        businessId:context.businessId,customerId:payload.customerId??null,
+        itemId:item.id,unitCode:saleUnitCode,catalogMinor});
+      let unitNetMinor=effective.unitPriceMinor;
+      if(requested.priceApprovalId){
+        unitNetMinor=await consumeApprovedDiscount(client,{
+          businessId:context.businessId,branchId:context.branchId,
+          customerId:payload.customerId??null,
+          cashierMembershipId:payload.cashierMembershipId,
+          itemId:item.id,unitCode:saleUnitCode,quantity:requested.quantity,
+          basePriceMinor:effective.unitPriceMinor,
+          approvalId:requested.priceApprovalId,saleId});
+      }
+      if(requested.expectedUnitPriceMinor!==undefined &&
+        (!Number.isSafeInteger(requested.expectedUnitPriceMinor)||
+          requested.expectedUnitPriceMinor!==unitNetMinor)){
+        throw new SaleMutationError(
+          "The selling price changed. Review the cart and confirm again.",
+          "SALE_PRICE_CHANGED_REVIEW_REQUIRED");
       }
 
       // Tax remains separate; physical products snapshot the branch moving-average cost.
@@ -168,6 +206,14 @@ export async function applySaleMutationInTransaction(
       const lineTotalMinor = safeMinor(lineNetMinor + lineTaxMinor);
       const stockQuantity = await stockQuantityForSale(client, item, requested.quantity, saleUnitCode);
 
+      // Check physical availability under the existing catalog row locks before
+      // valuation. A genuine stock shortage is a domain rejection; a valuation
+      // inconsistency must not be mislabeled as an ordinary shortage.
+      if(item.kind==="PRODUCT"&&item.track_stock&&stockQuantity!==null){
+        if(!item.stock_unit_code)throw new SaleMutationError(`${item.name} has invalid stock configuration`);
+        await assertStockAvailable(client,{businessId:context.businessId,branchId:context.branchId,itemId:item.id,
+          itemName:item.name,unit:item.stock_unit_code,quantity:stockQuantity});
+      }
       let lineCostMinor = item.kind === "PRODUCT" && item.track_stock && stockQuantity !== null
         ? await consumeValuation(client, context, item.id, stockQuantity) : 0;
       let unitCostMinor = proportionalMinor(lineCostMinor, 1, requested.quantity);
@@ -188,7 +234,7 @@ export async function applySaleMutationInTransaction(
 
       if (item.kind === "PRODUCT" && item.track_stock) {
         if (!item.stock_unit_code || stockQuantity === null) throw new SaleMutationError(`${item.name} has invalid stock configuration`);
-        await consumeStock(client, {
+        const stockMovementId = await consumeStock(client, {
           businessId: context.businessId,
           branchId: context.branchId,
           itemId: item.id,
@@ -200,6 +246,11 @@ export async function applySaleMutationInTransaction(
           actorStaffId: payload.cashierStaffId ?? null,
           idempotencyKey: `${context.clientMutationId}:sale:${index}`,
           occurredAt: context.occurredAt,
+        });
+        await recordStockConsumptionCost(client, context, {
+          saleLineId, movementId: stockMovementId,
+          itemId: item.id, stockUnitCode: item.stock_unit_code,
+          quantity: stockQuantity, consumedCostMinor: lineCostMinor,
         });
       }
 
@@ -369,9 +420,9 @@ interface StockUse {
   actorStaffId: string | null; idempotencyKey: string; occurredAt: string;
 }
 
-async function consumeStock(client: DatabaseClient, input: StockUse): Promise<void> {
+async function assertStockAvailable(client:DatabaseClient,input:Pick<StockUse,"businessId"|"branchId"|"itemId"|"itemName"|"unit"|"quantity">):Promise<void> {
   const balance = await client.query<{ quantity: string | number }>(
-    `SELECT COALESCE(SUM(quantity_delta),0) AS quantity FROM inventory_movements
+    `SELECT COALESCE(SUM(quantity_delta),0)-marketplace_active_stock_holds($1,$2,$3,$4) AS quantity FROM inventory_movements
      WHERE business_id=$1 AND branch_id=$2 AND item_id=$3 AND stock_unit_code=$4 AND location_type='AVAILABLE'`,
     [input.businessId, input.branchId, input.itemId, input.unit],
   );
@@ -379,13 +430,44 @@ async function consumeStock(client: DatabaseClient, input: StockUse): Promise<vo
   if (available + Number.EPSILON < input.quantity) {
     throw new SaleMutationError(`${input.itemName} has ${available} ${input.unit}; ${input.quantity} is required`, "INSUFFICIENT_STOCK");
   }
-  await client.query(
+}
+
+async function consumeStock(client: DatabaseClient, input: StockUse): Promise<string> {
+  await assertStockAvailable(client,input);
+  const result = await client.query<{ id: string }>(
     `INSERT INTO inventory_movements (
        business_id,branch_id,item_id,stock_unit_code,quantity_delta,location_type,reason,
        reference_type,reference_id,actor_staff_id,idempotency_key,occurred_at
-     ) VALUES ($1,$2,$3,$4,$5,'AVAILABLE',$6,'SALE_LINE',$7,$8,$9,$10)`,
+     ) VALUES ($1,$2,$3,$4,$5,'AVAILABLE',$6,'SALE_LINE',$7,$8,$9,$10) RETURNING id`,
     [input.businessId,input.branchId,input.itemId,input.unit,-input.quantity,input.reason,input.referenceId,input.actorStaffId,input.idempotencyKey,input.occurredAt],
   );
+  if (!result.rows[0]) throw new SaleMutationError(
+    "Stock movement could not be journaled", "SALE_STOCK_JOURNAL_FAILED");
+  return result.rows[0].id;
+}
+
+/** Store immutable historical cost alongside the precise original consumption.
+ * Refund or cancellation workflows must post separate compensating journals. */
+async function recordStockConsumptionCost(
+  client: DatabaseClient,
+  context: SaleMutationContext,
+  entry: {
+    saleLineId: string; movementId: string; itemId: string;
+    stockUnitCode: string; quantity: number; consumedCostMinor: number;
+  },
+): Promise<void> {
+  safeMinor(entry.consumedCostMinor);
+  const cost = await client.query<{ id: string }>(
+    `INSERT INTO sale_stock_cost_allocations (
+       business_id,branch_id,sale_line_id,inventory_movement_id,
+       item_id,stock_unit_code,consumed_quantity,consumed_cost_minor
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [context.businessId, context.branchId, entry.saleLineId,
+      entry.movementId, entry.itemId, entry.stockUnitCode,
+      entry.quantity, entry.consumedCostMinor],
+  );
+  if (!cost.rows[0]) throw new SaleMutationError(
+    "Original stock cost could not be journaled", "SALE_STOCK_COST_JOURNAL_FAILED");
 }
 
 async function consumeDefinition(
@@ -445,17 +527,24 @@ async function consumeDefinition(
   for (let index = 0; index < plan.length; index += 1) {
     const component = plan[index]!;
     const row = components.rows[index]!;
+    await assertStockAvailable(client,{businessId:context.businessId,branchId:context.branchId,itemId:component.componentProductId,
+      itemName:row.component_name,unit:component.stockUnitId,quantity:component.totalPlannedQuantity});
     const componentCost = await consumeValuation(
       client, context, component.componentProductId, component.totalPlannedQuantity,
     );
     componentCostMinor = safeMinor(componentCostMinor + componentCost);
-    await consumeStock(client, {
+    const componentMovementId = await consumeStock(client, {
       businessId: context.businessId, branchId: context.branchId, itemId: component.componentProductId,
       itemName: row.component_name, unit: component.stockUnitId, quantity: component.totalPlannedQuantity,
       reason: item.kind === "SERVICE" ? "SERVICE_CONSUMPTION" : "RECIPE_CONSUMPTION",
       referenceId: saleLineId, actorStaffId,
       idempotencyKey: `${context.clientMutationId}:consume:${lineIndex}:${index}`,
       occurredAt: context.occurredAt,
+    });
+    await recordStockConsumptionCost(client, context, {
+      saleLineId, movementId: componentMovementId,
+      itemId: component.componentProductId, stockUnitCode: component.stockUnitId,
+      quantity: component.totalPlannedQuantity, consumedCostMinor: componentCost,
     });
   }
   return componentCostMinor;

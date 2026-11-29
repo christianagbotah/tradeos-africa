@@ -7,6 +7,7 @@ import {
 } from "./hubtel-pos-config.js";
 import { HubtelCheckoutClient } from "../platform-admin/hubtel-checkout-client.js";
 import { HubtelStatusClient } from "../platform-admin/hubtel-status-client.js";
+import {selectedGateway,requireHubtelPreference} from "../payment-providers/service.js";
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type SaleRow={id:string;business_id:string;branch_id:string;status:string;
@@ -18,7 +19,9 @@ type AttemptRow={id:string;business_id:string;branch_id:string;sale_id:string;
   payment_id:string;client_reference:string;merchant_collection_account:string;
   expected_amount_minor:string;state:string;checkout_id:string|null;
   checkout_url:string|null;checkout_direct_url:string|null;
-  verified_provider_transaction_id:string|null};
+  verified_provider_transaction_id:string|null;
+  credential_source:"PLATFORM_ALIAS"|"MERCHANT_VAULT";
+  merchant_credential_revision:number|null};
 
 export interface SaleHubtelCheckout {
   attemptId:string;saleId:string;state:string;
@@ -30,8 +33,15 @@ export interface SaleHubtelVerification {
 }
 function requireId(id:string){if(!UUID.test(id))posFail("Invalid sale identifier.","HUBTEL_POS_ID_INVALID");}
 export async function getHubtelPosReadiness(pool:DatabasePool,businessId:string){
-  return {businessId,enabled:(await hubtelPosConnection(pool,businessId))!==null,
-    notice:"Hubtel sales payments require a separately verified merchant collection account. A checkout request is never proof of payment."};
+  const [connection,preferred]=await Promise.all([
+    hubtelPosConnection(pool,businessId),selectedGateway(pool,businessId)]);
+  return {businessId,enabled:connection!==null && preferred==="HUBTEL",
+    existingCheckoutEnabled:connection!==null,
+    preferredProvider:preferred,
+    notice:preferred!=="HUBTEL"?
+      "This business selected "+preferred+". New Hubtel sales are blocked. "+
+      "Earlier Hubtel payments may still be verified.":
+      "Hubtel needs verified merchant collection access. A checkout link is never proof of payment."};
 }
 async function saleAndPayment(pool:Pick<DatabasePool,"query">|Pick<DatabaseClient,"query">,
   businessId:string,saleId:string){
@@ -50,10 +60,11 @@ function assertSaleReady(s:SaleRow,payments:PaymentRow[]){
   if(s.status!=="OPEN"||s.currency_code!=="GHS"||
       !Number.isSafeInteger(Number(s.total_minor))||Number(s.total_minor)<=0||
       payments.length!==1||payments[0]?.status!=="PENDING"||
-      payments[0]?.method!=="MOMO"||payments[0]?.currency_code!=="GHS"||
+      !["MOMO","CARD"].includes(payments[0]?.method??"")||
+      payments[0]?.currency_code!=="GHS"||
       payments[0]?.branch_id!==s.branch_id||
       payments[0]?.amount_minor!==s.total_minor) {
-    posFail("Only a valid unsettled Hubtel MoMo sale can create a checkout.",
+    posFail("Only a valid unsettled Hubtel electronic sale can create a checkout.",
       "HUBTEL_POS_SALE_NOT_COLLECTIBLE",409);
   }
 }
@@ -69,7 +80,7 @@ async function findAttempt(pool:Pick<DatabasePool,"query">|Pick<DatabaseClient,"
   const r=await pool.query<AttemptRow>(
     "SELECT id,business_id,branch_id,sale_id,payment_id,client_reference,"+
     "merchant_collection_account,expected_amount_minor::text,state,checkout_id,"+
-    "checkout_url,checkout_direct_url,verified_provider_transaction_id "+
+    "checkout_url,checkout_direct_url,verified_provider_transaction_id,credential_source,merchant_credential_revision "+
     "FROM hubtel_sale_checkout_attempts WHERE business_id=$1 AND sale_id=$2",
     [businessId,saleId]);
   return r.rows[0]??null;
@@ -92,10 +103,16 @@ export async function startSaleHubtelCheckout(
   try{
     await connection.query("SELECT pg_advisory_lock(hashtext($1),hashtext($2))",
       ["HUBTEL_POS_SALE",lockKey]);locked=true;
-    const config=await requireHubtelPosConnection(connection,input.businessId);
-    const {sale,payments}=await saleAndPayment(connection,input.businessId,input.saleId);
     const attempt=await findAttempt(connection,input.businessId,input.saleId);
+    const config=await requireHubtelPosConnection(
+      connection,input.businessId,attempt?.credential_source??"AUTO");
+    const {sale,payments}=await saleAndPayment(connection,input.businessId,input.saleId);
     if(attempt){
+      if(attempt.credential_source!==config.credentialSource||
+        attempt.merchant_credential_revision!==config.merchantCredentialRevision)
+        posFail("Original Hubtel checkout credentials changed. "+
+          "Reconcile the existing payment with its original provider.",
+          "HUBTEL_POS_CREDENTIAL_PROVENANCE_MISMATCH",409);
       if(attempt.merchant_collection_account!==config.collectionAccount)
         posFail("Merchant account changed; checkout needs manual review.",
           "HUBTEL_POS_ACCOUNT_MISMATCH",409);
@@ -104,18 +121,32 @@ export async function startSaleHubtelCheckout(
       posFail("Prior payment checkout may already exist at Hubtel. Contact support before retrying.",
         "HUBTEL_POS_REVIEW_REQUIRED",409);
     }
+    const anotherGateway=(await connection.query<{id:string}>(
+      "SELECT id FROM gateway_collection_attempts "+
+      "WHERE business_id=$1 AND sale_id=$2",
+      [input.businessId,input.saleId])).rows[0];
+    if(anotherGateway)
+      posFail("This sale belongs to a prior gateway attempt. Reconcile it "+
+        "with its original provider before starting Hubtel.",
+        "HUBTEL_POS_EXISTING_GLOBAL_GATEWAY_ATTEMPT",409);
+    // Selecting another payment provider blocks all NEW Hubtel checkout
+    // initiation, including a direct API call. An existing attempt above
+    // retains its original Hubtel provider for independent reconciliation.
+    await requireHubtelPreference(connection,input.businessId);
     assertSaleReady(sale,payments);
     const reference="TSP-"+randomBytes(12).toString("hex");
     const row=(await connection.query<AttemptRow>(
       "INSERT INTO hubtel_sale_checkout_attempts "+
       "(business_id,branch_id,sale_id,payment_id,client_request_id,client_reference,"+
-      "merchant_collection_account,expected_amount_minor,currency_code) "+
-      "VALUES($1,$2,$3,$4,$5,$6,$7,$8,'GHS') "+
+      "merchant_collection_account,expected_amount_minor,currency_code,"+
+      "credential_source,merchant_credential_revision) "+
+      "VALUES($1,$2,$3,$4,$5,$6,$7,$8,'GHS',$9,$10) "+
       "RETURNING id,business_id,branch_id,sale_id,payment_id,client_reference,"+
       "merchant_collection_account,expected_amount_minor::text,state,checkout_id,"+
-      "checkout_url,checkout_direct_url,verified_provider_transaction_id",
+      "checkout_url,checkout_direct_url,verified_provider_transaction_id,credential_source,merchant_credential_revision",
       [input.businessId,sale.branch_id,sale.id,payments[0]!.id,input.clientRequestId,
-        reference,config.collectionAccount,sale.total_minor])).rows[0]!;
+        reference,config.collectionAccount,sale.total_minor,
+        config.credentialSource,config.merchantCredentialRevision])).rows[0]!;
     const origin=hubtelPosPublicOrigin();
     const checkout=await new HubtelCheckoutClient({
       apiId:config.apiId,apiKey:config.apiKey,
@@ -132,7 +163,7 @@ export async function startSaleHubtelCheckout(
       "checkout_url=$3,checkout_direct_url=$4,updated_at=now() WHERE id=$1 "+
       "RETURNING id,business_id,branch_id,sale_id,payment_id,client_reference,"+
       "merchant_collection_account,expected_amount_minor::text,state,checkout_id,"+
-      "checkout_url,checkout_direct_url,verified_provider_transaction_id",
+      "checkout_url,checkout_direct_url,verified_provider_transaction_id,credential_source,merchant_credential_revision",
       [row.id,checkout.checkoutId,checkout.checkoutUrl,checkout.checkoutDirectUrl],
     );
     return asCheckout(updated.rows[0]!);
@@ -147,9 +178,15 @@ export async function verifySaleHubtelCheckout(
   pool:DatabasePool,input:{businessId:string;saleId:string},
 ):Promise<SaleHubtelVerification>{
   requireId(input.businessId);requireId(input.saleId);
-  const config=await requireHubtelPosConnection(pool,input.businessId);
   const attempt=await findAttempt(pool,input.businessId,input.saleId);
   if(!attempt)posFail("Hubtel checkout was not found.","HUBTEL_POS_CHECKOUT_NOT_FOUND",404);
+  const config=await requireHubtelPosConnection(
+    pool,input.businessId,attempt.credential_source);
+  if(config.credentialSource!==attempt.credential_source||
+     config.merchantCredentialRevision!==attempt.merchant_credential_revision)
+    posFail("Original Hubtel credential authorization has changed. "+
+      "Payment requires manual reconciliation with the original provider.",
+      "HUBTEL_POS_CREDENTIAL_PROVENANCE_MISMATCH",409);
   if(attempt.merchant_collection_account!==config.collectionAccount)
     posFail("Hubtel checkout account mismatch.","HUBTEL_POS_ACCOUNT_MISMATCH",409);
   if(!["READY","PENDING_VERIFICATION","RECONCILED","REVIEW_REQUIRED"].includes(attempt.state))
@@ -187,17 +224,24 @@ export async function verifySaleHubtelCheckout(
     const current=(await tx.query<AttemptRow>(
       "SELECT id,business_id,branch_id,sale_id,payment_id,client_reference,"+
       "merchant_collection_account,expected_amount_minor::text,state,checkout_id,"+
-      "checkout_url,checkout_direct_url,verified_provider_transaction_id "+
+      "checkout_url,checkout_direct_url,verified_provider_transaction_id,credential_source,merchant_credential_revision "+
       "FROM hubtel_sale_checkout_attempts WHERE id=$1 AND business_id=$2 FOR UPDATE",
       [attempt.id,input.businessId])).rows[0];
     if(!sale||!payment||!current||current.payment_id!==payment.id||
        payment.sale_id!==sale.id||current.client_reference!==verified.clientReference||
        current.merchant_collection_account!==config.collectionAccount||
+       current.credential_source!==config.credentialSource||
+       current.merchant_credential_revision!==config.merchantCredentialRevision||
        Number(current.expected_amount_minor)!==Number(payment.amount_minor)||
        Number(payment.amount_minor)!==Number(sale.total_minor)||
        payment.branch_id!==sale.branch_id||sale.currency_code!=="GHS"){
       posFail("Hubtel verification does not match the owning sale.",
         "HUBTEL_POS_PAYMENT_MISMATCH",409);
+    }
+    if(!verified.paymentMethod||verified.paymentMethod!==payment.method){
+      posFail("Hubtel returned a different or unverified electronic payment method. "+
+        "Manual review required; no paid receipt was posted.",
+        "HUBTEL_POS_PAYMENT_METHOD_MISMATCH",409);
     }
     if(current.state==="RECONCILED"){
       if(current.verified_provider_transaction_id!==verified.transactionId||
@@ -219,7 +263,8 @@ export async function verifySaleHubtelCheckout(
     );
     await recordCashbookEntry(tx,{
       businessId:input.businessId,branchId:sale.branch_id,
-      currencyCode:"GHS",method:"MOMO",amountDeltaMinor:Number(payment.amount_minor),
+      currencyCode:"GHS",method:verified.paymentMethod,
+      amountDeltaMinor:Number(payment.amount_minor),
       entryType:"SALE_RECEIPT",sourceType:"PAYMENT",sourceId:payment.id,
       actorStaffId:sale.cashier_staff_id,idempotencyKey:"sale-payment:"+payment.id,
       occurredAt,

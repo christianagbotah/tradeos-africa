@@ -1,30 +1,49 @@
 import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { AndroidUpdatePanel } from "../components/AndroidUpdatePanel";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card, HeroCard } from "../components/Card";
 import { Icon, IconTile } from "../components/icons";
 import { StatCard } from "../components/StatCard";
-import { WorkspaceHeader } from "../components/WorkspaceHeader";
 import { colors, radius, spacing, typography } from "../theme";
 import type { MobileAppSnapshot } from "../app-model";
 
 export type MoreScreenProps = {
   snapshot: MobileAppSnapshot;
   appVersion: string;
+  canDownloadUpdate:()=>Promise<boolean>;
   onSync: () => void;
   onRefreshCatalog: () => void;
   onGoToNotifications: () => void;
   onGoToQuestions: () => void;
+  onBrowseNearby?:()=>void;
+  onGoToPickupRequests?:()=>void;
+  onGoToDeliveryQuotes?:()=>void;
+  onGoToDeliveryOrders?:()=>void;
+  onGoToDeliveryRoster?:()=>void;
+  onGoToWorkspaceSwitch:()=>void;
+  onGoToProviders:()=>void;
+  onGoToBusinessAdmin:()=>void;
+  onGoToReports:()=>void;
+  onGoToOperations:()=>void;
+  onGoToFinance:()=>void;
+  onGoToPurchaseOrders:()=>void;
+  onGoToSuppliers:()=>void;
+  onGoToDocuments:()=>void;
+  onGoToCatalog:()=>void;
+  onGoToInventory:()=>void;
   onLogout: () => void;
 };
 
 export function MoreScreen({
   snapshot,
   appVersion,
+  canDownloadUpdate,
   onSync,
   onRefreshCatalog,
   onGoToNotifications,
-  onGoToQuestions,
+  onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryOrders,onGoToDeliveryRoster,
+  onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToProviders,onGoToWorkspaceSwitch,
   onLogout,
 }: MoreScreenProps) {
   if (snapshot.bootstrap?.status !== "READY") return null;
@@ -35,12 +54,6 @@ export function MoreScreen({
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
     >
-      <WorkspaceHeader
-        online={snapshot.online}
-        syncing={snapshot.syncing}
-        failedCount={queue.failed}
-        pendingCount={queue.pending}
-      />
 
       <HeroCard padding="comfortable" style={styles.hero}>
         <Text style={styles.heroKicker}>Workspace context</Text>
@@ -66,7 +79,28 @@ export function MoreScreen({
           </View>
         </View>
       </HeroCard>
+      {onBrowseNearby?<Button variant="secondary" fullWidth accessibilityLabel="Browse local businesses" onPress={onBrowseNearby}>Explore Near Me</Button>:null}
+      {ready.membership.role==="OWNER"&&onGoToPickupRequests?<Button variant="secondary" fullWidth accessibilityLabel="Open customer pickup requests" onPress={onGoToPickupRequests}>Customer pickup requests</Button>:null}
+      {ready.membership.role==="OWNER"&&onGoToDeliveryOrders?<Button variant="secondary" fullWidth accessibilityLabel="Open delivery order requests" onPress={onGoToDeliveryOrders}>Delivery order requests</Button>:null}
+      {ready.membership.role==="OWNER"&&onGoToDeliveryQuotes?<Button variant="secondary" fullWidth accessibilityLabel="Open delivery quotations" onPress={onGoToDeliveryQuotes}>Delivery quotations</Button>:null}
+      {["OWNER","STAFF"].includes(ready.membership.role)&&onGoToDeliveryRoster?<Button variant="secondary" fullWidth accessibilityLabel="Open delivery personnel" onPress={onGoToDeliveryRoster}>{ready.membership.role==="OWNER"?"Delivery personnel":"My delivery availability"}</Button>:null}
+      <Button variant="secondary" fullWidth accessibilityLabel="Switch business or branch" onPress={onGoToWorkspaceSwitch}>Switch business or branch</Button>
 
+      <AndroidUpdatePanel manual online={snapshot.online===true} cart={snapshot.cart.length} pending={queue.pending} failed={queue.failed} blocked={queue.blocked} canDownload={canDownloadUpdate} busy={snapshot.syncing||snapshot.checkoutBusy}/>
+      <Card padding="default" style={styles.section}>
+        <Text style={styles.kicker}>Master data and inventory</Text>
+        <Text style={styles.sectionTitle}>Products and stock</Text>
+        {["OWNER","ADMIN"].includes(ready.membership.role)?<Button variant="secondary" fullWidth accessibilityLabel="Open payment and SMS settings" onPress={onGoToProviders}>Payment &amp; SMS integrations</Button>:null}
+        <Button variant="secondary" fullWidth accessibilityLabel="Open business administration" onPress={onGoToBusinessAdmin}>Business administration</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open financial reports" onPress={onGoToReports}>Reports &amp; analytics</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open operating days and shifts" onPress={onGoToOperations}>Operating days &amp; shifts</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open cashbook and expenses" onPress={onGoToFinance}>Cashbook &amp; expenses</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open purchase orders" onPress={onGoToPurchaseOrders}>Purchase orders</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open suppliers and purchases" onPress={onGoToSuppliers}>Suppliers &amp; purchases</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open quotations and proformas" onPress={onGoToDocuments}>Quotes &amp; proformas</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open catalog" onPress={onGoToCatalog}>Catalog</Button>
+        <Button variant="secondary" fullWidth accessibilityLabel="Open inventory" onPress={onGoToInventory}>Inventory</Button>
+      </Card>
       <Card padding="default" style={styles.section}>
         <Text style={styles.kicker}>Sync engine</Text>
         <Text style={styles.sectionTitle}>Offline engine</Text>
@@ -129,7 +163,7 @@ export function MoreScreen({
         />
         <FoundationRow
           title="Needs review"
-          copy="Server rejected the mutation; evidence is preserved for correction or retry."
+          copy="Server rejected the change. Check the original transaction with your manager before entering it again; the queue keeps the original evidence."
         />
       </Card>
 
@@ -191,6 +225,7 @@ function FoundationRow({ title, copy }: { title: string; copy: string }) {
 
 const styles = StyleSheet.create({
   content: {
+    paddingTop: spacing.s4,
     flexGrow: 1,
     backgroundColor: colors.canvas,
     paddingHorizontal: spacing.s4,

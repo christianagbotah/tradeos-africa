@@ -11,6 +11,7 @@ export interface HubtelStatusVerification {
   clientReference: string;
   collectionAccount: string;
   status: HubtelStatus;
+  paymentMethod: "MOMO" | "CARD" | null;
   amountMinor: number | null;
   currencyCode: "GHS";
   transactionId: string | null;
@@ -83,9 +84,18 @@ export class HubtelStatusClient {
         "HUBTEL_STATUS_UNAVAILABLE",503);
     }
     if (!response.ok) {
+      // Distinguish merchant credential/scope problems from IP/channel access
+      // denial. Neither is evidence of an unpaid order. Never log credentials
+      // or forward provider response bodies to staff screens.
+      if(response.status===401)throw new HubtelStatusError(
+        "Hubtel rejected the status credentials or collection-account scope.",
+        "HUBTEL_STATUS_AUTH_REJECTED",503);
+      if(response.status===403)throw new HubtelStatusError(
+        "Hubtel denied status access. Check IP allowlisting and channel permissions.",
+        "HUBTEL_STATUS_ACCESS_DENIED",503);
       throw new HubtelStatusError("Hubtel status verification did not succeed.",
-        "HUBTEL_STATUS_UNAVAILABLE",response.status >= 500 || response.status === 403 ||
-          response.status === 401 || response.status === 429 ? 503 : 502);
+        "HUBTEL_STATUS_UNAVAILABLE",response.status >= 500 ||
+          response.status === 429 ? 503 : 502);
     }
     let payload: unknown;
     try {
@@ -135,11 +145,20 @@ export function verifyHubtelStatusPayload(
     throw new HubtelStatusError("Hubtel did not confirm a transaction identifier.",
       "HUBTEL_STATUS_INVALID",502);
   }
+  // A hosted checkout can offer multiple tenders even if the cashier chose
+  // one in TradeOS. Read the ACTUAL method from authenticated status, never
+  // trust the UI preference or an unsigned callback for accounting.
+  const providerMethod=typeof data.paymentMethod==="string"?
+    data.paymentMethod.toLowerCase().trim():null;
+  const paymentMethod=providerMethod==="mobilemoney"?"MOMO":
+    ["card","bankcard","bank_card","bank card"].includes(providerMethod??"")?
+      "CARD":null;
   const date = typeof data.date === "string" && Number.isFinite(Date.parse(data.date))
     ? new Date(data.date).toISOString() : null;
   return {
     clientReference:lookup.clientReference,collectionAccount,status,amountMinor,
-    currencyCode:"GHS",transactionId,externalTransactionId:ref(data.externalTransactionId),
+    currencyCode:"GHS",transactionId,paymentMethod,
+    externalTransactionId:ref(data.externalTransactionId),
     providerReportedAt:date,verifiedAt,
   };
 }

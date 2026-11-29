@@ -1,3 +1,6 @@
+import {parseReceiptPaper,renderCommercialDocumentPdf} from "./sale-receipt-pdf.js";
+import {readStoredImage,MAX_IMAGE_BYTES} from "./media/media-storage.js";
+import sharp from "sharp";
 import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
@@ -129,8 +132,9 @@ async function loadDocument(db: Pick<DatabasePool,"query"> | Pick<DatabaseClient
       FROM commercial_document_lines
       WHERE document_id=$1 AND business_id=$2 ORDER BY sort_order`,
     [documentId,businessId]);
+  const brand=await db.query<{logo_url:string}>(`SELECT b.logo_url FROM businesses b JOIN managed_media m ON m.business_id=b.id AND m.purpose='BUSINESS_LOGO' AND m.retired_at IS NULL AND b.logo_url='/v1/media/'||m.id::text WHERE b.id=$1`,[businessId]);
   return {
-    ...asDocument(doc),
+    ...asDocument(doc),companyLogoUrl:brand.rows[0]?.logo_url??null,
     lines: details.rows.map(line => ({
       id:line.id,itemId:line.item_id,itemName:line.item_name_snapshot,
       itemKind:line.item_kind_snapshot,quantity:Number(line.quantity),
@@ -291,6 +295,114 @@ export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:Databa
           await authenticateAccessToken(pool,request.headers.authorization),
           businessId,READ_ROLES);
         return {document:await loadDocument(pool,businessId,documentId)};
+      }catch(error){return sendError(request,reply,error);}
+    });
+  app.get<{Params:{documentId:string};Querystring:{businessId?:string;branchId?:string;paper?:string;purpose?:string}}>(
+    "/v1/commercial-documents/:documentId/pdf",async(request,reply)=>{
+      try{
+        const businessId=id(request.query.businessId,"businessId"),branchId=id(request.query.branchId,"branchId"),documentId=id(request.params.documentId,"documentId");
+        await requireBusinessRole(pool,await authenticateAccessToken(pool,request.headers.authorization),businessId,READ_ROLES);
+        const purpose=request.query.purpose;
+        if(purpose!==undefined&&purpose!=="share")throw new DocumentError("Unknown PDF purpose");
+        let paper:ReturnType<typeof parseReceiptPaper>;
+        try{paper=parseReceiptPaper(request.query.paper??"A5");}catch{throw new DocumentError("Select A5, 80mm or 58mm paper");}
+        const snapshot=await withTransaction(pool,async tx=>{
+          await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+          const d=await loadDocument(tx,businessId,documentId);
+          if(d.branchId!==branchId)throw new DocumentError("Document not found in this branch","DOCUMENT_NOT_FOUND",404);
+          if(purpose==="share"&&(d.status!=="ISSUED"||(d.expiresAt!==null&&Date.parse(d.expiresAt)<=Date.now())))
+            throw new DocumentError("Only issued, unexpired documents can be prepared for customer sharing","DOCUMENT_NOT_SHAREABLE",409);
+          const info=(await tx.query<{business_name:string;branch_name:string;address:string;phone:string;timezone:string}>(`SELECT b.name AS business_name,br.name AS branch_name,CONCAT_WS(', ',COALESCE(br.address_line1,b.address_line1),COALESCE(br.city,b.city)) AS address,COALESCE(br.phone,b.phone,'') AS phone,br.timezone FROM businesses b JOIN branches br ON br.business_id=b.id WHERE b.id=$1 AND br.id=$2`,[businessId,branchId])).rows[0];
+          if(!info)throw new DocumentError("Branch not found","BRANCH_NOT_FOUND",404);
+          const logo=(await tx.query<{storage_name:string;size_bytes:string}>(`SELECT m.storage_name,m.size_bytes FROM managed_media m JOIN businesses b ON b.id=m.business_id
+            WHERE b.id=$1 AND m.purpose='BUSINESS_LOGO' AND m.retired_at IS NULL AND b.logo_url='/v1/media/'||m.id::text`,[businessId])).rows[0];
+          let logoBytes:Buffer|undefined;
+          if(logo&&Number(logo.size_bytes)<=MAX_IMAGE_BYTES){
+            try{const raw=await readStoredImage(logo.storage_name);if(raw.length<=MAX_IMAGE_BYTES)logoBytes=await sharp(raw,{limitInputPixels:16_000_000,failOn:"error"}).rotate().resize({width:640,height:400,fit:"inside",withoutEnlargement:true}).png().toBuffer();}
+            catch{request.log.warn({businessId},"Managed company logo unavailable for commercial PDF");}
+          }
+          return {...(logoBytes?{logoBytes}:{}),documentId:d.id,documentNumber:d.documentNumber,kind:d.kind,status:d.status,createdAt:d.issuedAt??d.createdAt,expiresAt:d.expiresAt,customerPhone:d.customerPhone??"",customerEmail:d.customerEmail??"",notes:d.notes,businessName:info.business_name,branchName:info.branch_name,address:info.address,phone:info.phone,timezone:info.timezone,customerName:d.customerName,currencyCode:d.currencyCode,totalMinor:d.totalMinor,lines:d.lines.map(l=>({name:l.itemName,quantity:l.quantity,unitCode:l.saleUnitCode,unitNetMinor:l.unitNetMinor,lineTaxMinor:l.lineTaxMinor,lineTotalMinor:l.lineTotalMinor}))};
+        });
+        const pdf=await renderCommercialDocumentPdf(snapshot,paper);
+        return reply.header("Content-Type","application/pdf").header("Cache-Control","private, no-store").header("X-Content-Type-Options","nosniff").header("Content-Disposition",'attachment; filename="TradeOS-'+snapshot.kind+'-'+documentId.slice(0,8)+'-'+paper+'.pdf"').send(pdf);
+      }catch(error){return sendError(request,reply,error);}
+    });
+  // Draft revisions keep the original reference and creation idempotency key.
+  app.patch<{Params:{documentId:string};Body:DocumentInput & {expectedUpdatedAt?:string}}>(
+    "/v1/commercial-documents/:documentId",async(request,reply)=>{
+      try {
+        const input=validateInput(request.body);
+        const documentId=id(request.params.documentId,"documentId");
+        const expected=request.body.expectedUpdatedAt;
+        if(typeof expected!=="string"||!Number.isFinite(Date.parse(expected)))
+          throw new DocumentError("The document version is required");
+        const access=await requireBusinessRole(pool,
+          await authenticateAccessToken(pool,request.headers.authorization),input.businessId,WRITE_ROLES);
+        const result=await withTransaction(pool,async tx=>{
+          const current=(await tx.query<DocumentRow>(
+            "SELECT * FROM commercial_documents WHERE business_id=$1 AND id=$2 FOR UPDATE",
+            [input.businessId,documentId])).rows[0];
+          if(!current||current.branch_id!==input.branchId)
+            throw new DocumentError("Document not found in this branch","DOCUMENT_NOT_FOUND",404);
+          if(current.status!=="DRAFT"||current.kind!==input.kind)
+            throw new DocumentError("Only drafts can be edited; document type cannot change","DOCUMENT_STATE_INVALID",409);
+          if(current.updated_at.toISOString()!==new Date(expected).toISOString())
+            throw new DocumentError("Document changed elsewhere. Reload it before editing.","DOCUMENT_VERSION_CONFLICT",409);
+        let name=input.customerName,phone=input.customerPhone,email=input.customerEmail;
+        if(input.customerId){
+          const customer=(await tx.query<{name:string;phone:string|null;email:string|null}>(
+            "SELECT name,phone,email FROM customers WHERE business_id=$1 AND id=$2 AND is_active=true",
+            [input.businessId,input.customerId])).rows[0];
+          if(!customer)throw new DocumentError(
+            "Customer not found in this business","CUSTOMER_NOT_FOUND",404);
+          name=customer.name;phone=customer.phone??"";email=customer.email??"";
+        }
+        const snapshot: Array<{
+          itemId:string;name:string;kind:string;unit:string;quantity:number;price:number;lineTotal:number;
+        }> = [];
+        let subtotal=0;
+        for(const line of input.lines){
+          const item=(await tx.query<{name:string;kind:string;default_sale_price_minor:string|null}>(
+            `SELECT ci.name,ci.kind,ciu.default_sale_price_minor::text
+              FROM catalog_items ci JOIN catalog_item_units ciu
+                ON ciu.item_id=ci.id AND ciu.business_id=ci.business_id
+              WHERE ci.business_id=$1 AND ci.id=$2 AND ci.is_active=true
+                AND ciu.unit_code=$3 AND ciu.can_sell=true FOR SHARE OF ci,ciu`,
+            [input.businessId,line.itemId,line.saleUnitCode])).rows[0];
+          if(!item || item.default_sale_price_minor===null)
+            throw new DocumentError("A selected item/unit is unavailable or unpriced",
+              "DOCUMENT_ITEM_NOT_SELLABLE",409);
+          const price=safeMinor(Number(item.default_sale_price_minor));
+          const lineTotal=proportionalMinor(price,line.quantity,1);
+          subtotal=safeMinor(subtotal+lineTotal);
+          snapshot.push({itemId:line.itemId,name:item.name,kind:item.kind,
+            unit:line.saleUnitCode,quantity:line.quantity,price,lineTotal});
+        }
+          await tx.query(
+            `UPDATE commercial_documents SET customer_id=$3,customer_name_snapshot=$4,
+              customer_phone_snapshot=$5,customer_email_snapshot=$6,notes=$7,expires_at=$8,
+              subtotal_minor=$9,tax_minor=0,total_minor=$9,
+              updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond')
+              WHERE business_id=$1 AND id=$2`,
+            [input.businessId,documentId,input.customerId,name,phone||null,email||null,
+             input.notes,input.expiresAt,subtotal]);
+          await tx.query("DELETE FROM commercial_document_lines WHERE business_id=$1 AND document_id=$2",
+            [input.businessId,documentId]);
+        for(const [index,line] of snapshot.entries()){
+          await tx.query(
+            `INSERT INTO commercial_document_lines(
+              business_id,document_id,sort_order,item_id,item_name_snapshot,
+              item_kind_snapshot,sale_unit_code,quantity,unit_net_minor,
+              line_net_minor,line_tax_minor,line_total_minor
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$10)`,
+            [input.businessId,documentId,index,line.itemId,line.name,line.kind,line.unit,
+             line.quantity,line.price,line.lineTotal]);
+        }
+          await audit(tx,{businessId:input.businessId,branchId:input.branchId,staffId:access.staffId,
+            eventType:"COMMERCIAL_DOCUMENT_UPDATED",documentId,kind:current.kind,number:current.document_number});
+          return loadDocument(tx,input.businessId,documentId);
+        });
+        return {document:result};
       }catch(error){return sendError(request,reply,error);}
     });
   for(const action of ["issue","cancel"] as const){
