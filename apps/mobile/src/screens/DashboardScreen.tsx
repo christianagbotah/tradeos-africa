@@ -9,6 +9,7 @@ import { formatRelativeTime } from "../lib/format";
 
 export type DashboardScreenProps = {
   snapshot: MobileAppSnapshot;
+  marketplaceAlert?:React.ReactNode;
   onGoToSell: () => void;
   onGoToSales: () => void;
   onGoToMore: () => void;
@@ -17,7 +18,7 @@ export type DashboardScreenProps = {
 };
 
 export function DashboardScreen({
-  snapshot,
+  snapshot,marketplaceAlert,
   onGoToSell,
   onGoToSales,
   onGoToMore,
@@ -65,6 +66,7 @@ export function DashboardScreen({
         <SaleNoticeBanner notice={snapshot.saleNotice} />
       ) : null}
 
+      {marketplaceAlert}
       <Text style={styles.sectionLabel}>Workspace status</Text>
       <View style={styles.statGrid}>
         <StatCard

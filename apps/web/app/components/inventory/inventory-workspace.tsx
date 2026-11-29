@@ -58,8 +58,9 @@ interface TrackedRow {
 function buildRow(item: CatalogItem, stock: InventoryItem | null): TrackedRow {
   const stockKnown = stock !== null;
   const available = stock?.available ?? 0;
-  const out = available <= 0;
-  const low = available > 0 && available <= LOW_THRESHOLD;
+  const sellable=stock?.sellableAvailable??available;
+  const out = sellable <= 0;
+  const low = sellable > 0 && sellable <= LOW_THRESHOLD;
   const tone: TrackedRow["tone"] = out ? "out" : low ? "low" : "ok";
   return {
     item,
@@ -250,12 +251,13 @@ export function InventoryWorkspace() {
                   </div>
                   <div className="tos-stock-card__qty-row">
                     <div className="tos-stock-card__qty">
-                      <span className="tos-stock-card__qty-label">Available</span>
+                      <span className="tos-stock-card__qty-label">Physical available</span>
                       <span className={row.qtyValClass}>
                         {row.stockKnown ? row.available : "—"}
                         <span className="tos-stock-card__qty-unit"> {row.item.stockUnitCode ?? ""}</span>
                       </span>
                     </div>
+                    {(row.stock?.reservedForPickup??0)>0?<div className="tos-stock-card__qty"><span className="tos-stock-card__qty-label">Pickup held</span><span className="tos-stock-card__qty-val">{row.stock?.reservedForPickup}</span><small>Sellable {row.stock?.sellableAvailable}</small></div>:null}
                     {(row.stock?.quarantine ?? 0) > 0 ? (
                       <div className="tos-stock-card__qty">
                         <span className="tos-stock-card__qty-label">Quarantine</span>
@@ -301,7 +303,7 @@ export function InventoryWorkspace() {
                     <th>Item</th>
                     <th>SKU</th>
                     <th>Stock unit</th>
-                    <th data-align="right">Available</th>
+                    <th data-align="right">Physical available</th>
                     <th data-align="right">Quarantine</th>
                     <th data-align="right">Damaged</th>
                     <th data-align="right">Waste</th>
@@ -322,6 +324,7 @@ export function InventoryWorkspace() {
                       <td className="tos-table__muted">{row.item.stockUnitCode ?? "—"}</td>
                       <td data-align="right" className="tos-table__num">
                         {row.stockKnown ? `${row.available} ${row.item.stockUnitCode ?? ""}`.trim() : "—"}
+                        {(row.stock?.reservedForPickup??0)>0?<small className="tos-table__muted"> · Held {row.stock?.reservedForPickup} · Sellable {row.stock?.sellableAvailable}</small>:null}
                       </td>
                       <td data-align="right" className="tos-table__num tos-table__muted">
                         {row.stock?.quarantine ?? 0}

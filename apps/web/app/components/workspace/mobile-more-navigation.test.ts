@@ -26,7 +26,7 @@ describe("five-item mobile bottom navigation", () => {
     expect(groups.map((group) => group.title)).toEqual(["Sales & stock", "Operations & insights", "Business & account"]);
     const menu = links("OWNER");
     expect(menu.map((item) => item.id)).toEqual([
-      "documents", "pricing", "catalog", "inventory", "returns", "purchases", "purchase-orders", "cashbook", "operations", "reports",
+      "documents", "pricing", "catalog", "marketplace", "delivery-roster", "inventory", "returns", "purchases", "purchase-orders", "cashbook", "operations", "reports",
       "business", "branches", "team", "billing", "devices", "profile", "security", "settings",
     ]);
     expect(menu.find((item) => item.id === "business")?.href).toBe("/settings?section=business");
@@ -38,6 +38,10 @@ describe("five-item mobile bottom navigation", () => {
   it("keeps role restrictions in the mobile sheet", () => {
     const cashier = links("CASHIER");
     expect(cashier.some((item) => item.id === "documents" && item.href === "/documents")).toBe(true);
+    expect(links("OWNER").some(item=>item.id==="marketplace"&&item.href==="/marketplace")).toBe(true);
+    for(const role of ["OWNER","STAFF"] as const) expect(links(role).some(item=>item.id==="delivery-roster"&&item.href==="/marketplace/delivery")).toBe(true);
+    for(const role of ["ADMIN","MANAGER","CASHIER","POS_ATTENDANT","VIEWER","INVENTORY"] as const) expect(links(role).some(item=>item.id==="delivery-roster")).toBe(false);
+    for(const role of ["ADMIN","MANAGER","CASHIER","POS_ATTENDANT","VIEWER"] as const)expect(links(role).some(item=>item.id==="marketplace")).toBe(false);
     expect(links("OWNER").some((item) => item.id === "purchase-orders" && item.href === "/purchase-orders")).toBe(true);
     expect(links("INVENTORY").some((item) => item.id === "purchase-orders")).toBe(true);
     expect(cashier.some((item) => item.id === "cashbook" || item.id === "returns" || item.id === "billing" || item.id === "team")).toBe(false);
