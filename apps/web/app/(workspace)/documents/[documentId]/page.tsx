@@ -9,8 +9,8 @@ import { useWorkspace } from "../../../components/workspace/use-workspace";
 import { prepareCommercialPdf, sharePreparedCommercialPdf } from "../../../../lib/commercial-document-pdf";
 import { downloadReceiptPdfFile, RECEIPT_PAPER_OPTIONS, type ReceiptPaper } from "../../../../lib/receipt-pdf";
 import { IconDownload, IconShare, IconPrint } from "../../../components/ui/icons";
-import styles from "./document.module.css";
 import {CommercialEmailPanel} from "../../../components/documents/commercial-email-panel";
+import styles from "./document.module.css";
 
 type Kind="QUOTATION"|"PROFORMA";
 type Status="DRAFT"|"ISSUED"|"CANCELLED";
@@ -35,6 +35,9 @@ export default function CommercialDocumentDetail() {
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState<string|null>(null);
   const [pdfError,setPdfError]=useState<string|null>(null);
+  const [logoAttempt,setLogoAttempt]=useState(0);
+  const [logoResult,setLogoResult]=useState<{key:string;status:"ready"|"failed"}|null>(null);
+  const printLogo=useRef<HTMLImageElement|null>(null);
   const generation=useRef(0);
   const inFlight=useRef(false);
   const valid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.documentId);
@@ -45,6 +48,9 @@ export default function CommercialDocumentDetail() {
   const document=candidate&&candidate.businessId===session?.businessId&&candidate.id===params.documentId?candidate:undefined;
   const business=businessContext?.business?.id===session?.businessId?businessContext?.business:undefined;
   const logoUrl=document?.companyLogoUrl&&/^\/v1\/media\/[0-9a-f-]{36}$/i.test(document.companyLogoUrl)?document.companyLogoUrl:null;
+  const logoKey=logoUrl?`${logoUrl}:${logoAttempt}`:"";
+  const logoState=logoResult?.key===logoKey?logoResult.status:"loading";
+  const printReady=!logoUrl||logoState==="ready";
   const branch=businessContext?.branches.find(b=>b.id===document?.branchId);
   const tz=branch?.timezone||business?.timezone||"Africa/Accra";
   const money=(minor:number)=>formatMoney(minor,document?.currencyCode??session?.currencyCode??"GHS");
@@ -103,7 +109,12 @@ export default function CommercialDocumentDetail() {
     <div className={styles.actions}>
       <Link href="/documents">Back to quotations & proformas</Link>
       {document.status==="DRAFT"&&["OWNER","ADMIN","MANAGER","CASHIER","SALES"].includes(session?.role??"")&&document.branchId===session?.branchId?<Link href={`/documents?edit=${document.id}`}>Edit draft</Link>:null}
-      {document.status==="ISSUED"?<button type="button" onClick={()=>window.print()} aria-label="Print document" title="Print document"><IconPrint aria-hidden="true"/><span>Print</span></button>:null}
+      {document.status==="ISSUED"?<button type="button" disabled={!printReady} onClick={()=>{
+        if(logoUrl&&(!printLogo.current?.complete||!printLogo.current.naturalWidth)){setLogoResult({key:logoKey,status:"failed"});return;}
+        window.print();
+      }} aria-label="Print document" title={printReady?"Print document":"Wait for the company logo"}><IconPrint aria-hidden="true"/><span>Print</span></button>:null}
+      {logoUrl&&logoState==="loading"?<p className={styles.pdfNotice} role="status">Loading company logo for printing…</p>:null}
+      {logoUrl&&logoState==="failed"?<div className={styles.pdfNotice} role="alert">Company logo could not load. Retry before printing, or use the verified PDF option. <button type="button" onClick={()=>setLogoAttempt(n=>n+1)}>Retry company logo</button></div>:null}
       {canPrepare?<div className={styles.pdfControls}>
         <label>PDF paper <select aria-label="PDF paper" value={paper} disabled={busy} onChange={event=>setPaper(event.target.value as ReceiptPaper)}>{RECEIPT_PAPER_OPTIONS.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
         {!ready?<button type="button" disabled={busy} onClick={()=>void prepare()}>{busy?"Preparing…":"Prepare PDF"}</button>:<>
@@ -123,7 +134,7 @@ export default function CommercialDocumentDetail() {
         <p>{[branch?.addressLine1||business?.addressLine1,
           branch?.city||business?.city].filter(Boolean).join(", ")}</p>
         {(branch?.phone||business?.phone)?<p>Tel: {branch?.phone||business?.phone}</p>:null}</div>
-        {logoUrl?<img key={logoUrl} className={styles.companyLogo} src={logoUrl} alt={`${business?.name??"Company"} logo`} onError={e=>{e.currentTarget.hidden=true;}}/>:null}</div>
+        {logoUrl?<img key={logoKey} ref={printLogo} className={styles.companyLogo} src={logoUrl} alt={`${business?.name??"Company"} logo`} loading="eager" decoding="sync" onLoad={e=>setLogoResult({key:logoKey,status:e.currentTarget.naturalWidth>0?"ready":"failed"})} onError={()=>setLogoResult({key:logoKey,status:"failed"})}/>:null}</div>
         <div className={styles.documentHeading}>
           <h2>{isQuote?"QUOTATION":"PROFORMA INVOICE"}</h2>
           <span>{document.status}{expiry?" · EXPIRED":""}</span>

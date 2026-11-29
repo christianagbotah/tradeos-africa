@@ -45,7 +45,7 @@ interface LineRow {
   quantity: string; sale_unit_code: string; unit_net_minor: string;
   line_net_minor: string; line_tax_minor: string; line_total_minor: string;
 }
-class DocumentError extends Error {
+export class DocumentError extends Error {
   constructor(message: string, readonly code = "DOCUMENT_INVALID", readonly statusCode = 400) {
     super(message);
   }
@@ -183,7 +183,11 @@ export async function loadCommercialPdfSnapshot(
   let logoBytes:Buffer|undefined;
   if(logo&&Number(logo.size_bytes)<=MAX_IMAGE_BYTES){
     try{const raw=await readStoredImage(logo.storage_name);if(raw.length<=MAX_IMAGE_BYTES)logoBytes=await sharp(raw,{limitInputPixels:16_000_000,failOn:"error"}).rotate().resize({width:640,height:400,fit:"inside",withoutEnlargement:true}).png().toBuffer();}
-    catch{onLogoUnavailable?.();}
+    catch{/* A configured, unreadable image must not silently disappear from a PDF. */}
+  }
+  if(logo&&!logoBytes){
+    onLogoUnavailable?.();
+    throw new DocumentError("Company logo is unavailable. Re-upload the logo before generating a PDF.","DOCUMENT_LOGO_UNAVAILABLE",409);
   }
   return {...(logoBytes?{logoBytes}:{}),documentId:d.id,documentNumber:d.documentNumber,kind:d.kind,status:d.status,createdAt:d.issuedAt??d.createdAt,expiresAt:d.expiresAt,customerPhone:d.customerPhone??"",customerEmail:d.customerEmail??"",notes:d.notes,businessName:info.business_name,branchName:info.branch_name,address:info.address,phone:info.phone,timezone:info.timezone,customerName:d.customerName,currencyCode:d.currencyCode,totalMinor:d.totalMinor,lines:d.lines.map(l=>({name:l.itemName,quantity:l.quantity,unitCode:l.saleUnitCode,unitNetMinor:l.unitNetMinor,lineTaxMinor:l.lineTaxMinor,lineTotalMinor:l.lineTotalMinor}))};
 }

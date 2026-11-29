@@ -48,9 +48,9 @@ function payload(scope:{businessId:string;branchId:string},itemId:string,request
 function bearer(token:string){return {authorization:`Bearer ${token}`};}
 
 describe("tenant-scoped commercial quotations and proformas",()=>{
-  it("embeds only the current business-managed logo on all paper formats including WebP",async()=>{
-    const token=await owner("brand-doc@tradeos.test"),scope=await business(token,"Logo Test Business");
-    const other=await owner("brand-other@tradeos.test"),foreign=await business(other,"Other Brand");
+  it.each(["QUOTATION","PROFORMA"] as const)("embeds only the current business-managed logo on %s on all paper formats including WebP",async kind=>{
+    const token=await owner("brand-doc-"+kind.toLowerCase()+"@tradeos.test"),scope=await business(token,"Logo Test Business");
+    const other=await owner("brand-other-"+kind.toLowerCase()+"@tradeos.test"),foreign=await business(other,"Other Brand");
     const upload=async(t:string,b:string,format:"png"|"jpeg"|"webp")=>{
       const boundary="tradeos-logo-"+randomUUID();
       const image=await sharp({create:{width:160,height:80,channels:3,background:"#168456"}}).toFormat(format).toBuffer();
@@ -61,7 +61,7 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
     };
     const foreignLogo=await upload(other,foreign.businessId,"png");
     const itemId=await service(token,scope.businessId,1200);
-    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,itemId),kind:"PROFORMA"}});
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,itemId),kind}});
     expect(created.statusCode,created.body).toBe(201);const doc=created.json().document;
     const pdf=async(paper:string)=>app.inject({method:"GET",url:"/v1/commercial-documents/"+doc.id+"/pdf?businessId="+scope.businessId+"&branchId="+scope.branchId+"&paper="+paper,headers:bearer(token)});
     const hasImage=(r:{rawPayload:Buffer})=>/\/Subtype\s*\/Image\b/.test(r.rawPayload.toString("latin1"));
@@ -72,6 +72,12 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
         const result=await pdf(paper);expect(result.statusCode,result.body).toBe(200);expect(hasImage(result)).toBe(true);
       }
     }
+    // A configured managed image that cannot be read must fail, never issue an unbranded PDF.
+    const media=(await pool.query<{storage_name:string}>("SELECT m.storage_name FROM managed_media m JOIN businesses b ON b.logo_url='/v1/media/'||m.id::text WHERE b.id=$1 AND m.business_id=b.id",[scope.businessId])).rows[0]!;
+    await rm(join(mediaRoot,media.storage_name));
+    const unavailable=await pdf("A5");
+    expect(unavailable.statusCode,unavailable.body).toBe(409);
+    expect(unavailable.json().error).toBe("DOCUMENT_LOGO_UNAVAILABLE");
     // Even a legacy profile URL pointing at another business's logo cannot embed it.
     await pool.query("UPDATE businesses SET logo_url=$2 WHERE id=$1",[scope.businessId,foreignLogo]);
     expect(hasImage(await pdf("A5"))).toBe(false);

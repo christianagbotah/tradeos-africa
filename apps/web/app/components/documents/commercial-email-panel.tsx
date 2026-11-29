@@ -14,8 +14,10 @@ function valid(v:unknown,documentId:string):v is Delivery{
 }
 export function CommercialEmailPanel({documentId,branchId,businessId,recipient,shareable}:{documentId:string;branchId:string;businessId:string;recipient:string|null;shareable:boolean}){
  const {session,account,queue}=useWorkspace();
+ const [credential,setCredential]=useState({token:session?.accessToken,generation:0});
+ if(credential.token!==session?.accessToken){setCredential({token:session?.accessToken,generation:credential.generation+1});return null;}
  if(!session||!account||!queue.online||session.businessId!==businessId||session.branchId!==branchId||!["OWNER","ADMIN","MANAGER"].includes(session.role))return null;
- return <EmailWorkspace key={JSON.stringify([account.id,session.clientId,session.staffId,businessId,branchId,documentId,recipient,shareable])} documentId={documentId} businessId={businessId} branchId={branchId} recipient={recipient} shareable={shareable} token={session.accessToken}/>;
+ return <EmailWorkspace key={JSON.stringify([credential.generation,account.id,session.clientId,session.staffId,businessId,branchId,documentId,recipient,shareable])} documentId={documentId} businessId={businessId} branchId={branchId} recipient={recipient} shareable={shareable} token={session.accessToken}/>;
 }
 function EmailWorkspace({documentId,businessId,branchId,recipient,shareable,token}:{documentId:string;businessId:string;branchId:string;recipient:string|null;shareable:boolean;token:string}){
  const root="/v1/commercial-documents/"+encodeURIComponent(documentId)+"/email-deliveries";
@@ -23,20 +25,21 @@ function EmailWorkspace({documentId,businessId,branchId,recipient,shareable,toke
  const query="?"+new URLSearchParams(scope).toString();
  const [rows,setRows]=useState<Delivery[]>([]),[available,setAvailable]=useState(false),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[verified,setVerified]=useState(false);
  const [error,setError]=useState(""),[notice,setNotice]=useState(""),[reviewed,setReviewed]=useState<string|null>(null),[consent,setConsent]=useState(false),[confirmed,setConfirmed]=useState(false),[cancel,setCancel]=useState<string|null>(null);
- const live=useRef(false),lock=useRef(false),requestKey=useRef<string|null>(null);
+ const live=useRef(false),lock=useRef(false),requestKey=useRef<string|null>(null),refreshGeneration=useRef(0);
  const fetchScoped=useCallback((path:string,init?:RequestInit)=>fetch(path,{...init,cache:"no-store",headers:{Authorization:"Bearer "+token,...(init?.body?{"Content-Type":"application/json"}:{})}}),[token]);
  const refresh=useCallback(async()=>{
+  const attempt=++refreshGeneration.current;
   setVerified(false);
   const response=await fetchScoped(root+query);
-  if(!live.current)return;
+  if(!live.current||attempt!==refreshGeneration.current)return;
   if(response.status===404){setAvailable(false);return;}
   if(!response.ok)throw new Error(await readApiErrorMessage(response));
   const result=await response.json();
   if(!Array.isArray(result.deliveries)||!result.deliveries.every((d:unknown)=>valid(d,documentId))||result.deliveryConfirmed!==false)throw new Error("Unexpected delivery response.");
-  if(!live.current)return;
+  if(!live.current||attempt!==refreshGeneration.current)return;
   setRows(result.deliveries);setReady(result.senderReady===true);setAvailable(true);setVerified(true);
  },[documentId,fetchScoped,query,root]);
- useEffect(()=>{live.current=true;void refresh().catch(e=>{if(live.current)setError(e instanceof Error?e.message:"Could not load email history.");});return()=>{live.current=false;};},[refresh]);
+ useEffect(()=>{live.current=true;void refresh().catch(e=>{if(live.current)setError(e instanceof Error?e.message:"Could not load email history.");});return()=>{live.current=false;++refreshGeneration.current;};},[refresh]);
  async function run(action:()=>Promise<void>){
   if(lock.current||!live.current)return;lock.current=true;setBusy(true);setError("");setNotice("");
   try{await action();}catch(e){if(live.current){setVerified(false);setReviewed(null);setConsent(false);setConfirmed(false);setCancel(null);setError((e instanceof Error?e.message:"Email operation could not be confirmed.")+" Refresh the delivery history before taking another action.");}}

@@ -3,7 +3,7 @@ import type {FastifyInstance} from "fastify";
 import {authenticateAccessToken,AuthError} from "./auth/security.js";
 import {requireBusinessRole,type BusinessRole} from "./auth/authorization.js";
 import {withTransaction,type DatabasePool,type DatabaseClient} from "./db.js";
-import {loadCommercialPdfSnapshot} from "./commercial-documents.js";
+import {DocumentError,loadCommercialPdfSnapshot} from "./commercial-documents.js";
 import {renderCommercialDocumentPdf} from "./sale-receipt-pdf.js";
 import {documentEmailConfig,smtpSendVerifiedDocument,type VerifiedDocumentEmailJob,type SendResult} from "./supplier-document-delivery-worker.js";
 
@@ -47,14 +47,14 @@ type Input={businessId?:string;branchId?:string;clientRequestId?:string;recipien
 export function registerCommercialEmailRoutes(app:FastifyInstance,pool:DatabasePool){
  const root="/v1/commercial-documents/:documentId/email-deliveries";
  const error=(reply:{code:(n:number)=>{send:(v:unknown)=>unknown}},e:unknown)=>{
-  if(e instanceof EmailError||e instanceof AuthError)return reply.code(e.statusCode).send({error:e.code,message:e.message});
+  if(e instanceof EmailError||e instanceof AuthError||e instanceof DocumentError)return reply.code(e.statusCode).send({error:e.code,message:e.message});
   return reply.code(500).send({error:"COMMERCIAL_EMAIL_FAILED",message:"Could not complete email operation safely."});
  };
- async function access(header:string|undefined,documentId:unknown,input:Input|undefined,mutation=false){
+ async function access(header:string|undefined,documentId:unknown,input:Input|undefined){
   if(!enabled())throw new EmailError("Commercial email is disabled",404,"COMMERCIAL_EMAIL_DISABLED");
   const s={businessId:id(input?.businessId),branchId:id(input?.branchId),documentId:id(documentId)};
   const a=await requireBusinessRole(pool,await authenticateAccessToken(pool,header),s.businessId,ROLES);
-  if(mutation&&!a.staffId)throw new EmailError("Active staff required",403,"COMMERCIAL_EMAIL_STAFF_REQUIRED");
+  if(!a.staffId)throw new EmailError("Active staff required",403,"COMMERCIAL_EMAIL_STAFF_REQUIRED");
   return {s,staffId:a.staffId};
  }
  app.get<{Params:{documentId:string};Querystring:Input}>(root,async(req,reply)=>{
@@ -64,7 +64,7 @@ export function registerCommercialEmailRoutes(app:FastifyInstance,pool:DatabaseP
   }catch(e){return error(reply,e);}
  });
  app.post<{Params:{documentId:string};Body:Input}>(root,async(req,reply)=>{
-  try{const {s,staffId}=await access(req.headers.authorization,req.params.documentId,req.body,true);
+  try{const {s,staffId}=await access(req.headers.authorization,req.params.documentId,req.body);
    const key=id(req.body?.clientRequestId),recipient=address(req.body?.recipientEmail);
    const result=await withTransaction(pool,async tx=>{
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["commercial-email:"+s.businessId]);
@@ -95,7 +95,7 @@ export function registerCommercialEmailRoutes(app:FastifyInstance,pool:DatabaseP
  });
  for(const action of ["authorize","cancel"] as const){
   app.post<{Params:{documentId:string;deliveryId:string};Body:Input}>(root+"/:deliveryId/"+action,async(req,reply)=>{
-   try{const {s,staffId}=await access(req.headers.authorization,req.params.documentId,req.body,true);
+   try{const {s,staffId}=await access(req.headers.authorization,req.params.documentId,req.body);
     const deliveryId=id(req.params.deliveryId);
     const result=await withTransaction(pool,async tx=>{
      const d=await doc(tx,s),r=await row(tx,s,deliveryId);
