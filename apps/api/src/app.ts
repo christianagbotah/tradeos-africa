@@ -39,6 +39,7 @@ import { registerRefundOriginalOrderRoutes } from "./refund-original-order-obser
 import { registerRefundProviderEvidenceRoutes } from "./refund-provider-evidence.js";
 import { registerRefundEvidenceExportRoutes } from "./refund-evidence-export.js";
 import { registerCommercialDocumentRoutes } from "./commercial-documents.js";
+import { registerCommercialEmailRoutes } from "./commercial-document-email.js";
 import { registerPurchaseOrderRoutes } from "./purchase-orders.js";
 import { registerSupplierDocumentDeliveryRoutes } from "./supplier-document-delivery.js";
 import { registerSupplierInvoiceMatchRoutes } from "./supplier-invoice-matches.js";
@@ -96,6 +97,7 @@ export function buildApp(pool: DatabasePool) {
   registerRefundProviderEvidenceRoutes(app, pool);
   registerRefundEvidenceExportRoutes(app, pool);
   registerCommercialDocumentRoutes(app, pool);
+  registerCommercialEmailRoutes(app, pool);
   registerPurchaseOrderRoutes(app, pool);
   registerSupplierDocumentDeliveryRoutes(app, pool);
   registerSupplierInvoiceMatchRoutes(app, pool);
