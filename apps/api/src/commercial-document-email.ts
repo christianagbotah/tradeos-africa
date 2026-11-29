@@ -18,15 +18,15 @@ class EmailError extends Error{
 function id(v:unknown){if(typeof v!=="string"||!UUID.test(v))throw new EmailError("Valid identifier required",400,"COMMERCIAL_EMAIL_INVALID");return v.toLowerCase();}
 function address(v:unknown){if(typeof v!=="string"||v.length>180||!EMAIL.test(v.trim())||/[\r\n]/.test(v))throw new EmailError("A valid recorded customer email is required",400,"COMMERCIAL_EMAIL_INVALID");return v.trim().toLowerCase();}
 type Scope={businessId:string;branchId:string;documentId:string};
-type Row={id:string;business_id:string;branch_id:string;document_id:string;client_request_id:string;document_revision:Date;document_number:string;recipient_email:string;recipient_name:string;pdf_sha256:string;status:string;sender_email:string|null;created_at:Date;authorized_at:Date|null;accepted_at:Date|null;provider_message_id:string|null;last_error_code:string|null};
-const fields="id,business_id,branch_id,document_id,client_request_id,document_revision,document_number,recipient_email,recipient_name,pdf_sha256,status,sender_email,created_at,authorized_at,accepted_at,provider_message_id,last_error_code";
+type Row={id:string;business_id:string;branch_id:string;document_id:string;client_request_id:string;document_revision:string;document_number:string;recipient_email:string;recipient_name:string;pdf_sha256:string;status:string;sender_email:string|null;created_at:Date;authorized_at:Date|null;accepted_at:Date|null;provider_message_id:string|null;last_error_code:string|null};
+const fields="id,business_id,branch_id,document_id,client_request_id,document_revision::text AS document_revision,document_number,recipient_email,recipient_name,pdf_sha256,status,sender_email,created_at,authorized_at,accepted_at,provider_message_id,last_error_code";
 function view(r:Row){return {id:r.id,documentId:r.document_id,clientRequestId:r.client_request_id,documentNumber:r.document_number,recipientEmail:r.recipient_email,status:r.status,pdfSha256:r.pdf_sha256,createdAt:r.created_at.toISOString(),authorizedAt:r.authorized_at?.toISOString()??null,acceptedAt:r.accepted_at?.toISOString()??null,providerMessageId:r.provider_message_id,lastErrorCode:r.last_error_code,deliveryConfirmed:false};}
 async function audit(tx:DatabaseClient,s:Scope,deliveryId:string,event:string,staffId:string|null,payload:object={}){
  await tx.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,payload) VALUES($1,$2,$3,$4,'COMMERCIAL_DOCUMENT_EMAIL',$5,$6::jsonb)`,[s.businessId,s.branchId,staffId,event,deliveryId,JSON.stringify({documentId:s.documentId,...payload})]);
 }
 async function doc(tx:DatabaseClient,s:Scope){
- const r=(await tx.query<{status:string;expires_at:Date|null;updated_at:Date;customer_email_snapshot:string|null;customer_name_snapshot:string;customer_id:string|null;current_email:string|null;customer_active:boolean|null;branch_active:boolean;business_status:string}>(
- `SELECT d.status,d.expires_at,d.updated_at,d.customer_email_snapshot,d.customer_name_snapshot,d.customer_id,c.email AS current_email,c.is_active AS customer_active,br.is_active AS branch_active,b.status AS business_status
+ const r=(await tx.query<{status:string;expires_at:Date|null;revision_text:string;customer_email_snapshot:string|null;customer_name_snapshot:string;customer_id:string|null;current_email:string|null;customer_active:boolean|null;branch_active:boolean;business_status:string}>(
+ `SELECT d.status,d.expires_at,d.updated_at::text AS revision_text,d.customer_email_snapshot,d.customer_name_snapshot,d.customer_id,c.email AS current_email,c.is_active AS customer_active,br.is_active AS branch_active,b.status AS business_status
  FROM commercial_documents d JOIN branches br ON br.id=d.branch_id AND br.business_id=d.business_id JOIN businesses b ON b.id=d.business_id
  LEFT JOIN customers c ON c.id=d.customer_id AND c.business_id=d.business_id
  WHERE d.business_id=$1 AND d.branch_id=$2 AND d.id=$3 FOR UPDATE OF d`,[s.businessId,s.branchId,s.documentId])).rows[0];
@@ -79,7 +79,7 @@ export function registerCommercialEmailRoutes(app:FastifyInstance,pool:DatabaseP
     const snapshot=await loadCommercialPdfSnapshot(tx,s.businessId,s.branchId,s.documentId,true);
     const pdf=await renderCommercialDocumentPdf(snapshot,"A5");
     if(pdf.length>2097152||pdf.subarray(0,5).toString()!=="%PDF-")throw new EmailError("PDF is unavailable or too large");
-    const r=(await tx.query<Row>(`INSERT INTO commercial_document_emails(business_id,branch_id,document_id,client_request_id,created_by_staff_id,document_revision,document_number,recipient_email,recipient_name,pdf_bytes,pdf_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${fields}`,[s.businessId,s.branchId,s.documentId,key,staffId,d.updated_at,snapshot.documentNumber,recipient,d.customer_name_snapshot,pdf,digest(pdf)])).rows[0]!;
+    const r=(await tx.query<Row>(`INSERT INTO commercial_document_emails(business_id,branch_id,document_id,client_request_id,created_by_staff_id,document_revision,document_number,recipient_email,recipient_name,pdf_bytes,pdf_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${fields}`,[s.businessId,s.branchId,s.documentId,key,staffId,d.revision_text,snapshot.documentNumber,recipient,d.customer_name_snapshot,pdf,digest(pdf)])).rows[0]!;
     await audit(tx,s,r.id,"COMMERCIAL_EMAIL_PREPARED",staffId);
     return {delivery:view(r),replay:false};
    });
@@ -108,12 +108,12 @@ export function registerCommercialEmailRoutes(app:FastifyInstance,pool:DatabaseP
       if(r.status==="QUEUED"||r.status==="ACCEPTED")return view(r);
       if(r.status!=="PREPARED")throw new EmailError("Delivery requires review; do not resend");
       eligible(d,r.recipient_email);
-      if(d.updated_at.getTime()!==r.document_revision.getTime())throw new EmailError("Document changed; prepare a new PDF");
+      if(d.revision_text!==r.document_revision)throw new EmailError("Document changed; prepare a new PDF");
       const config=documentEmailConfig();
       if(!config.ready||!config.senderEmail)throw new EmailError("Verified sender is not ready",503,"COMMERCIAL_EMAIL_SENDER_NOT_READY");
       await tx.query("UPDATE commercial_document_emails SET status='QUEUED',sender_email=$2,authorized_at=now(),authorized_by_staff_id=$3,updated_at=now() WHERE id=$1",[r.id,config.senderEmail,staffId]);
      }
-     await audit(tx,s,r.id,action==="cancel"?"COMMERCIAL_EMAIL_CANCELLED":"COMMERCIAL_EMAIL_AUTHORIZED",staffId);
+     await audit(tx,s,r.id,action==="cancel"?"COMMERCIAL_EMAIL_CANCELLED":"COMMERCIAL_EMAIL_AUTHORIZED",staffId,action==="authorize"?{pdfSha256:r.pdf_sha256,recipientConfirmed:true,consentConfirmed:true}:{});
      return view(await row(tx,s,r.id));
     });
     return reply.header("Cache-Control","private, no-store").send({delivery:result});
