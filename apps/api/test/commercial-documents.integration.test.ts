@@ -6,6 +6,7 @@ import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
+import {processCommercialEmailOnce} from "../src/commercial-document-email.js";
 
 process.env.DATABASE_URL ??= "postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
 const pool=createPool();
@@ -235,4 +236,68 @@ describe("tenant-scoped commercial quotations and proformas",()=>{
     expect(first.json().document.documentNumber).toMatch(/^PF-\d{4}-000001$/);
     expect(second.json().document.documentNumber).toMatch(/^PF-\d{4}-000002$/);
   });
+});
+
+describe("gated commercial email delivery",()=>{
+  const settings={TRADEOS_COMMERCIAL_EMAIL_ENABLED:"true",TRADEOS_DOC_DELIVERY_ENABLED:"true",TRADEOS_DOC_SMTP_VERIFIED:"true",TRADEOS_DOC_SMTP_FROM:"verified@tradeos.test",TRADEOS_DOC_SMTP_HOST:"fake.invalid",TRADEOS_DOC_SMTP_PORT:"587",TRADEOS_DOC_SMTP_USER:"fake",TRADEOS_DOC_SMTP_PASS:"fake"};
+  async function withSender(run:()=>Promise<void>){
+    const previous=Object.fromEntries(Object.keys(settings).map(k=>[k,process.env[k]]));
+    Object.assign(process.env,settings);
+    try{await run();}finally{for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+  }
+  it.each(["QUOTATION","PROFORMA"] as const)("prepares, previews and explicitly authorizes %s, with no blind resend or accounting entry",async kind=>withSender(async()=>{
+    const token=await owner("email-"+kind.toLowerCase()+"@tradeos.test");
+    const scope=await business(token,"Document Email Shop");
+    const item=await service(token,scope.businessId,1200);
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,item),kind,customerEmail:"buyer@example.test"}});
+    expect(created.statusCode,created.body).toBe(201);const documentId=created.json().document.id;
+    const root="/v1/commercial-documents/"+documentId;
+    const path=root+"/email-deliveries";
+    const input={...scope,clientRequestId:randomUUID(),recipientEmail:"buyer@example.test"};
+    const prepare=()=>app.inject({method:"POST",url:path,headers:bearer(token),payload:input});
+    expect((await prepare()).statusCode).toBe(409);
+    expect((await app.inject({method:"POST",url:root+"/issue",headers:bearer(token),payload:{businessId:scope.businessId}})).statusCode).toBe(200);
+    process.env.TRADEOS_COMMERCIAL_EMAIL_ENABLED="false";
+    expect((await prepare()).statusCode).toBe(404);
+    process.env.TRADEOS_COMMERCIAL_EMAIL_ENABLED="true";
+    const r=await prepare();expect(r.statusCode,r.body).toBe(201);
+    const d=r.json().delivery;expect(d.status).toBe("PREPARED");
+    expect((await prepare()).json().delivery.id).toBe(d.id);
+    expect((await app.inject({method:"POST",url:path,headers:bearer(token),payload:{...input,clientRequestId:randomUUID()}})).statusCode).toBe(409);
+    const query="?businessId="+scope.businessId+"&branchId="+scope.branchId;
+    const pdf=await app.inject({method:"GET",url:path+"/"+d.id+"/pdf"+query,headers:bearer(token)});
+    expect(pdf.statusCode,pdf.body).toBe(200);expect(pdf.rawPayload.subarray(0,5).toString()).toBe("%PDF-");
+    expect(pdf.headers["cache-control"]).toContain("no-store");
+    const foreign=await owner("email-foreign-"+kind.toLowerCase()+"@tradeos.test");
+    expect((await app.inject({method:"GET",url:path+"/"+d.id+"/pdf"+query,headers:bearer(foreign)})).statusCode).toBe(403);
+    const auth=()=>app.inject({method:"POST",url:path+"/"+d.id+"/authorize",headers:bearer(token),payload:{...scope,recipientEmail:input.recipientEmail,recipientConfirmed:true,consentConfirmed:true,pdfSha256:d.pdfSha256}});
+    process.env.TRADEOS_DOC_SMTP_VERIFIED="false";expect((await auth()).statusCode).toBe(503);
+    process.env.TRADEOS_DOC_SMTP_VERIFIED="true";
+    expect((await app.inject({method:"POST",url:path+"/"+d.id+"/authorize",headers:bearer(token),payload:{...scope,recipientEmail:input.recipientEmail,pdfSha256:d.pdfSha256}})).statusCode).toBe(409);
+    expect((await auth()).json().delivery.status).toBe("QUEUED");
+    let sends=0;
+    expect(await processCommercialEmailOnce(pool,async(job,attachment)=>{sends++;expect(job.recipient_email).toBe(input.recipientEmail);expect(attachment.content.equals(pdf.rawPayload)).toBe(true);return {accepted:true,messageId:"accepted-fake"};})).toBe("ACCEPTED");
+    expect(await processCommercialEmailOnce(pool,async()=>{sends++;throw Error("unexpected send");})).toBe("EMPTY");
+    expect(sends).toBe(1);
+    const list=await app.inject({method:"GET",url:path+query,headers:bearer(token)});
+    expect(list.json().deliveries[0]).toMatchObject({status:"ACCEPTED",providerMessageId:"accepted-fake",deliveryConfirmed:false});
+    for(const table of ["sales","payments","inventory_movements","cashbook_entries"]){
+      const r=await pool.query<{n:string}>(`SELECT count(*)::text AS n FROM ${table} WHERE business_id=$1`,[scope.businessId]);expect(r.rows[0]!.n).toBe("0");
+    }
+  }),30000);
+  it("requires review after ambiguous SMTP and never resends",async()=>withSender(async()=>{
+    const token=await owner("email-uncertain@tradeos.test"),scope=await business(token,"Uncertain Email");
+    const item=await service(token,scope.businessId,1200);
+    const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:{...payload(scope,item),customerEmail:"buyer@example.test"}});
+    expect(created.statusCode,created.body).toBe(201);const root="/v1/commercial-documents/"+created.json().document.id;
+    expect((await app.inject({method:"POST",url:root+"/issue",headers:bearer(token),payload:{businessId:scope.businessId}})).statusCode).toBe(200);
+    const p=await app.inject({method:"POST",url:root+"/email-deliveries",headers:bearer(token),payload:{...scope,clientRequestId:randomUUID(),recipientEmail:"buyer@example.test"}});
+    expect(p.statusCode,p.body).toBe(201);const d=p.json().delivery;
+    const auth=await app.inject({method:"POST",url:root+"/email-deliveries/"+d.id+"/authorize",headers:bearer(token),payload:{...scope,recipientEmail:"buyer@example.test",pdfSha256:d.pdfSha256,recipientConfirmed:true,consentConfirmed:true}});
+    expect(auth.statusCode,auth.body).toBe(200);
+    expect(await processCommercialEmailOnce(pool,async()=>{throw Error("acknowledgement lost");})).toBe("REVIEW_REQUIRED");
+    expect(await processCommercialEmailOnce(pool,async()=>{throw Error("must not resend");})).toBe("EMPTY");
+    const r=await app.inject({method:"GET",url:root+"/email-deliveries?businessId="+scope.businessId+"&branchId="+scope.branchId,headers:bearer(token)});
+    expect(r.json().deliveries[0]).toMatchObject({status:"REVIEW_REQUIRED",deliveryConfirmed:false});
+  }),30000);
 });
