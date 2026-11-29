@@ -23,3 +23,12 @@ describe("native catalog and stock display filters",()=>{
   expect(rows.filter(r=>matchesStockAvailability(r,"out"))).toEqual([rows[1],rows[2]]);
  });
 });
+
+it("does not classify fully reserved physical inventory as sellable",()=>{
+ const held={available:5,sellableAvailable:0},partial={available:5,sellableAvailable:2};
+ expect(matchesStockAvailability(held,"available")).toBe(false);
+ expect(matchesStockAvailability(held,"out")).toBe(true);
+ expect(matchesStockAvailability(partial,"available")).toBe(true);
+ expect(matchesStockAvailability(held,"all")).toBe(true);
+ expect(held.available).toBe(5);
+});
