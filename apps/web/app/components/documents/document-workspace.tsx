@@ -38,6 +38,7 @@ export function DocumentWorkspace() {
   const [filter,setFilter]=useState<"ALL"|Kind>("ALL");
   const [customerId,setCustomerId]=useState("");
   const [customerName,setCustomerName]=useState("");
+  const [customerEmail,setCustomerEmail]=useState("");
   const [notes,setNotes]=useState("");
   const [expires,setExpires]=useState("");
   const [lines,setLines]=useState<DocumentLineDraft[]>([newLine()]);
@@ -81,7 +82,7 @@ export function DocumentWorkspace() {
   },0);
   const selectedCustomer=customers.find(c=>c.id===customerId);
   function resetForm(){
-    setEditing(null);setLines([newLine()]);setNotes("");setExpires("");setCustomerName("");setCustomerId("");
+    setEditing(null);setLines([newLine()]);setNotes("");setExpires("");setCustomerName("");setCustomerEmail("");setCustomerId("");
     requestId.current=null;
   }
   useEffect(()=>{resetForm();setError(null);setNotice(null);setBusy(false);setSavedTarget(null);setHighlightSequence(0);},[scope]);
@@ -120,7 +121,7 @@ export function DocumentWorkspace() {
       if(scopeRef.current!==scope)return;
       if(detail.status!=="DRAFT"||detail.branchId!==session.branchId)throw new Error("Only drafts in this branch can be edited.");
       setEditing(detail);setKind(detail.kind);setCustomerId(customers.some(c=>c.id===detail.customerId&&c.active)?detail.customerId??"":"");
-      setCustomerName(detail.customerName);setNotes(detail.notes);setExpires(detail.expiresAt?.slice(0,10)??"");
+      setCustomerName(detail.customerName);setCustomerEmail(detail.customerEmail??"");setNotes(detail.notes);setExpires(detail.expiresAt?.slice(0,10)??"");
       setLines(detail.lines.map(l=>({key:crypto.randomUUID(),itemId:l.itemId,unitCode:l.saleUnitCode,quantity:String(l.quantity)})));
       requestId.current=null;formRef.current?.scrollIntoView({behavior:"smooth",block:"start"});
     }catch(e){if(scopeRef.current===scope)setError(e instanceof Error?e.message:"Could not open draft");}
@@ -128,6 +129,7 @@ export function DocumentWorkspace() {
   }
   async function create() {
     if(!session||!queue.online||!canWrite||busy||!allValid||(!customerId&&!customerName.trim()))return;
+    if(!customerId&&customerEmail.trim()&&!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(customerEmail.trim())){setError("Enter a valid customer email or leave it empty.");return;}
     if(expires && new Date(expires+"T23:59:59Z").getTime()<=Date.now()){
       setError("Expiry date must be in the future");return;
     }
@@ -139,8 +141,8 @@ export function DocumentWorkspace() {
         body:JSON.stringify({
           businessId:session.businessId,branchId:session.branchId,
           clientRequestId:requestId.current,kind,
-          ...(editing?{expectedUpdatedAt:editing.updatedAt,customerPhone:editing.customerPhone??"",customerEmail:editing.customerEmail??""}:{}),
-          ...(customerId?{customerId}:{customerName:customerName.trim()}),
+          ...(editing?{expectedUpdatedAt:editing.updatedAt,customerPhone:editing.customerPhone??""}:{}),
+          ...(customerId?{customerId}:{customerName:customerName.trim(),customerEmail:customerEmail.trim()}),
           notes, ...(expires?{expiresAt:expires+"T23:59:59.000Z"}:{}),
           lines:lines.map(line=>({itemId:line.itemId,saleUnitCode:line.unitCode,
             quantity:Number(line.quantity)})),
@@ -212,6 +214,9 @@ export function DocumentWorkspace() {
           {!selectedCustomer?<label className={styles.field}>Customer name
             <input maxLength={180} value={customerName} onChange={e=>{setCustomerName(e.target.value);requestId.current=null;}} placeholder="Business or customer name" />
           </label>:<div className={styles.selection}>Customer: <strong>{selectedCustomer.name}</strong></div>}
+          {!selectedCustomer?<label className={styles.field}>Customer email (optional)
+            <input type="email" maxLength={180} value={customerEmail} onChange={e=>{setCustomerEmail(e.target.value);requestId.current=null;}} placeholder="customer@example.com" />
+          </label>:null}
           <h3>Products & services</h3>
           {lines.map((line,index)=>{
             const item=itemById.get(line.itemId);
