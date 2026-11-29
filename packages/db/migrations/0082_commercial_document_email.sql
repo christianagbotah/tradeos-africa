@@ -38,18 +38,56 @@ CREATE INDEX commercial_email_history ON commercial_document_emails(business_id,
 CREATE FUNCTION guard_commercial_email() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
-  IF NEW.status<>'PREPARED' OR NEW.authorized_at IS NOT NULL OR NEW.attempted_at IS NOT NULL THEN
+  IF NOT EXISTS(SELECT 1 FROM staff s JOIN business_memberships m ON m.staff_id=s.id AND m.business_id=s.business_id
+    WHERE s.id=NEW.created_by_staff_id AND s.business_id=NEW.business_id AND s.is_active AND m.status='ACTIVE' AND m.role IN ('OWNER','ADMIN','MANAGER')) THEN
+   RAISE EXCEPTION 'Commercial email creator is outside active business scope';
+  END IF;
+  IF NEW.status<>'PREPARED' OR NEW.authorized_at IS NOT NULL OR NEW.authorized_by_staff_id IS NOT NULL
+    OR NEW.sender_email IS NOT NULL OR NEW.attempted_at IS NOT NULL OR NEW.accepted_at IS NOT NULL
+    OR NEW.provider_message_id IS NOT NULL OR NEW.last_error_code IS NOT NULL THEN
    RAISE EXCEPTION 'Commercial email must be prepared first';
   END IF;
  ELSE
-  IF ROW(NEW.business_id,NEW.branch_id,NEW.document_id,NEW.client_request_id,NEW.created_by_staff_id,NEW.document_revision,NEW.document_number,NEW.recipient_email,NEW.recipient_name,NEW.pdf_bytes,NEW.pdf_sha256,NEW.created_at)
-   IS DISTINCT FROM ROW(OLD.business_id,OLD.branch_id,OLD.document_id,OLD.client_request_id,OLD.created_by_staff_id,OLD.document_revision,OLD.document_number,OLD.recipient_email,OLD.recipient_name,OLD.pdf_bytes,OLD.pdf_sha256,OLD.created_at) THEN
+  IF ROW(NEW.id,NEW.business_id,NEW.branch_id,NEW.document_id,NEW.client_request_id,NEW.created_by_staff_id,NEW.document_revision,NEW.document_number,NEW.recipient_email,NEW.recipient_name,NEW.pdf_bytes,NEW.pdf_sha256,NEW.created_at)
+   IS DISTINCT FROM ROW(OLD.id,OLD.business_id,OLD.branch_id,OLD.document_id,OLD.client_request_id,OLD.created_by_staff_id,OLD.document_revision,OLD.document_number,OLD.recipient_email,OLD.recipient_name,OLD.pdf_bytes,OLD.pdf_sha256,OLD.created_at) THEN
    RAISE EXCEPTION 'Immutable commercial email evidence';
   END IF;
   IF NOT ((OLD.status='PREPARED' AND NEW.status IN ('QUEUED','CANCELLED')) OR
     (OLD.status='QUEUED' AND NEW.status IN ('SENDING','CANCELLED')) OR
     (OLD.status='SENDING' AND NEW.status IN ('ACCEPTED','REVIEW_REQUIRED'))) THEN
    RAISE EXCEPTION 'Invalid commercial email transition';
+  END IF;
+  IF OLD.status='PREPARED' AND NEW.status='QUEUED' THEN
+   IF NOT EXISTS(SELECT 1 FROM staff s JOIN business_memberships m ON m.staff_id=s.id AND m.business_id=s.business_id
+      WHERE s.id=NEW.authorized_by_staff_id AND s.business_id=NEW.business_id AND s.is_active AND m.status='ACTIVE' AND m.role IN ('OWNER','ADMIN','MANAGER')) THEN
+    RAISE EXCEPTION 'Commercial email authorizer is outside active business scope';
+   END IF;
+   IF NEW.authorized_at<OLD.created_at OR NEW.sender_email IS NULL OR length(trim(NEW.sender_email))=0 THEN
+    RAISE EXCEPTION 'Invalid commercial email authorization evidence';
+   END IF;
+  ELSIF ROW(NEW.authorized_at,NEW.authorized_by_staff_id,NEW.sender_email)
+     IS DISTINCT FROM ROW(OLD.authorized_at,OLD.authorized_by_staff_id,OLD.sender_email) THEN
+   RAISE EXCEPTION 'Immutable commercial email authorization';
+  END IF;
+  IF OLD.status='QUEUED' AND NEW.status='SENDING' THEN
+   IF NEW.attempted_at IS NULL OR NEW.attempted_at<NEW.authorized_at THEN
+    RAISE EXCEPTION 'Invalid commercial email attempt evidence';
+   END IF;
+  ELSIF NEW.attempted_at IS DISTINCT FROM OLD.attempted_at THEN
+   RAISE EXCEPTION 'Immutable commercial email attempt';
+  END IF;
+  IF NEW.status='ACCEPTED' THEN
+   IF NEW.accepted_at IS NULL OR NEW.accepted_at<NEW.attempted_at OR NEW.last_error_code IS NOT NULL THEN
+    RAISE EXCEPTION 'Invalid commercial email acceptance evidence';
+   END IF;
+  ELSIF NEW.accepted_at IS NOT NULL THEN
+   RAISE EXCEPTION 'Unexpected commercial email acceptance';
+  END IF;
+  IF NEW.status NOT IN ('ACCEPTED','REVIEW_REQUIRED') AND NEW.provider_message_id IS NOT NULL THEN
+   RAISE EXCEPTION 'Unexpected commercial email provider evidence';
+  END IF;
+  IF NEW.status='REVIEW_REQUIRED' AND (NEW.last_error_code IS NULL OR length(trim(NEW.last_error_code))=0) THEN
+   RAISE EXCEPTION 'Commercial email review requires an outcome reason';
   END IF;
  END IF;
  RETURN NEW;
