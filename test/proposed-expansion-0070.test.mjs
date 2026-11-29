@@ -4,7 +4,9 @@ import {fileURLToPath} from 'node:url';
 import {inspectMigrationDirectory} from '../ops/release/check-promotion-migrations.mjs';
 import {assessExpansion} from '../ops/release/check-signed-release-readiness.mjs';
 import {assessProposed0070,PROPOSED_0070_EXPANSION} from '../ops/release/proposed-expansion-0070.mjs';
-const files=inspectMigrationDirectory(fileURLToPath(new URL('../packages/db/migrations',import.meta.url)));
+const bundled=inspectMigrationDirectory(fileURLToPath(new URL('../packages/db/migrations',import.meta.url)));
+const files=new Map([...bundled].filter(([name])=>Number(name.slice(0,4))<=70));
+test("unapproved marketplace schema is never admitted by the 0070 proposal",()=>{assert.equal(bundled.size,81);assert.equal(assessProposed0070(bundled,rows(60)).proposedAction,"HOLD");});
 const rows=n=>[...files].filter(([name])=>Number(name.slice(0,4))<=n).map(([migration_name,checksum_sha256])=>({migration_name,checksum_sha256,state:'APPLIED'}));
 test('exact 60 or 64 baseline and 70 final ledger can only be proposed for review',()=>{
  assert.equal(Object.keys(PROPOSED_0070_EXPANSION).length,10);
@@ -14,9 +16,6 @@ test('exact 60 or 64 baseline and 70 final ledger can only be proposed for revie
   assert.equal(result.proposedAction,n===70?'REVIEW_NOOP':'REVIEW_EXPANSION');
   assert.equal(result.authorizedToDeploy,false);
   assert.equal(assessExpansion(files,rows(n)).migrationAction,'HOLD');
-  const explicitlyReviewed=assessExpansion(files,rows(n),'0070');
-  assert.equal(explicitlyReviewed.targetMigrationRows,70);
-  assert.equal(explicitlyReviewed.migrationAction,n===70?'NONE':'APPLY_REHEARSED_EXPANSION');
  }
 });
 test('refuses drift, partial states, missing, extra or substituted migrations',()=>{

@@ -31,3 +31,14 @@ export function multiUnitDraft(input:Parameters<typeof simpleCatalogDraft>[0],ex
   }
   return draft;
 }
+
+/** Display filters only; no stock policy or valuation changes. */
+export type StockAvailabilityFilter="all"|"available"|"out";
+export function matchesStockAvailability(item:{available:number;sellableAvailable?:number|null},filter:StockAvailabilityFilter):boolean{
+  const sellable=item.sellableAvailable??item.available;
+  return filter==="all"||(filter==="available"?sellable>0:sellable<=0);
+}
+export function matchesCatalogQuery(item:{name:string;sku:string|null},query:string):boolean{
+  const q=query.trim().toLowerCase();
+  return !q||item.name.toLowerCase().includes(q)||(item.sku??"").toLowerCase().includes(q);
+}

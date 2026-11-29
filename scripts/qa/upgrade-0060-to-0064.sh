@@ -5,15 +5,13 @@ set -euo pipefail
 export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=tradeos PGPASSWORD=tradeos
 export DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_upgrade_ci
 db=tradeos_upgrade_ci
-baseline="${TRADEOS_REHEARSAL_BASELINE:-60}"
-[[ "$baseline" == 60 || "$baseline" == 64 ]] || { echo "Unsupported synthetic migration baseline" >&2; exit 64; }
 base="$(mktemp -d)"
 createdb "$db"
 for f in packages/db/migrations/*.sql; do
   n="$(basename "$f" | cut -c1-4)"
-  if (( 10#$n <= baseline )); then cp "$f" "$base/"; fi
+  if (( 10#$n <= 60 )); then cp "$f" "$base/"; fi
 done
-test "$(find "$base" -name '*.sql' | wc -l)" -eq "$baseline"
+test "$(find "$base" -name '*.sql' | wc -l)" -eq 60
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$base"
 psql -X -v ON_ERROR_STOP=1 -d "$db" <<'SQL'
 INSERT INTO businesses(id,name,business_type) VALUES ('11111111-1111-4111-8111-111111111111','Rehearsal shop','RETAIL_HARDWARE'), ('22222222-2222-4222-8222-222222222222','Second shop','RETAIL_HARDWARE');
@@ -36,19 +34,27 @@ cmp "$base/before" "$base/restored"
 export DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_upgrade_restored_ci
 migration_dir="$(realpath packages/db/migrations)"
 # This rehearsal includes the additive programme migration; not activation approval.
-test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 70
+test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 81
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir"
-test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 70
-test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 70
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 81
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 81
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/fingerprint.sql" > "$base/after"
 cmp "$base/before" "$base/after"
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir" | tee "$base/replay"
-grep -F '0 applied, 70 already applied' "$base/replay"
+grep -F '0 applied, 81 already applied' "$base/replay"
 psql -X -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci <<'SQL'
 DO $$
 BEGIN
  IF (SELECT role FROM staff WHERE id='66666666-6666-4666-8666-666666666666') <> 'CASHIER' THEN RAISE EXCEPTION 'cashier role changed'; END IF;
  IF EXISTS(SELECT 1 FROM branch_shift_sale_policy_events) OR EXISTS(SELECT 1 FROM pos_attendant_branch_assignments) THEN RAISE EXCEPTION 'unexpected opt-in/backfill'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_delivery_order_requests) OR EXISTS(SELECT 1 FROM marketplace_delivery_order_holds) OR EXISTS(SELECT 1 FROM marketplace_delivery_order_recipe_outputs) OR EXISTS(SELECT 1 FROM marketplace_delivery_order_events) THEN RAISE EXCEPTION 'unexpected delivery order backfill'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_delivery_quote_requests) OR EXISTS(SELECT 1 FROM marketplace_delivery_quote_lines) OR EXISTS(SELECT 1 FROM marketplace_delivery_quote_events) THEN RAISE EXCEPTION 'unexpected delivery quote backfill'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_delivery_riders) THEN RAISE EXCEPTION 'unexpected delivery roster backfill'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_pickup_recipe_outputs) THEN RAISE EXCEPTION 'unexpected recipe hold backfill'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_pickup_completions) THEN RAISE EXCEPTION 'unexpected marketplace pickup completion'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_stock_holds) THEN RAISE EXCEPTION 'unexpected marketplace stock hold'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_pickup_requests) OR EXISTS(SELECT 1 FROM marketplace_pickup_request_lines) OR EXISTS(SELECT 1 FROM marketplace_pickup_request_events) THEN RAISE EXCEPTION 'unexpected marketplace pickup request'; END IF;
+ IF EXISTS(SELECT 1 FROM marketplace_storefronts) OR EXISTS(SELECT 1 FROM marketplace_storefront_units) OR EXISTS(SELECT 1 FROM marketplace_storefront_audit) THEN RAISE EXCEPTION 'unexpected marketplace publication'; END IF;
  IF EXISTS(SELECT 1 FROM internal_event_feed_attempts) THEN RAISE EXCEPTION 'unexpected event retry backfill'; END IF;
  IF EXISTS(SELECT 1 FROM programme_organisations) OR EXISTS(SELECT 1 FROM programme_memberships) OR EXISTS(SELECT 1 FROM programmes) OR EXISTS(SELECT 1 FROM programme_cohorts) OR EXISTS(SELECT 1 FROM programme_participants) OR EXISTS(SELECT 1 FROM programme_enrolments) OR EXISTS(SELECT 1 FROM programme_requests) OR EXISTS(SELECT 1 FROM programme_audit_events) OR EXISTS(SELECT 1 FROM programme_training_pathways) OR EXISTS(SELECT 1 FROM programme_training_placements) OR EXISTS(SELECT 1 FROM programme_training_progress) OR EXISTS(SELECT 1 FROM programme_equipment_units) OR EXISTS(SELECT 1 FROM programme_equipment_allocations) OR EXISTS(SELECT 1 FROM programme_literacy_lessons) OR EXISTS(SELECT 1 FROM programme_literacy_attempts) OR EXISTS(SELECT 1 FROM programme_business_links) THEN RAISE EXCEPTION 'unexpected programme backfill'; END IF;
  IF (SELECT sum(amount_delta_minor) FROM cashbook_entries WHERE business_id='11111111-1111-4111-8111-111111111111') <> 2500 THEN RAISE EXCEPTION 'ledger balance changed'; END IF;
@@ -69,4 +75,4 @@ BEGIN
  INSERT INTO programme_cohorts(organisation_id,programme_id,name,capacity) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','dddddddd-dddd-4ddd-8ddd-dddddddddddd','Cohort A',1);
 END $$;
 SQL
-printf 'Upgrade rehearsal passed: %s -> 70, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n' "$baseline"
+printf 'Upgrade rehearsal passed: 60 -> 81, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n'

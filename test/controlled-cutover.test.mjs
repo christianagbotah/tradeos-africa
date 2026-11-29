@@ -5,9 +5,9 @@ const id={sha:'b'.repeat(40),previousSha:'a'.repeat(40),explicitApproval:true};
 function fixture(overrides={}){
  const calls=[],state=[];
  const values={
- preflight:{artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,previousVerified:true,targetMigrationRows:64},
+ preflight:{artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,previousVerified:true},
  backup:{checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:60},
- recheck:{quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:60,targetMigrationRows:64,migrationAction:'APPLY_REHEARSED_EXPANSION'},
+ recheck:{quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:60,migrationAction:'APPLY_REHEARSED_EXPANSION'},
  verifySchema:{appliedMigrations:64,compatible:true},
  health:{api:true,web:true,admin:true,public:true,sourceIdentity:true}};
  const ops=Object.fromEntries(['preflight','stage','quiesce','backup','recheck','migrate','verifySchema','activate','restart','health','commit','restore'].map(n=>[n,async()=>{calls.push(n);return values[n]}]));
@@ -49,32 +49,11 @@ test('rollback failure is an explicit recovery-required state',async()=>{
  assert.equal(f.state.at(-1),'RECOVERY_REQUIRED');
 });
 test('approved no-op schema avoids rerunning migrations',async()=>{
- const f=fixture({backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:64}),recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:64,targetMigrationRows:64,migrationAction:'NONE'})});
+ const f=fixture({backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:64}),recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:64,migrationAction:'NONE'})});
  await controlledCutover(f.ops,id);
  assert.equal(f.calls.includes('migrate'),false);
 });
 test('missing explicit approval prevents any operations',async()=>{
  const f=fixture();await assert.rejects(controlledCutover(f.ops,{...id,explicitApproval:false}));
  assert.deepEqual(f.calls,[]);
-});
-
-test('reviewed 0070 cutover binds the exact target and accepts only rehearsed baselines',async()=>{
- const before={artifactVerified:true,scope:'tradeos-africa/staging',storageReady:true,financeClear:true,migrationEligible:true,previousVerified:true,targetMigrationRows:70};
- for(const baseline of [60,64,70]){
-  const f=fixture({preflight:async()=>before,backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:baseline}),
-    recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:baseline,targetMigrationRows:70,migrationAction:baseline===70?'NONE':'APPLY_REHEARSED_EXPANSION'}),
-    verifySchema:async()=>({appliedMigrations:70,compatible:true})});
-  assert.equal((await controlledCutover(f.ops,id)).targetMigrationRows,70);
-  assert.equal(f.calls.includes('migrate'),baseline!==70);
- }
- for(const [baseline,target] of [[65,70],[60,64]]){
-  const f=fixture({preflight:async()=>before,backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:baseline}),
-    recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:baseline,targetMigrationRows:target,migrationAction:'APPLY_REHEARSED_EXPANSION'})});
-  await assert.rejects(controlledCutover(f.ops,id));assert.equal(f.calls.includes('migrate'),false);
-  assert.equal(f.calls.at(-1),'restore');
- }
- const bad=fixture({preflight:async()=>before,recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,sourceCommit:id.sha,migrationRows:60,targetMigrationRows:70,migrationAction:'APPLY_REHEARSED_EXPANSION'}),
-  verifySchema:async()=>({appliedMigrations:69,compatible:true})});
- await assert.rejects(controlledCutover(bad.ops,id));assert.equal(bad.calls.includes('activate'),false);
- assert.equal(bad.calls.at(-1),'restore');
 });

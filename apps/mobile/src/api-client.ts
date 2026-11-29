@@ -91,6 +91,8 @@ export type MobileInventoryItem = {
   name: string;
   stockUnitCode: string;
   available: number;
+  reservedForPickup?:number;
+  sellableAvailable?:number;
   quarantine: number;
   damaged: number;
   waste: number;
@@ -155,7 +157,7 @@ export type MobileApiClientOptions = {
   appVersion: string;
 };
 
-type ApiErrorPayload = { error?: string; message?: string };
+type ApiErrorPayload = { error?: string; message?: string; stockChanges?:unknown };
 type SessionResponse = { session?: MobileSessionTokens };
 
 export class MobileApiError extends Error {
@@ -163,6 +165,7 @@ export class MobileApiError extends Error {
     message: string,
     readonly statusCode: number,
     readonly code: string,
+    readonly stockChanges:MarketplaceStockChange[] = [],
   ) {
     super(message);
     this.name = "MobileApiError";
@@ -175,6 +178,8 @@ export class SessionExpiredError extends MobileApiError {
     this.name = "SessionExpiredError";
   }
 }
+
+import {parseMarketplaceStockChanges,type MarketplaceStockChange,type MarketplaceSearchResponse,type MarketplaceDetailResponse,type PickupRequestInput,type PickupRequestList,type PickupRequestResponse,type PickupRequestSummary} from "@tradeos/contracts";
 
 export class MobileApiClient {
   private readonly baseUrl: string;
@@ -206,6 +211,127 @@ export class MobileApiClient {
     }
     await this.options.persistence.saveSession(payload.session);
     return payload.user;
+  }
+
+  // Anonymous consumer browsing never loads or forwards a merchant session.
+  async searchPublicStorefronts(input:{search?:string;locality?:string;category?:string;after?:string}):Promise<MarketplaceSearchResponse>{
+    const q=new URLSearchParams();
+    for(const [key,value] of Object.entries(input))if(value?.trim())q.set(key,value.trim());
+    return this.publicMarketplaceJson("/v1/marketplace/storefronts?"+q.toString());
+  }
+  getPublicStorefront(id:string):Promise<MarketplaceDetailResponse>{
+    return this.publicMarketplaceJson("/v1/marketplace/storefronts/"+encodeURIComponent(id));
+  }
+  private async publicMarketplaceJson<T>(path:string):Promise<T>{
+    const response=await this.fetchImpl(this.baseUrl+path,{method:"GET",credentials:"omit",headers:{"Accept":"application/json"}});
+    const body=await readJson<T&ApiErrorPayload>(response);
+    if(!response.ok)throw apiError(response.status,body);
+    return body;
+  }
+
+  deliveryRoster(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryRosterResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/roster?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  deliveryStaff(userId:string,businessId:string):Promise<{staff:StaffDirectoryItem[]}>{
+    return this.customerScopedJson(userId,"/v1/staff?"+new URLSearchParams({businessId}),{method:"GET"});
+  }
+  saveDeliveryRider(userId:string,businessId:string,branchId:string,staffId:string,input:{expectedRevision:number;vehicleType:import("@tradeos/contracts").DeliveryVehicleType;serviceArea:string;enabled:boolean}):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/roster/"+encodeURIComponent(staffId)+"?"+new URLSearchParams({businessId,branchId}),{method:"PUT",body:JSON.stringify(input)});
+  }
+  myDeliveryProfile(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/me?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  setDeliveryAvailability(userId:string,businessId:string,branchId:string,expectedRevision:number,availability:import("@tradeos/contracts").DeliveryAvailability):Promise<import("@tradeos/contracts").DeliveryRiderResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery/me/availability?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify({expectedRevision,availability})});
+  }
+  deliveryOrderCapabilities():Promise<import("@tradeos/contracts").DeliveryOrderCapabilities>{
+    return this.publicMarketplaceJson("/v1/marketplace/delivery-order-capabilities");
+  }
+  listDeliveryOrders(userId:string):Promise<import("@tradeos/contracts").DeliveryOrderRequestList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests",{method:"GET"});
+  }
+  submitDeliveryOrder(userId:string,input:import("@tradeos/contracts").DeliveryOrderRequestInput):Promise<import("@tradeos/contracts").DeliveryOrderRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests",{method:"POST",body:JSON.stringify(input)});
+  }
+  recoverDeliveryOrder(userId:string,clientRequestId:string):Promise<import("@tradeos/contracts").DeliveryOrderRecoveryResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests/by-client-request/"+encodeURIComponent(clientRequestId),{method:"GET"});
+  }
+  cancelDeliveryOrder(userId:string,id:string,expectedRevision:number):Promise<import("@tradeos/contracts").DeliveryOrderRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-order-requests/"+encodeURIComponent(id)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  listMerchantDeliveryOrders(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryOrderRequestList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-order-requests?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  declineMerchantDeliveryOrder(userId:string,businessId:string,branchId:string,id:string,expectedRevision:number):Promise<import("@tradeos/contracts").DeliveryOrderRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-order-requests/"+encodeURIComponent(id)+"/decline?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  deliveryQuoteCapabilities():Promise<import("@tradeos/contracts").DeliveryQuoteCapabilities>{
+    return this.publicMarketplaceJson("/v1/marketplace/delivery-quote-capabilities");
+  }
+  listDeliveryQuotes(userId:string):Promise<import("@tradeos/contracts").DeliveryQuoteList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes",{method:"GET"});
+  }
+  submitDeliveryQuote(userId:string,input:import("@tradeos/contracts").DeliveryQuoteInput):Promise<import("@tradeos/contracts").DeliveryQuoteResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes",{method:"POST",body:JSON.stringify(input)});
+  }
+  recoverDeliveryQuote(userId:string,clientRequestId:string):Promise<import("@tradeos/contracts").DeliveryQuoteRecoveryResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes/by-client-request/"+encodeURIComponent(clientRequestId),{method:"GET"});
+  }
+  cancelDeliveryQuote(userId:string,id:string,expectedRevision:number):Promise<import("@tradeos/contracts").DeliveryQuoteResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/delivery-quotes/"+encodeURIComponent(id)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  listMerchantDeliveryQuotes(userId:string,businessId:string,branchId:string):Promise<import("@tradeos/contracts").DeliveryQuoteList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-quotes?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  decideMerchantDeliveryQuote(userId:string,businessId:string,branchId:string,id:string,decision:import("@tradeos/contracts").DeliveryQuoteDecision):Promise<import("@tradeos/contracts").DeliveryQuoteResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/delivery-quotes/"+encodeURIComponent(id)+"/decision?"+new URLSearchParams({businessId,branchId}),{method:"POST",body:JSON.stringify(decision)});
+  }
+  pickupCapabilities():Promise<{pickupRequestsEnabled:boolean}>{
+    return this.publicMarketplaceJson("/v1/marketplace/pickup-capabilities");
+  }
+  recoverPickupRequest(userId:string,clientRequestId:string):Promise<import("@tradeos/contracts").PickupRecoveryResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests/by-client-request/"+encodeURIComponent(clientRequestId),{method:"GET"});
+  }
+  listPickupRequests(userId:string):Promise<PickupRequestList>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests",{method:"GET"});
+  }
+  submitPickupRequest(userId:string,input:PickupRequestInput):Promise<PickupRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests",{method:"POST",body:JSON.stringify(input)});
+  }
+  cancelPickupRequest(userId:string,requestId:string,expectedRevision:number):Promise<PickupRequestResponse>{
+    return this.customerScopedJson(userId,"/v1/marketplace/pickup-requests/"+encodeURIComponent(requestId)+"/cancel",{method:"POST",body:JSON.stringify({expectedRevision})});
+  }
+  merchantPickupSummary(userId:string,businessId:string,branchId:string):Promise<PickupRequestSummary>{
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/summary?"+new URLSearchParams({businessId,branchId}),{method:"GET"});
+  }
+  listMerchantPickupRequests(userId:string,businessId:string,branchId:string):Promise<PickupRequestList>{
+    const scope=new URLSearchParams({businessId,branchId});
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests?"+scope,{method:"GET"});
+  }
+  decideMerchantPickupRequest(userId:string,businessId:string,branchId:string,requestId:string,expectedRevision:number,decision:"ACKNOWLEDGED"|"DECLINED"|"RESERVE"):Promise<PickupRequestResponse>{
+    const scope=new URLSearchParams({businessId,branchId});
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/"+encodeURIComponent(requestId)+(decision==="RESERVE"?"/reserve":"/decision")+"?"+scope,{method:"POST",body:JSON.stringify({expectedRevision,...(decision==="RESERVE"?{}:{decision})})});
+  }
+  completeMerchantPickupCash(userId:string,businessId:string,branchId:string,requestId:string,expectedRevision:number,expectedTotalMinor:number,cashReceivedMinor:number):Promise<PickupRequestResponse>{
+    const scope=new URLSearchParams({businessId,branchId});
+    return this.customerScopedJson(userId,"/v1/marketplace/merchant/pickup-requests/"+encodeURIComponent(requestId)+"/complete-cash?"+scope,{method:"POST",body:JSON.stringify({expectedRevision,expectedTotalMinor,cashReceivedMinor,confirmCashReceived:true})});
+  }
+  // Pin each consumer operation to the already signed-in identity. Never retry a
+  // request using credentials from a changed account or overwrite merchant storage.
+  private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{
+    const session=await this.options.persistence.loadSession();
+    if(!session)throw new SessionExpiredError();
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},session.accessToken);
+    const me=await readJson<MobileMe & ApiErrorPayload>(identity);
+    if(!identity.ok||me.user?.id!==userId)throw new SessionExpiredError();
+    const current=await this.options.persistence.loadSession();
+    if(current?.accessToken!==session.accessToken)throw new SessionExpiredError();
+    const response=await this.fetchAuthorized(path,init,session.accessToken);
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    const after=await this.options.persistence.loadSession();
+    if(after?.accessToken!==session.accessToken||response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
   }
 
   getMe(): Promise<MobileMe> {
@@ -565,6 +691,7 @@ function apiError(statusCode: number, payload: ApiErrorPayload): MobileApiError 
     payload.message ?? "TradeOS could not complete the request.",
     statusCode,
     payload.error ?? "API_REQUEST_FAILED",
+    payload.error==="MARKETPLACE_STOCK_CHANGED"?parseMarketplaceStockChanges(payload.stockChanges):[],
   );
 }
 

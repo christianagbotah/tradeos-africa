@@ -14,6 +14,8 @@ export interface TrackedRowLike {
   };
   stock: {
     available: number;
+    reservedForPickup?: number;
+    sellableAvailable?: number;
     quarantine: number;
     damaged: number;
     waste: number;

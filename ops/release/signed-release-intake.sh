@@ -41,7 +41,7 @@ chgrp lightworld "$q" "$root"
 chmod 0750 "$q" "$root"
 # The database check deliberately reports backup unavailable: only root checks backup files.
 set +e
-report="$(runuser -u lightworld -- /usr/bin/env -i HOME=/home/lightworld PATH=/usr/bin:/bin /usr/bin/node --env-file="$env_file" "$script_dir/check-signed-release-readiness.mjs" "$root" "$sha" --admission=0070)"
+report="$(runuser -u lightworld -- /usr/bin/env -i HOME=/home/lightworld PATH=/usr/bin:/bin /usr/bin/node --env-file="$env_file" "$script_dir/check-signed-release-readiness.mjs" "$root" "$sha")"
 rc=$?
 set -e
 [[ "$rc" == 65 && -n "$report" ]] || exit 65

@@ -201,7 +201,7 @@ export function InventoryAdjustmentSheet({ row, onClose, onSaved }: InventoryAdj
           <div className="tos-stock-hero tos-animate-fade-in-up">
             <div className="tos-stock-hero__head">
               <div className="tos-stock-hero__head-main">
-                <span className="tos-stock-hero__eyebrow">Available now (last known)</span>
+                <span className="tos-stock-hero__eyebrow">Physical available (last known)</span>
                 <h3 className="tos-stock-hero__title">{row.item.name}</h3>
                 <p className="tos-stock-hero__sub">
                   {row.item.sku ? `SKU ${row.item.sku}` : "No SKU"} · counted in {unitCode}
@@ -213,7 +213,7 @@ export function InventoryAdjustmentSheet({ row, onClose, onSaved }: InventoryAdj
             </div>
             <div className="tos-stock-hero__qty-row">
               <span className="tos-stock-hero__qty-label">Available</span>
-              <span className="tos-stock-hero__qty">{available}</span>
+              <span className="tos-stock-hero__qty">{available}</span>{(row.stock?.reservedForPickup??0)>0?<small>Pickup held {row.stock?.reservedForPickup} · Sellable {row.stock?.sellableAvailable}. Release holds before removing protected stock.</small>:null}
               <span className="tos-stock-hero__qty-unit">{unitCode}</span>
             </div>
           </div>

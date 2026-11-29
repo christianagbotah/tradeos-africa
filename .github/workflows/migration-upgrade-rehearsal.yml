@@ -1,4 +1,4 @@
-name: Rehearse approved baseline candidates 0060 and 0064
+name: Rehearse upgrade from deployed schema 0060
 on:
   pull_request:
     paths:
@@ -13,10 +13,6 @@ jobs:
   upgrade-rehearsal:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        baseline: [60, 64]
     services:
       postgres:
         image: postgres:18-alpine
@@ -44,6 +40,4 @@ jobs:
           echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
       - run: pnpm --filter @tradeos/api... install --frozen-lockfile
       - name: Restore and upgrade synthetic baseline
-        env:
-          TRADEOS_REHEARSAL_BASELINE: ${{ matrix.baseline }}
         run: bash scripts/qa/upgrade-0060-to-0064.sh

@@ -16,7 +16,6 @@ SCRIPT_FILES=(
   check-promotion-migrations.mjs
   check-promotion-finance.mjs
   check-signed-release-readiness.mjs
-  proposed-expansion-0070.mjs
   check-root-backup-evidence.py
 )
 usage() { echo 'usage: install-root-signed-intake.sh <absolute-clean-repo-checkout> <exact-current-main-sha> [--check|--install]' >&2; }

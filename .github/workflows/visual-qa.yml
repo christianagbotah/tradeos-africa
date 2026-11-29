@@ -73,6 +73,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_qa
           PORT: 4000
+          TRADEOS_MARKETPLACE_ENABLED: "true"
+          TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
+          TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED: "true"
+          TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED: "true"
           MEDIA_STORAGE_ROOT: ${{ runner.temp }}/tradeos-visual-qa-media
         run: |
           pnpm --filter @tradeos/api dev &
@@ -273,6 +277,14 @@ jobs:
                         'programme-mentor-'||split_part(o.name,' ',3)||'@tradeos.test',
                         'programme-coordinator-'||split_part(o.name,' ',3)||'@tradeos.test')
           WHERE o.name IN ('Skills QA 390','Skills QA 1280');
+          -- Fictional published listing on isolated hosted QA only; approval lifecycle is tested by API integration tests.
+          INSERT INTO marketplace_storefronts(business_id,branch_id,display_name,category,locality,currency_code,pickup,delivery,visit,revision,state,public_latitude,public_longitude)
+          SELECT b.id,br.id,'Synthetic Nearby Grocery','GROCERIES','QA Community',b.currency_code,true,false,true,2,'PUBLISHED',5.604,-0.187
+          FROM businesses b JOIN branches br ON br.business_id=b.id WHERE b.name='QA Trading Co';
+          INSERT INTO marketplace_storefront_units(storefront_id,item_id,unit_code,item_name,unit_label,item_kind,price_minor,business_id)
+          SELECT s.id,i.id,cu.unit_code,i.name,cu.unit_label,i.kind,cu.default_sale_price_minor,s.business_id
+          FROM marketplace_storefronts s JOIN catalog_items i ON i.business_id=s.business_id JOIN catalog_item_units cu ON cu.item_id=i.id AND cu.business_id=s.business_id
+          WHERE s.display_name='Synthetic Nearby Grocery' AND i.name='Rice 5kg Bag' AND cu.can_sell;
           SQL
 
       # API_BASE_URL is EXPLICIT: web installs /v1 + /api rewrites against the
@@ -338,6 +350,30 @@ jobs:
           }
 
           const browser = await chromium.launch();
+
+          // Guest discovery uses a real API and a synthetic location, never a customer address.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900},geolocation:{latitude:5.604,longitude:-0.187},permissions:["geolocation"]});
+            const p=await ctx.newPage();
+            try{
+              await p.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
+              await p.getByRole("heading",{name:"Synthetic Nearby Grocery",exact:true}).waitFor({timeout:30000});
+              await p.getByLabel("Business or product").fill("Rice 5kg");
+              await p.getByRole("button",{name:"Use my location",exact:true}).click();
+              await p.getByRole("heading",{name:"Businesses near you",exact:true}).waitFor({timeout:30000});
+              await p.getByText("Approximate straight-line proximity, not road or delivery distance.",{exact:true}).waitFor();
+              const card=p.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"});
+              await card.getByRole("button",{name:"View storefront",exact:true}).click();
+              await p.getByText("Rice 5kg Bag",{exact:true}).waitFor({timeout:15000});
+              await p.getByText("₵72.00",{exact:true}).waitFor();
+              await p.getByText(/Stock is rechecked before a pickup request is recorded. Payments are not enabled/).waitFor();
+              if(await p.getByText("Club Beer",{exact:true}).count())throw Error("Unpublished item leaked");
+              if(await p.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2))throw Error("Horizontal overflow");
+              await assertCleanBody(p,"marketplace-"+width);
+              await p.screenshot({path:EVIDENCE+"/marketplace-"+width+".png",fullPage:true});screenshotCount++;
+            }catch(err){failures.push("marketplace-"+width+": "+err.message);}
+            finally{await ctx.close();}
+          }
 
           // Actual programme-only users must not be forced into merchant onboarding.
           for(const width of [390,1280]){
@@ -1082,6 +1118,158 @@ jobs:
           const state = await loginContext.storageState();
           await loginContext.close();
 
+          // Customer requests are tested through the real browser and API in isolated QA.
+          for(const width of [390,1280]){
+            const buyerCtx=await browser.newContext({viewport:{width,height:900}});
+            const ownerCtx=await browser.newContext({storageState:state,viewport:{width,height:900}});
+            const buyer=await buyerCtx.newPage(),owner=await ownerCtx.newPage();
+            let rivalRequestId=null,rivalToken=null;
+            try{
+              await buyer.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
+              await buyer.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"}).getByRole("button",{name:"View storefront"}).click({timeout:30000});
+              const panel=buyer.getByRole("region",{name:"Pickup requests",exact:true});
+              await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click();
+              const quantity=panel.getByLabel("Quantity for Rice 5kg Bag");
+              const max=Number(await quantity.getAttribute("max"));
+              if(max<2||max>99)throw Error("Expected a valid stock quantity limit");
+              await quantity.fill(String(max+1));
+              if(await quantity.inputValue()!==String(max))throw Error("Cart quantity was not clamped to available stock");
+              await panel.getByRole("alert").filter({hasText:"Only "+max+" available"}).waitFor();
+              await quantity.fill("2");
+              await panel.getByText("Listed subtotal: ₵144.00",{exact:true}).waitFor();
+              await panel.getByRole("button",{name:"Create a customer account",exact:true}).click();
+              await panel.getByLabel("Name",{exact:true}).fill("Synthetic buyer "+width);
+              await panel.getByLabel("Email",{exact:true}).fill("pickup-buyer-"+width+"@tradeos.test");
+              await panel.getByLabel("Password",{exact:true}).fill("Synthetic-QA-1234!");
+              await panel.getByRole("button",{name:"Create account",exact:true}).click();
+              await panel.getByRole("button",{name:"Refresh requests",exact:true}).waitFor();
+              if(width===390){
+                // The real server rejects a stale expected price without posting a hold.
+                const submitPattern="**/v1/marketplace/pickup-requests";
+                const stalePriceRoute=async route=>{
+                  if(route.request().method()!=="POST")return route.continue();
+                  const input=route.request().postDataJSON();
+                  input.lines[0].expectedPriceMinor-=1;
+                  return route.continue({postData:JSON.stringify(input)});
+                };
+                await buyer.route(submitPattern,stalePriceRoute);
+                await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+                await panel.getByRole("alert").filter({hasText:"No request was created"}).waitFor({timeout:20000});
+                await buyer.unroute(submitPattern,stalePriceRoute);
+                if(await panel.getByRole("heading",{name:/ · Cart$/}).count())throw Error("Stale-price cart was not cleared");
+                await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click({timeout:20000});
+                await panel.getByLabel("Quantity for Rice 5kg Bag").fill("2");
+                await panel.getByText("Listed subtotal: ₵144.00",{exact:true}).waitFor();
+              }
+              const stores=await (await buyer.request.get(WEB+"/v1/marketplace/storefronts?search="+encodeURIComponent("Synthetic Nearby Grocery"))).json();
+              const store=stores.storefronts.find(x=>x.name==="Synthetic Nearby Grocery");
+              if(!store)throw Error("Missing synthetic storefront");
+              const menu=await (await buyer.request.get(WEB+"/v1/marketplace/storefronts/"+store.id)).json();
+              const rice=menu.units.find(x=>x.name==="Rice 5kg Bag");
+              if(!rice||rice.availableQuantity<2)throw Error("Synthetic stock unavailable");
+              const reg=await buyer.request.post(WEB+"/v1/auth/register",{data:{displayName:"Synthetic competing customer",email:"stock-rival-"+width+"@tradeos.test",password:"Synthetic-QA-1234!",platform:"WEB",deviceKey:"stock-rival-"+width,appVersion:"test"}});
+              if(!reg.ok())throw Error("Rival registration failed "+reg.status());
+              rivalToken=(await reg.json()).session.accessToken;
+              const hold=await buyer.request.post(WEB+"/v1/marketplace/pickup-requests",{headers:{Authorization:"Bearer "+rivalToken},data:{storefrontId:store.id,clientRequestId:globalThis.crypto.randomUUID(),currencyCode:"GHS",lines:[{unitId:rice.id,quantity:rice.availableQuantity-1,expectedPriceMinor:rice.priceMinor}]}});
+              if(!hold.ok())throw Error("Rival reservation failed "+hold.status());
+              rivalRequestId=(await hold.json()).request.id;
+              await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+              await panel.getByRole("alert").filter({hasText:/only 1 available/}).waitFor({timeout:20000});
+              if(await quantity.inputValue()!=="1")throw Error("Stale cart was not corrected to one");
+              await panel.getByText("Listed subtotal: ₵72.00",{exact:true}).waitFor();
+              if(width===390){
+                // Commit the real request but interrupt delivery of the response.
+                const pattern="**/v1/marketplace/pickup-requests";
+                let committedId=null;
+                const dropResponse=async route=>{
+                  if(route.request().method()!=="POST")return route.continue();
+                  const response=await route.fetch();
+                  if(!response.ok())throw Error("Synthetic request did not commit");
+                  committedId=(await response.json()).request.id;
+                  await route.abort("failed");
+                };
+                await buyer.route(pattern,dropResponse);
+                await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+                await panel.getByRole("alert").waitFor({timeout:20000});
+                if(!committedId)throw Error("Missing committed interrupted request");
+                await buyer.unroute(pattern,dropResponse);
+                await buyer.reload({waitUntil:"domcontentloaded"});
+                await buyer.getByRole("article").filter({hasText:"Synthetic Nearby Grocery"}).getByRole("button",{name:"View storefront"}).click({timeout:30000});
+                await panel.getByLabel("Email or phone",{exact:true}).fill("pickup-buyer-"+width+"@tradeos.test");
+                await panel.getByLabel("Password",{exact:true}).fill("Synthetic-QA-1234!");
+                await panel.getByRole("button",{name:"Sign in",exact:true}).click();
+                const recovery=panel.getByRole("region",{name:"Interrupted pickup request"});
+                await recovery.getByRole("button",{name:"Check original request",exact:true}).click({timeout:20000});
+                await panel.getByText(/Original request recovered: Awaiting merchant/).waitFor({timeout:20000});
+                await panel.getByText(new RegExp("^Request "+committedId.slice(0,8))).waitFor();
+                if(await recovery.count())throw Error("Verified recovery journal was not cleared");
+              }else{
+              await panel.getByRole("button",{name:"Send pickup request",exact:true}).click();
+              await panel.getByText(/Request recorded. Stock held temporarily/).waitFor({timeout:20000});
+              }
+              await panel.getByText(/Stock held until/).waitFor({timeout:20000});
+              await panel.getByText(/Rice 5kg Bag · bag · Out of stock/).waitFor({timeout:15000});
+              if(!await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).isDisabled())throw Error("Sold-out product still orderable");
+              const reference=await panel.getByText(/^Request [0-9a-f]{8}/).textContent();
+              const prefix=reference.match(/^Request [0-9a-f]{8}/)?.[0];
+              if(!prefix)throw Error("Missing request reference");
+              await owner.goto(WEB+"/dashboard",{waitUntil:"domcontentloaded"});
+              const alert=owner.getByRole("region",{name:"Marketplace requests awaiting review"});
+              await alert.getByRole("heading",{name:"New pickup requests"}).waitFor({timeout:30000});
+              await alert.getByRole("link",{name:/Open inbox/}).click();
+              const card=owner.getByRole("article").filter({hasText:prefix});
+              await card.getByRole("button",{name:"Acknowledge",exact:true}).click({timeout:30000});
+              await owner.getByRole("region",{name:"Confirm decision"}).getByRole("button",{name:"Confirm decision"}).click();
+              await card.getByText("Acknowledged",{exact:true}).waitFor({timeout:20000});
+              await card.getByText(/Stock held until/).waitFor({timeout:20000});
+              await panel.getByRole("button",{name:"Refresh requests",exact:true}).click();
+              await panel.getByText(/Acknowledged ·/).waitFor();
+              await panel.getByText(/Stock held until/).waitFor();
+              for(const [p,label] of [[buyer,"buyer"],[owner,"owner"]]){
+                if(await p.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+2))throw Error(label+" horizontal overflow");
+                await assertCleanBody(p,"pickup-"+label+"-"+width);
+                await p.screenshot({path:EVIDENCE+"/pickup-"+label+"-"+width+".png",fullPage:true});screenshotCount++;
+              }
+              if(width===390){
+                await panel.getByRole("button",{name:"Cancel request",exact:true}).click();
+                await panel.getByText(/Cancelled ·/).waitFor({timeout:15000});
+                await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
+                await card.getByText("CANCELLED",{exact:true}).waitFor();
+                await card.getByText("Stock hold ended",{exact:true}).waitFor();
+                // Sign out with an actual cart and historical request visible.
+                await panel.getByRole("button",{name:"Add Rice 5kg Bag",exact:true}).click({timeout:20000});
+                await panel.getByRole("heading",{name:/ · Cart$/}).waitFor();
+                await panel.getByRole("button",{name:"Sign out / sign in again",exact:true}).click();
+                await panel.getByRole("heading",{name:"Customer sign in",exact:true}).waitFor();
+                if(await panel.getByRole("heading",{name:/ · Cart$/}).count()||await panel.getByText(/Cancelled ·/).count())throw Error("Previous buyer data survived sign-out");
+                if(await panel.getByLabel("Email or phone",{exact:true}).inputValue())throw Error("Previous buyer identifier survived sign-out");
+              }else{
+                await card.getByRole("button",{name:"Record cash collection",exact:true}).click();
+                const confirmation=owner.getByRole("region",{name:"Confirm decision"});
+                const cash=confirmation.getByRole("textbox",{name:"Cash received"});
+                const confirm=confirmation.getByRole("button",{name:"Confirm received cash and post sale"});
+                await cash.fill("70");
+                if(!await confirm.isDisabled())throw Error("Incorrect cash amount can be confirmed");
+                await cash.fill("72.00");await confirm.click();
+                await card.getByText("COMPLETED",{exact:true}).waitFor({timeout:20000});
+                await owner.getByText(/Cash collection recorded in POS/).waitFor();
+                await panel.getByRole("button",{name:"Refresh requests",exact:true}).click();
+                await panel.getByText(/Collected ·/).waitFor();
+                await panel.getByText(/Merchant recorded cash collection of ₵72.00/).waitFor();
+                if(await panel.getByRole("button",{name:"Cancel request",exact:true}).count())throw Error("Completed request can still be cancelled");
+                await owner.getByRole("button",{name:"Refresh inbox",exact:true}).click();
+                const receipt=card.getByRole("link",{name:"View receipt",exact:true});
+                await receipt.waitFor({timeout:20000});
+                const receiptPath=await receipt.getAttribute("href");
+                if(!/^\/sales\/receipt\/[0-9a-f-]{36}$/.test(receiptPath??""))throw Error("Missing scoped posted receipt link");
+                await receipt.click();await owner.waitForURL("**/sales/receipt/**");
+                await owner.getByRole("button",{name:"Download receipt PDF",exact:true}).waitFor({timeout:20000});
+              }
+            }catch(err){failures.push("pickup-flow-"+width+": "+err.message);}
+            finally{if(rivalRequestId&&rivalToken){await buyer.request.post(WEB+"/v1/marketplace/pickup-requests/"+rivalRequestId+"/cancel",{headers:{Authorization:"Bearer "+rivalToken},data:{expectedRevision:1}}).catch(()=>{});}await buyerCtx.close();await ownerCtx.close();}
+          }
+
+
           // Merchant UAT regression: exercise client-side navigation (no reload)
           // and the actual scroll lock, including stock-adjustment open/close.
           for (const width of [390, 1280]) {
@@ -1232,7 +1420,7 @@ jobs:
                 // has hydrated successfully. Assert UI readiness instead so that
                 // a genuine stuck loading state still fails visual QA.
                 await p.goto(`${WEB}${route.path}`, {
-                  waitUntil: route.name === "returns" ? "domcontentloaded" : "networkidle",
+                  waitUntil: ["returns","dashboard"].includes(route.name) ? "domcontentloaded" : "networkidle",
                   timeout: 30000,
                 });
                 if (route.name === "returns") {

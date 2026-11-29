@@ -1,0 +1,123 @@
+name: Seed isolated marketplace demo
+on:
+  pull_request:
+    paths:
+      - 'apps/api/src/scripts/seed-marketplace-demo.ts'
+      - '.github/workflows/marketplace-demo-seed.yml'
+      - 'packages/db/migrations/**'
+      - 'scripts/qa/marketplace-demo-browser.mjs'
+      - 'apps/web/app/(workspace)/marketplace/delivery/**'
+      - 'apps/api/src/marketplace/delivery-roster.ts'
+      - 'apps/api/src/marketplace/delivery-quotes.ts'
+      - 'apps/web/app/near-me/**'
+      - 'apps/web/app/(workspace)/marketplace/delivery-quotes/**'
+      - 'apps/web/app/(workspace)/marketplace/delivery-orders/**'
+      - 'apps/mobile/src/screens/DeliveryRosterScreen.tsx'
+      - 'apps/mobile/src/delivery-roster-model.ts'
+      - 'apps/mobile/src/screens/NativeDeliveryOrderPanel.tsx'
+      - 'apps/mobile/src/screens/MerchantDeliveryOrderScreen.tsx'
+      - 'apps/mobile/src/screens/NativeDeliveryQuotePanel.tsx'
+      - 'apps/mobile/src/screens/MerchantDeliveryQuoteScreen.tsx'
+      - 'apps/mobile/src/api-client.ts'
+      - 'packages/contracts/src/marketplace.ts'
+      - 'packages/domain/src/marketplace-dispatch.ts'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: tradeos_marketplace_demo
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_marketplace_demo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_marketplace_demo
+      TRADEOS_DEMO_SEED_CONFIRM: ISOLATED_MARKETPLACE_DEMO
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tradeos/contracts build && pnpm --filter @tradeos/domain build && pnpm --filter @tradeos/client-core build
+      - name: Apply migrations to disposable database
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$(realpath packages/db/migrations)"
+      - name: Seed and verify the synthetic Ghana marketplace
+        run: |
+          set -euo pipefail
+          export TRADEOS_DEMO_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$TRADEOS_DEMO_PASSWORD"
+          printf 'TRADEOS_DEMO_PASSWORD=%s\n' "$TRADEOS_DEMO_PASSWORD" >> "$GITHUB_ENV"
+          export TRADEOS_DEMO_REPORT_PATH="$RUNNER_TEMP/marketplace-demo-report.json"
+          pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts
+          # A repeat invocation must fail closed without inserting duplicate records.
+          if pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts > "$RUNNER_TEMP/seed-repeat.log" 2>&1; then
+            echo 'Repeat seed unexpectedly succeeded' >&2
+            exit 1
+          fi
+          grep -F 'Demo seed requires a fresh database' "$RUNNER_TEMP/seed-repeat.log"
+          # Reject the normal integration database before connecting.
+          if DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci pnpm --filter @tradeos/api exec tsx src/scripts/seed-marketplace-demo.ts > "$RUNNER_TEMP/seed-wrong-db.log" 2>&1; then
+            echo 'Wrong database unexpectedly accepted' >&2
+            exit 1
+          fi
+          grep -F 'Refusing seed' "$RUNNER_TEMP/seed-wrong-db.log"
+      - name: Verify demo marketplace in mobile and desktop browsers
+        env:
+          API_BASE_URL: http://127.0.0.1:4000
+          TRADEOS_MARKETPLACE_ENABLED: "true"
+          TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
+          TRADEOS_MARKETPLACE_CASH_COLLECTION_ENABLED: "true"
+          TRADEOS_MARKETPLACE_RECIPE_PICKUP_ENABLED: "true"
+          TRADEOS_MARKETPLACE_DELIVERY_ROSTER_ENABLED: "true"
+          TRADEOS_MARKETPLACE_DELIVERY_QUOTES_ENABLED: "true"
+          TRADEOS_MARKETPLACE_DELIVERY_ORDER_REQUESTS_ENABLED: "true"
+          TRADEOS_DEMO_BROWSER_OUTPUT: ${{ runner.temp }}/marketplace-demo-browser
+        run: |
+          set -euo pipefail
+          pnpm --filter @tradeos/api build
+          pnpm exec playwright install --with-deps chromium
+          # Only run the HTTP application, without external worker schedulers.
+          node --input-type=module -e 'import {buildApp} from "./apps/api/dist/app.js"; import {createPool} from "./apps/api/dist/db.js"; const app=buildApp(createPool()); await app.listen({host:"127.0.0.1",port:4000});' > "$RUNNER_TEMP/demo-api.log" 2>&1 &
+          API_PID=$!
+          pnpm --filter @tradeos/web dev > "$RUNNER_TEMP/demo-web.log" 2>&1 &
+          WEB_PID=$!
+          trap 'kill "$API_PID" "$WEB_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1 && curl -fsS http://127.0.0.1:3000/ >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:4000/health >/dev/null
+          curl -fsS http://127.0.0.1:3000/ >/dev/null
+          node scripts/qa/marketplace-demo-browser.mjs
+      - name: Upload demo browser screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-demo-browser
+          path: ${{ runner.temp }}/marketplace-demo-browser/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload non-secret synthetic fixture summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-demo-fixture-summary
+          path: ${{ runner.temp }}/marketplace-demo-report.json
+          if-no-files-found: error
+          retention-days: 7

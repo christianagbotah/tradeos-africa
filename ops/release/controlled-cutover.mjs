@@ -21,11 +21,8 @@ export async function controlledCutover(ops, identity) {
     const before=await ops.preflight(identity);
     if (before?.artifactVerified!==true||before?.scope!=='tradeos-africa/staging'||
         before?.storageReady!==true||before?.financeClear!==true||
-        before?.migrationEligible!==true||before?.previousVerified!==true||![64,70].includes(before?.targetMigrationRows))
+        before?.migrationEligible!==true||before?.previousVerified!==true)
       throw new CutoverRejected('Preflight is not clear');
-    const targetRows=before.targetMigrationRows;
-    const allowedBaselines=targetRows===70?[60,64]:[60];
-    state.targetMigrationRows=targetRows;
     await advance('STAGE');
     await ops.stage(identity);
     // Set before stopping anything: partial quiescence must still recover.
@@ -35,16 +32,15 @@ export async function controlledCutover(ops, identity) {
     await advance('BACKUP');
     const backup=await ops.backup(identity);
     if(backup?.checksumsVerified!==true||backup?.isolatedRestoresVerified!==3||
-        backup?.fresh!==true||![...allowedBaselines,targetRows].includes(backup?.migrationRows))
+        backup?.fresh!==true||![60,64].includes(backup?.migrationRows))
       throw new CutoverRejected('Fresh independently verified backup required');
     await advance('RECHECK');
     const snapshot=await ops.recheck(identity,backup);
     if(snapshot?.quiescent!==true||snapshot?.financeClear!==true||snapshot?.migrationEligible!==true||
        snapshot?.sourceCommit!==identity.sha||snapshot?.migrationRows!==backup.migrationRows||
-       snapshot?.targetMigrationRows!==targetRows||
        !['APPLY_REHEARSED_EXPANSION','NONE'].includes(snapshot?.migrationAction)||
-       (snapshot.migrationAction==='APPLY_REHEARSED_EXPANSION'&&!allowedBaselines.includes(snapshot.migrationRows))||
-       (snapshot.migrationAction==='NONE'&&snapshot.migrationRows!==targetRows))
+       (snapshot.migrationAction==='APPLY_REHEARSED_EXPANSION'&&snapshot.migrationRows!==60)||
+       (snapshot.migrationAction==='NONE'&&snapshot.migrationRows!==64))
        throw new CutoverRejected('Cutover snapshot no longer matches approved release and backup');
     if(snapshot.migrationAction==='APPLY_REHEARSED_EXPANSION'){
       state.migrationStarted=true;
@@ -53,7 +49,7 @@ export async function controlledCutover(ops, identity) {
     }
     await advance('VERIFY_SCHEMA');
     const schema=await ops.verifySchema(identity);
-    if(schema?.appliedMigrations!==targetRows||schema?.compatible!==true)
+    if(schema?.appliedMigrations!==64||schema?.compatible!==true)
       throw new CutoverRejected('Final migration ledger not compatible');
     await advance('ACTIVATE');
     state.activated=true;
