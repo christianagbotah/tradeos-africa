@@ -3,8 +3,7 @@ import {randomUUID} from "node:crypto";
 import {mkdir,writeFile} from "node:fs/promises";
 import {spawnSync} from "node:child_process";
 import {chromium} from "playwright";
-import {createRequire} from "node:module";
-import {resolve} from "node:path";
+import {deflateSync} from "node:zlib";
 
 const API=process.env.PRINT_QA_API||"http://127.0.0.1:4000";
 const WEB=process.env.PRINT_QA_WEB||"http://localhost:3000";
@@ -33,8 +32,15 @@ async function fixtures(){
     countryCode:"GH",currencyCode:"GHS",timezone:"Africa/Accra",
   },token);
   const businessId=joined.business.id,branchId=joined.branch.id;
-  const sharp=createRequire(resolve("apps/api/package.json"))("sharp");
-  const logo=await sharp({create:{width:180,height:80,channels:3,background:"#168456"}}).png().toBuffer();
+  // Generate a valid synthetic RGB PNG using the standard library only.
+  // The deployed 0060 baseline has no sharp dependency.
+  const width=180,height=80;
+  const crc32=bytes=>{let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;};
+  const chunk=(type,data)=>{const tag=Buffer.from(type),length=Buffer.alloc(4),crc=Buffer.alloc(4);length.writeUInt32BE(data.length);crc.writeUInt32BE(crc32(Buffer.concat([tag,data])));return Buffer.concat([length,tag,data,crc]);};
+  const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(width,0);ihdr.writeUInt32BE(height,4);ihdr[8]=8;ihdr[9]=2;
+  const scan=Buffer.alloc((width*3+1)*height);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=y*(width*3+1)+1+x*3;scan[i]=22;scan[i+1]=132;scan[i+2]=86;}
+  const logo=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk("IHDR",ihdr),chunk("IDAT",deflateSync(scan)),chunk("IEND",Buffer.alloc(0))]);
   const form=new FormData();form.append("file",new Blob([logo],{type:"image/png"}),"print-qa-logo.png");
   const uploaded=await fetch(API+"/v1/businesses/"+businessId+"/logo",{method:"POST",headers:{authorization:"Bearer "+token},body:form});
   if(!uploaded.ok)throw Error("Print QA logo upload failed: "+uploaded.status);
