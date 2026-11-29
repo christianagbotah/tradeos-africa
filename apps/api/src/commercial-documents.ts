@@ -444,6 +444,16 @@ export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:Databa
                 cancelled_at=CASE WHEN $3='CANCELLED' THEN now() ELSE cancelled_at END,
                 updated_at=now() WHERE business_id=$1 AND id=$2`,
               [businessId,documentId,target]);
+            if(action==="cancel"){
+              await tx.query(`WITH cancelled AS (
+                UPDATE commercial_document_emails SET status='CANCELLED',last_error_code='DOCUMENT_CANCELLED',updated_at=now()
+                WHERE business_id=$1 AND branch_id=$2 AND document_id=$3 AND status IN ('PREPARED','QUEUED')
+                RETURNING id
+              )
+              INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,payload)
+              SELECT $1,$2,$4,'COMMERCIAL_EMAIL_CANCELLED','COMMERCIAL_DOCUMENT_EMAIL',id,jsonb_build_object('documentId',$3::uuid,'reason','DOCUMENT_CANCELLED') FROM cancelled`,
+                [businessId,document.branch_id,documentId,access.staffId]);
+            }
             await audit(tx,{businessId,branchId:document.branch_id,staffId:access.staffId,
               eventType:action==="issue"?"COMMERCIAL_DOCUMENT_ISSUED":"COMMERCIAL_DOCUMENT_CANCELLED",
               documentId,kind:document.kind,number:document.document_number});
