@@ -331,6 +331,33 @@ describe("System Admin SaaS billing ledger", () => {
     expect(await count("subscription_payments")).toBe(1);
   });
 
+  it("lists bounded billing attention with due, draft and refund evidence without mutating records",async()=>{
+    const f=await seedInvoice(5000);
+    const cookie=await adminCookieFor("attention-billing@tradeos.test","BILLING");
+    const url="/api/admin/billing/attention";
+    await pool.query("UPDATE business_subscriptions SET current_period_starts_at=now()-interval '20 days',current_period_ends_at=now()+interval '2 days' WHERE id=$1",[f.subscriptionId]);
+    await pool.query("UPDATE subscription_invoices SET due_at=now()-interval '1 day',period_start=now()-interval '20 days',period_end=now()+interval '2 days' WHERE id=$1",[f.invoiceId]);
+    const inspect=async()=>{const r=await app.inject({method:"GET",url,headers:cookieHeader(cookie)});expect(r.statusCode,r.body).toBe(200);expect(r.headers["cache-control"]).toBe("no-store");return r.json();};
+    expect((await inspect()).items).toEqual(expect.arrayContaining([expect.objectContaining({subscriptionId:f.subscriptionId,renewalReview:true,overdueInvoiceCount:1})]));
+    const paid=await recordProviderPayment(pool,{businessId:f.businessId,invoiceId:f.invoiceId,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"attention-paid",providerTransactionReference:"attention-paid",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
+    await recordProviderRefund(pool,{businessId:f.businessId,paymentId:paid.id,amountMinor:500,currencyCode:"GHS",provider:"TESTPAY",providerEventReference:"attention-refund",providerRefundReference:"attention-refund",status:"SUCCEEDED",completedAt:new Date().toISOString()});
+    expect((await inspect()).items).toEqual(expect.arrayContaining([expect.objectContaining({subscriptionId:f.subscriptionId,refundedCurrentInvoiceCount:1,overdueInvoiceCount:1})]));
+    await pool.query(`WITH added AS (
+      INSERT INTO businesses(name,business_type,country_code,currency_code,status)
+      SELECT 'Queue tenant '||g,'RETAIL','GH','GHS','ACTIVE' FROM generate_series(1,51) g RETURNING id
+     ) INSERT INTO business_subscriptions(business_id,plan_id,status,trial_ends_at)
+     SELECT added.id,s.plan_id,'TRIALING',now()+interval '1 day' FROM added CROSS JOIN business_subscriptions s WHERE s.id=$1`,[f.subscriptionId]);
+    const page=await inspect();expect(page.items).toHaveLength(50);expect(page.nextCursor).toEqual(expect.any(String));
+    const tail=await app.inject({method:"GET",url:url+"?after="+page.nextCursor,headers:cookieHeader(cookie)});
+    expect(tail.statusCode,tail.body).toBe(200);
+    expect(tail.json().items).toHaveLength(2);expect(tail.json().nextCursor).toBeNull();
+    expect(new Set([...page.items,...tail.json().items].map((i:any)=>i.subscriptionId)).size).toBe(52);
+    const support=await adminCookieFor("attention-support@tradeos.test","SUPPORT");
+    expect((await app.inject({method:"GET",url,headers:cookieHeader(support)})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url:url+"?after=invalid",headers:cookieHeader(cookie)})).statusCode).toBe(400);
+    expect(await count("subscription_payments")).toBe(1);
+  });
+
   it("rejects divergent provider replays instead of silently changing money", async () => {
     const fixture = await seedInvoice(5000);
     await recordProviderPayment(pool, {

@@ -68,6 +68,7 @@ export default function SubscriptionsPage() {
   return <div className="admin-page">
     <PageHeader eyebrow="Billing / Subscriptions" title="Tenant subscriptions" subtitle="Assign plans and make audited subscription changes with explicit impact confirmation." />
     {notice?<Banner title="Updated">{notice}</Banner>:null}{error||actionError?<Banner tone="danger" title="Action needed">{error??actionError}</Banner>:null}
+    {canWrite&&<BillingAttention key={adminUser?.id+":"+adminUser?.role} onReview={(id,kind)=>{setRenewalId(null);setPeriodEndId(null);setTrialId(null);if(kind==="trial")setTrialId(id);else if(kind==="end")setPeriodEndId(id);else setRenewalId(id);}}/>}
     <div className="admin-billing-toolbar"><input className="admin-field__input" aria-label="Search subscriptions" placeholder="Search tenant or plan" value={query} onChange={e=>setQuery(e.target.value)} /><select className="admin-field__input" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="ALL">All statuses</option>{["TRIALING","ACTIVE","PAST_DUE","PAUSED","CANCELED","EXPIRED"].map(s=><option key={s}>{s}</option>)}</select><button className="admin-secondary-button" onClick={()=>void reload()} type="button">Refresh</button></div>
     {loading?<div className="admin-api-state" role="status">Loading subscriptions…</div>:null}
     <div className="admin-billing-grid">{filtered.map(subscription=><article className="admin-billing-card" key={subscription.id}>
@@ -199,6 +200,37 @@ function TrialConversion({id,close,onActivated}:{id:string;close:()=>void;onActi
     {failure&&<Banner tone="danger" title="Conversion not confirmed">{failure}</Banner>}
     <button className="admin-primary-button" type="submit" disabled={busy||!confirmed||!reason.trim()}>{busy?"Activating…":"Activate paid period"}</button>
    </form>}
+  </>}
+ </Section>;
+}
+
+type AttentionItem={subscriptionId:string;businessName:string;planName:string;status:string;checkedAt:string;trialEnd:string|null;periodEnd:string|null;cancellationDue:boolean;trialReview:boolean;renewalReview:boolean;overdueInvoiceCount:number;refundedCurrentInvoiceCount:number;draftCount:number;pendingCheckoutCount:number};
+function BillingAttention({onReview}:{onReview:(id:string,kind:"trial"|"end"|"renewal")=>void}){
+ const [cursor,setCursor]=useState<string|null>(null);
+ const [history,setHistory]=useState<(string|null)[]>([]);
+ const {data,loading,error,reload}=useAdminResource<{items:AttentionItem[];nextCursor:string|null}>("/api/admin/billing/attention"+(cursor?"?after="+encodeURIComponent(cursor):""));
+ return <Section title="Billing attention queue" sub="Due in the next seven days, overdue invoices, drafts, pending checkouts and current-period refunds. Review evidence before taking action." padded>
+  <button className="admin-secondary-button" type="button" onClick={()=>{if(cursor){setCursor(null);setHistory([]);}else void reload();}}>Refresh from beginning</button>
+  {loading?<p role="status">Loading billing attention…</p>:error?<Banner tone="danger" title="Queue unavailable">{error}</Banner>:<>
+   {data?.items.length===0&&<p>No matching records on this page.</p>}
+   <div className="admin-billing-grid">{data?.items.map(item=><article className="admin-billing-card" key={item.subscriptionId}>
+    <strong>{item.businessName}</strong><small>{item.planName} · {item.status}</small>
+    {item.cancellationDue&&<p>Scheduled cancellation due</p>}
+    {item.trialReview&&<p>Trial review · {item.trialEnd?.slice(0,10)}</p>}
+    {item.renewalReview&&<p>Renewal review · {item.periodEnd?.slice(0,10)}</p>}
+    {item.overdueInvoiceCount>0&&<p>Overdue invoices: {item.overdueInvoiceCount}</p>}
+    {item.refundedCurrentInvoiceCount>0&&<p>Current invoices affected by refunds: {item.refundedCurrentInvoiceCount}</p>}
+    {item.draftCount>0&&<p>Draft invoices: {item.draftCount}</p>}
+    {item.pendingCheckoutCount>0&&<p>Pending checkouts: {item.pendingCheckoutCount}</p>}
+    {item.cancellationDue?<button className="admin-secondary-button" type="button" onClick={()=>onReview(item.subscriptionId,"end")}>Review cancellation</button>:item.trialReview?<><button className="admin-secondary-button" type="button" onClick={()=>onReview(item.subscriptionId,"trial")}>Review paid conversion</button><button className="admin-secondary-button" type="button" onClick={()=>onReview(item.subscriptionId,"end")}>Review trial expiry</button></>:<button className="admin-secondary-button" type="button" onClick={()=>onReview(item.subscriptionId,"renewal")}>Review settlement</button>}
+    {(item.draftCount>0||item.overdueInvoiceCount>0||item.pendingCheckoutCount>0)&&<a href="/console/billing/invoices">Open invoice workspace</a>}
+   </article>)}</div>
+   <div className="admin-billing-toolbar">
+    <button className="admin-secondary-button" type="button" disabled={!history.length} onClick={()=>{setCursor(history[history.length-1]??null);setHistory(history.slice(0,-1));}}>Previous</button>
+    <span>Page {history.length+1} · {data?.items.length??0} records</span>
+    <button className="admin-secondary-button" type="button" disabled={!data?.nextCursor} onClick={()=>{if(data?.nextCursor){setHistory([...history,cursor]);setCursor(data.nextCursor);}}}>Next</button>
+   </div>
+   <small>Live review queue, not a frozen report. Changes between pages may alter results. No subscription is changed automatically.</small>
   </>}
  </Section>;
 }
