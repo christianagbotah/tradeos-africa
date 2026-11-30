@@ -12,10 +12,10 @@ function authorize(actor:PlatformAdminContext,id:string){
 const DRAFT_EVIDENCE_SQL=`
  SELECT platform_user_id,reason,payload FROM platform_audit_events
  WHERE business_id=$1 AND entity_id=$2 AND entity_type='SUBSCRIPTION_INVOICE'
-   AND event_type='SUBSCRIPTION_DRAFT_PREPARED' ORDER BY created_at,id LIMIT 2
+   AND event_type='SUBSCRIPTION_DRAFT_PREPARED' ORDER BY occurred_at,id LIMIT 2
 `;
 type DraftEvidence={platform_user_id:string;reason:string;payload:Record<string,unknown>};
-type InvoiceEvidence={id:string;business_id:string;subscription_id:string;currency_code:string;subtotal_minor:string;tax_minor:string;total_minor:string;amount_paid_minor:string;period_start:Date;period_end:Date;due_at:Date;updated_at:Date;status:string;invoice_number:string};
+type InvoiceEvidence={id:string;business_id:string;subscription_id:string;currency_code:string;subtotal_minor:string;tax_minor:string;total_minor:string;amount_paid_minor:string;period_start:Date;period_end:Date;period_start_exact:string;period_end_exact:string;due_at:Date;updated_at:Date;status:string;invoice_number:string};
 function validEvidence(i:InvoiceEvidence,a:DraftEvidence|undefined):boolean{
  if(!a||!a.platform_user_id||!a.payload||typeof a.payload.reviewReference!=="string"||!a.payload.reviewReference.trim())return false;
  const p=a.payload,subtotal=Number(i.subtotal_minor),tax=Number(i.tax_minor),total=Number(i.total_minor);
@@ -23,11 +23,11 @@ function validEvidence(i:InvoiceEvidence,a:DraftEvidence|undefined):boolean{
    isSupportedCurrency(i.currency_code)&&[subtotal,tax,total].every(Number.isSafeInteger)&&subtotal>0&&tax>=0&&subtotal+tax===total&&
    p.requestId===i.id&&p.subscriptionId===i.subscription_id&&p.currencyCode===i.currency_code&&
    p.subtotalMinor===subtotal&&p.taxMinor===tax&&p.totalMinor===total&&
-   p.periodStart===i.period_start.toISOString()&&p.periodEnd===i.period_end.toISOString()&&p.dueDate===i.due_at.toISOString().slice(0,10);
+   p.periodStart===i.period_start_exact&&p.periodEnd===i.period_end_exact&&typeof p.dueDate==="string"&&p.dueDate+"T00:00:00.000Z"===i.due_at.toISOString();
 }
-const FIELDS="id,business_id,subscription_id,currency_code,subtotal_minor::text,tax_minor::text,total_minor::text,amount_paid_minor::text,period_start,period_end,due_at,updated_at,status,invoice_number";
+const FIELDS="id,business_id,subscription_id,currency_code,subtotal_minor::text,tax_minor::text,total_minor::text,amount_paid_minor::text,period_start,period_end,due_at,updated_at,status,invoice_number,to_char(period_start AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS period_start_exact,to_char(period_end AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS period_end_exact";
 export async function getBillingDraftReview(pool:DatabasePool,actor:PlatformAdminContext,id:string){
- authorize(actor,id);
+ authorize(actor,id);id=id.toLowerCase();
  const i=(await pool.query<InvoiceEvidence>("SELECT "+FIELDS+" FROM subscription_invoices WHERE id=$1",[id])).rows[0];
  if(!i)return fail("Invoice not found.","ADMIN_INVOICE_NOT_FOUND",404);
  const a=(await pool.query<DraftEvidence>(DRAFT_EVIDENCE_SQL,[i.business_id,id])).rows;
@@ -41,7 +41,7 @@ type DecisionInput={decision?:unknown;expectedUpdatedAt?:unknown;reason?:unknown
 /** Separate explicit approval; no payment, settlement, renewal or provider
  * request. The business lock serializes draft creation and issuance. */
 export async function decideBillingDraft(pool:DatabasePool,actor:PlatformAdminContext,id:string,input:DecisionInput){
- authorize(actor,id);
+ authorize(actor,id);id=id.toLowerCase();
  const decision=input.decision;
  if((decision!=="ISSUE"&&decision!=="VOID")||input.confirmed!==true||typeof input.expectedUpdatedAt!=="string"||
   !Number.isFinite(Date.parse(input.expectedUpdatedAt))||typeof input.reason!=="string"||!input.reason.trim()||input.reason.trim().length>500)
@@ -66,7 +66,9 @@ export async function decideBillingDraft(pool:DatabasePool,actor:PlatformAdminCo
    if(a.platform_user_id===actor.id)return fail("A different authorized billing reviewer must approve issuance.","ADMIN_DRAFT_SECOND_REVIEW_REQUIRED",403);
    const row=(await client.query(`
     SELECT b.status AS business_status,s.status,s.cancel_at_period_end,s.current_period_starts_at AS starts,s.current_period_ends_at AS ends,
-     s.updated_at AS subscription_version,p.id AS plan_id,p.updated_at AS plan_version,p.currency_code,p.is_active,p.billing_interval,now() AS checked_at
+     s.updated_at AS subscription_version,p.id AS plan_id,p.updated_at AS plan_version,p.currency_code,p.is_active,p.billing_interval,clock_timestamp() AS checked_at,
+     to_char(s.current_period_starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_exact,
+     to_char(s.current_period_ends_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ends_exact
     FROM business_subscriptions s JOIN businesses b ON b.id=s.business_id JOIN subscription_plans p ON p.id=s.plan_id
     WHERE s.id=$1 AND s.business_id=$2 FOR UPDATE OF s,p
    `,[i.subscription_id,i.business_id])).rows[0];
@@ -74,10 +76,10 @@ export async function decideBillingDraft(pool:DatabasePool,actor:PlatformAdminCo
     !["MONTHLY","ANNUAL"].includes(row.billing_interval)||row.currency_code!==i.currency_code||
     row.plan_id!==a.payload.planId||row.subscription_version.toISOString()!==a.payload.subscriptionVersion||
     row.plan_version.toISOString()!==a.payload.planVersion||!row.starts||!row.ends||
-    row.starts.toISOString()!==i.period_start.toISOString()||row.ends.toISOString()!==i.period_end.toISOString()||
+    row.starts_exact!==i.period_start_exact||row.ends_exact!==i.period_end_exact||
     row.starts>row.checked_at||row.ends<=row.checked_at||i.due_at<=row.checked_at)
     return fail("Subscription, price revision, period or due date changed. Void and prepare a new draft.","ADMIN_DRAFT_PERIOD_REVIEW");
-   const overlap=await client.query("SELECT 1 FROM subscription_invoices WHERE business_id=$1 AND id<>$2 AND status<>'VOID' AND period_start<$4 AND period_end>$3 LIMIT 1",[i.business_id,id,i.period_start,i.period_end]);
+   const overlap=await client.query("SELECT 1 FROM subscription_invoices WHERE business_id=$1 AND id<>$2 AND status<>'VOID' AND period_start<$4 AND period_end>$3 LIMIT 1",[i.business_id,id,i.period_start_exact,i.period_end_exact]);
    if(overlap.rowCount)return fail("Another invoice overlaps this period.","ADMIN_DRAFT_PERIOD_OVERLAP");
   }
   const activity=await client.query("SELECT 1 FROM subscription_payments WHERE invoice_id=$1 LIMIT 1",[id]);
