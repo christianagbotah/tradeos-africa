@@ -28,6 +28,7 @@ import {
 } from "./profile-service.js";
 import {getClientCompatibilityReview} from "./client-compatibility.js";
 import {getTenantSyncDiagnostics} from "./tenant-sync-diagnostics.js";
+import {exportAdminAuditMetadata} from "./audit-export.js";
 import { changeTenantStatus, getTenant360 } from "./tenant-service.js";
 import {
   createPlan,
@@ -409,6 +410,13 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     }
   });
 
+  app.get<{Querystring:{from?:string;to?:string}}>("/api/admin/audit-events/export",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
+      const csv=await exportAdminAuditMetadata(pool,actor,request.query);
+      return reply.header("Cache-Control","private, no-store").header("Content-Disposition",'attachment; filename="tradeos-platform-audit.csv"').header("X-Content-Type-Options","nosniff").type("text/csv; charset=utf-8").send(csv);
+    }catch(error){return sendAdminError(request,reply,error,"ADMIN_AUDIT_EXPORT_FAILED","Audit metadata export unavailable.");}
+  });
   app.get<{ Querystring: { limit?: string } }>("/api/admin/audit-events", async (request, reply) => {
     try {
       await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);

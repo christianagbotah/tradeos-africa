@@ -298,6 +298,28 @@ describe("platform admin read plane", () => {
     ]));
   });
 
+  it("exports only bounded audit metadata to privileged roles and omits raw payloads",async()=>{
+    const id=await seedAdmin("audit-export@tradeos.test");
+    const headers=cookieHeader(adminCookie((await adminLogin("audit-export@tradeos.test")).headers));
+    const day="2026-11-01";
+    await pool.query(`INSERT INTO platform_audit_events(platform_user_id,event_type,entity_type,reason,payload,occurred_at)
+      VALUES($1,'=TEST','TEST','PRIVATE_REASON_SENTINEL','{"private":"PRIVATE_PAYLOAD_SENTINEL"}','2026-11-01T23:59:59Z'),
+       ($1,'OUTSIDE_RANGE','TEST',NULL,'{}','2026-11-02T00:00:00Z')`,[id]);
+    const url="/api/admin/audit-events/export?from="+day+"&to="+day;
+    const result=await app.inject({method:"GET",url,headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.headers["content-type"]).toContain("text/csv");
+    expect(result.headers["cache-control"]).toContain("no-store");
+    expect(result.body).toContain("'=TEST");expect(result.body).not.toContain("OUTSIDE_RANGE");
+    expect(result.body).not.toContain("PRIVATE_");
+    const list=await app.inject({method:"GET",url:"/api/admin/audit-events",headers});
+    expect(list.body).not.toContain("PRIVATE_PAYLOAD_SENTINEL");
+    expect((await app.inject({method:"GET",url})).statusCode).toBe(401);
+    expect((await app.inject({method:"GET",url:"/api/admin/audit-events/export?from=2026-11-01&to=2026-12-02",headers})).statusCode).toBe(400);
+    await pool.query("UPDATE platform_users SET role='SUPPORT' WHERE id=$1",[id]);
+    expect((await app.inject({method:"GET",url,headers})).statusCode).toBe(403);
+  });
+
   it("requires platform authentication for every read endpoint and returns 404 for an unknown tenant", async () => {
     for (const url of ["/api/admin/tenants", "/api/admin/devices", "/api/admin/audit-events", "/api/admin/releases", "/api/admin/feature-flags"]) {
       const response = await app.inject({ method: "GET", url });
