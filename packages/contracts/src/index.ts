@@ -43,3 +43,5 @@ export * from "./metric-explanations.js";
 export * from "./obligation-summary.js";
 
 export * from "./purchase-return-summary.js";
+
+export * from "./purchase-order-insight.js";
