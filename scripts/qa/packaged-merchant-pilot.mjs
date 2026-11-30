@@ -9,7 +9,11 @@ if(process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github
 const base="http://127.0.0.1:14036";
 const run=randomUUID();
 const sql=(query)=>execFileSync("psql",["-X","-At","-v","ON_ERROR_STOP=1","-h","127.0.0.1","-p","5432","-U","tradeos","-d","tradeos_ci","-c",query],{env:{...process.env,PGPASSWORD:"tradeos"},encoding:"utf8"}).trim();
-assert.equal(sql("SELECT count(*) FROM businesses"),"0","Expected empty synthetic database");
+// Migration 0013 deliberately seeds exactly one public demo tenant.
+assert.equal(sql("SELECT id FROM businesses ORDER BY id"),"70000000-0000-4000-8000-000000000001","Expected only the migration-owned demo tenant");
+for(const table of ["sales","return_cases","inventory_valuations","sync_mutations"]){
+ assert.equal(sql("SELECT count(*) FROM "+table),"0","Expected fresh synthetic "+table);
+}
 async function request(path,{method="GET",token,body,status=200}={}){
  const response=await fetch(base+path,{method,headers:{...(token?{authorization:"Bearer "+token}:{}),...(body===undefined?{}:{"content-type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(15000)});
  assert.equal(response.status,status,method+" "+path+" expected "+status);
