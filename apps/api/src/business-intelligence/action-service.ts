@@ -144,7 +144,7 @@ export async function transitionBusinessAction(
     if (existing.state === transition.state) return mapRow(existing);
     const updated = await client.query<ActionRow>(
       `UPDATE business_action_items
-        SET state=$4, updated_at=now(),
+        SET state=$4, updated_at=GREATEST(clock_timestamp(),date_trunc('milliseconds',updated_at)+interval '1 millisecond'),
           completed_at=CASE WHEN $4='DONE' THEN now() ELSE NULL END
         WHERE id=$1 AND business_id=$2 AND branch_id IS NOT DISTINCT FROM $3::uuid
         RETURNING ${ACTION_COLUMNS}`,
