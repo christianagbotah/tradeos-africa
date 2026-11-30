@@ -181,7 +181,7 @@ export function CheckoutSheet({
   const canQuickCash=quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
     !hubtelSelected&&paymentMethod==="CASH"&&!splitWithCredit&&!customer&&
     Number.isSafeInteger(totalMinor)&&totalMinor>=0;
-  const canCharge = quoteReady&&approvalValid&&lines.length>0&&
+  const canCharge = quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
     (!hubtelSelected||(online&&hubtelAvailable))&&
     splitValid&&creditReady&&(paymentMethod!=="CUSTOMER_CREDIT"||online)&&
     (paymentMethod!=="CASH" || (cashReceivedMinor!==null &&

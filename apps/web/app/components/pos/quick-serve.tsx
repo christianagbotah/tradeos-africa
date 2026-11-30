@@ -5,8 +5,9 @@ import { formatMoney } from "@tradeos/contracts";
 import type { SellableItem } from "../../../lib/catalog-read-model";
 import { searchPosCatalog } from "../../../lib/pos-catalog-search";
 import {
-  quickServeStorageKey, cleanQuickServeFavourites, quickServeGroups,
+  quickServeStorageKey, cleanQuickServeFavourites, quickServeGroups, visibleQuickServeGroups, QUICK_SERVE_GROUP_PAGE,
 } from "../../../lib/quick-serve-model";
+import {cartSubtotalPreviewMinor} from "../../../lib/cart-preview";
 import type { CartLine } from "./cart-panel";
 import styles from "./quick-serve.module.css";
 
@@ -29,6 +30,7 @@ export function QuickServe({
   onPick, onInc, onDec, onClear, onCheckout,
 }: QuickServeProps) {
   const [query, setQuery] = useState("");
+  const [visibleCount,setVisibleCount]=useState(QUICK_SERVE_GROUP_PAGE);
   const [pins, setPins] = useState<string[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -55,11 +57,11 @@ export function QuickServe({
     try { window.localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Session-only preference. */ }
   }
 
-  const candidates = useMemo(() => {
-    const matched = query.trim() ? searchPosCatalog(sellable, query).items : sellable;
-    return quickServeGroups(matched, pins).slice(0, query.trim() ? 40 : pins.length ? 30 : 24);
-  }, [query, sellable, pins]);
-  const totalMinor = lines.reduce((sum, line) => sum + line.sellable.priceMinor * line.quantity, 0);
+  const search=useMemo(()=>query.trim()?searchPosCatalog(sellable,query):{items:sellable,approximate:false},[query,sellable]);
+  const groups=useMemo(()=>quickServeGroups(search.items,pins),[search,pins]);
+  const page=visibleQuickServeGroups(groups,Math.max(visibleCount,pins.length));
+  const candidates=page.groups;
+  const totalMinor = cartSubtotalPreviewMinor(lines);
   const count = lines.reduce((sum, line) => sum + line.quantity, 0);
 
   return <section className={styles.workspace} aria-label="Quick Serve point of sale">
@@ -79,8 +81,9 @@ export function QuickServe({
         aria-label="Find food or product"
         placeholder="Find waakye, gari, fish, egg…"
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {setQuery(e.target.value);setVisibleCount(QUICK_SERVE_GROUP_PAGE);}}
       />
+      {search.approximate&&candidates.length>0&&<p className={styles.hint} role="status">Similar matches only. Check the item and portion before adding; narrow the search if needed.</p>}
       {sellable.length === 0 ? (
         <div className={styles.empty}>
           <strong>Set up your menu once.</strong>
@@ -130,6 +133,10 @@ export function QuickServe({
           ))}
         </div>
       )}
+      {page.total>0&&<div className={styles.menuFooter}>
+        <span aria-live="polite">Showing {candidates.length} of {page.total} {search.approximate?"suggested":"matching"} products</span>
+        {page.hasMore&&<button type="button" className={styles.more} onClick={()=>setVisibleCount(Math.max(visibleCount,pins.length)+QUICK_SERVE_GROUP_PAGE)}>Show more products</button>}
+      </div>}
     </div>
     <aside className={styles.order} data-expanded={detailsOpen}
       aria-label="Current customer's order">
@@ -167,8 +174,8 @@ export function QuickServe({
       </div>
       <div className={styles.charge}>
         <div className={styles.total} aria-live="polite">
-          <span>To collect <small>{count} item{count !== 1 ? "s" : ""}</small></span>
-          <strong>{formatMoney(totalMinor, currencyCode)}</strong>
+          <span>Subtotal preview <small>{count} item{count !== 1 ? "s" : ""}</small></span>
+          <strong>{totalMinor===null?"—":formatMoney(totalMinor, currencyCode)}</strong>
         </div>
         <button type="button" className={styles.review}
           onClick={() => setDetailsOpen((value) => !value)}
@@ -176,7 +183,8 @@ export function QuickServe({
           aria-expanded={detailsOpen}>
           {detailsOpen ? "Hide order" : "View / edit order"} · {count} item{count !== 1 ? "s" : ""}
         </button>
-        <button type="button" onClick={onCheckout} disabled={lines.length === 0} className={styles.pay}>
+        {totalMinor===null&&<p role="alert" className={styles.note}>Check item prices and quantities before taking payment.</p>}
+        <button type="button" onClick={onCheckout} disabled={lines.length === 0||totalMinor===null} className={styles.pay}>
           Take payment <span aria-hidden="true">→</span>
         </button>
         <p className={styles.note}>Cash can be recorded in one tap. MoMo and credit require verification.</p>
