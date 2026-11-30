@@ -90,6 +90,58 @@ describe("platform administrator tenant 360 and lifecycle", () => {
     expect(JSON.stringify(tenant)).not.toMatch(/password_hash|session_token|access_token|refresh_token/i);
   });
 
+  it("exposes aggregate scoped sync diagnostics without payloads or replay permissions",async()=>{
+    await seedAdmin("sync-support@tradeos.test","SUPPORT");
+    await seedAdmin("sync-billing@tradeos.test","BILLING");
+    const id=await seedTenant360();
+    const branch=(await pool.query<{id:string}>("SELECT id FROM branches WHERE business_id=$1 AND code='MAIN'",[id])).rows[0]!.id;
+    const other=(await pool.query<{id:string}>(`INSERT INTO businesses(name,business_type,country_code,currency_code,timezone,status)
+      VALUES('Other tenant','RETAIL','GH','GHS','Africa/Accra','ACTIVE') RETURNING id`)).rows[0]!.id;
+    const foreign=(await pool.query<{id:string}>(`INSERT INTO branches(business_id,name,code,timezone,is_active)
+      VALUES($1,'PRIVATE_FOREIGN_BRANCH','OTHER','Africa/Accra',true) RETURNING id`,[other])).rows[0]!.id;
+    await pool.query(`INSERT INTO sync_mutations(business_id,branch_id,client_id,client_mutation_id,mutation_type,request_payload,status,received_at)
+      VALUES($1,$2,'PRIVATE_DEVICE','PRIVATE_ID_A','SALE_CREATE','{"secret":"NEVER_EXPOSE"}','RECEIVED',now()-interval '2 days'),
+       ($1,$2,'PRIVATE_DEVICE','PRIVATE_ID_B','SALE_CREATE','{}','APPLIED',now()-interval '1 hour'),
+       ($1,$2,'PRIVATE_DEVICE','PRIVATE_ID_C','SALE_CREATE','{}','REJECTED',now()-interval '1 hour'),
+       ($1,$4,'PRIVATE_DEVICE','PRIVATE_ID_D','SALE_CREATE','{}','RECEIVED',now()),
+       ($3,$4,'PRIVATE_DEVICE','PRIVATE_ID_E','SALE_CREATE','{}','RECEIVED',now())`,[id,branch,other,foreign]);
+    const cookie=adminCookie((await adminLogin("sync-support@tradeos.test","support-device")).headers);
+    const billing=adminCookie((await adminLogin("sync-billing@tradeos.test","billing-device")).headers);
+    const url=`/api/admin/tenants/${id}/sync-diagnostics`;
+    const before=(await pool.query("SELECT to_jsonb(m) AS data FROM sync_mutations m ORDER BY id")).rows;
+    const result=await app.inject({method:"GET",url,headers:cookieHeader(cookie)});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json()).toMatchObject({businessId:id,canReplay:false,receipts:{receivedAwaitingReview:2,appliedReceiptsLast24h:1,rejectedReceiptsLast24h:1},devices:{active:2,syncedLast24h:2}});
+    expect(result.json().branchGroups).toEqual(expect.arrayContaining([expect.objectContaining({branchId:branch,receivedAwaitingReview:1}),expect.objectContaining({scope:"SCOPE_REVIEW",branchId:null,branchName:null,receivedAwaitingReview:1})]));
+    for(const secret of ["PRIVATE_DEVICE","PRIVATE_ID","NEVER_EXPOSE","PRIVATE_FOREIGN_BRANCH",other,foreign])expect(result.body).not.toContain(secret);
+    expect((await app.inject({method:"GET",url,headers:cookieHeader(billing)})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url})).statusCode).toBe(401);
+    expect((await pool.query("SELECT to_jsonb(m) AS data FROM sync_mutations m ORDER BY id")).rows).toEqual(before);
+  });
+
+  it("shows scoped collectible subscription balances by currency only to authorized billing roles",async()=>{
+    await seedAdmin("tenant-billing@tradeos.test","BILLING");
+    await seedAdmin("tenant-support@tradeos.test","SUPPORT");
+    const id=await seedTenant360();
+    const sub=(await pool.query<{id:string}>("SELECT id FROM business_subscriptions WHERE business_id=$1",[id])).rows[0]!.id;
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,amount_paid_minor,status,period_start,period_end,due_at)
+      VALUES($1,$2,'GHS-OPEN','GHS',10000,10000,2000,'PARTIALLY_PAID',now()-interval '1 month',now(),now()-interval '1 day'),
+       ($1,$2,'USD-OPEN','USD',5000,5000,0,'OPEN',now(),now()+interval '1 month',now()+interval '7 days'),
+       ($1,$2,'GHS-DRAFT','GHS',6000,6000,0,'DRAFT',now(),now()+interval '1 month',now()+interval '7 days'),
+       ($1,$2,'USD-VOID','USD',1000,1000,0,'VOID',now(),now()+interval '1 month',now()+interval '7 days')`,[id,sub]);
+    const cookie=adminCookie((await adminLogin("tenant-billing@tradeos.test","billing-device")).headers);
+    const support=adminCookie((await adminLogin("tenant-support@tradeos.test","support-device")).headers);
+    const url=`/api/admin/tenants/${id}/overview`;
+    const result=await app.inject({method:"GET",url,headers:cookieHeader(cookie)});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().tenant.billing).toMatchObject({available:true,openInvoiceCount:2,overdueInvoiceCount:1,openBalanceMinor:null,overdueBalanceMinor:null,balanceCurrencyCode:null,
+     balancesByCurrency:[{currencyCode:"GHS",openInvoiceCount:1,overdueInvoiceCount:1,openBalanceMinor:8000,overdueBalanceMinor:8000},{currencyCode:"USD",openInvoiceCount:1,overdueInvoiceCount:0,openBalanceMinor:5000,overdueBalanceMinor:0}]});
+    const restricted=await app.inject({method:"GET",url,headers:cookieHeader(support)});
+    expect(restricted.statusCode,restricted.body).toBe(200);
+    expect(restricted.json().tenant.billing).toMatchObject({available:false,unavailableReason:"ROLE_RESTRICTED",openInvoiceCount:null,openBalanceMinor:null});
+    expect(restricted.json().tenant.billing.balancesByCurrency).toBeUndefined();
+  });
+
   it.each(["OPERATIONS", "PLATFORM_ADMIN", "SUPER_ADMIN"] as const)("allows %s to suspend and reactivate with audited before/after state", async (role) => {
     await seedAdmin(`${role.toLowerCase()}@tradeos.test`, role);
     const businessId = await seedTenant360();

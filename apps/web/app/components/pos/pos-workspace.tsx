@@ -2,7 +2,8 @@
 
 import { confirmAction } from "../ui/action-dialog";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {registerUpdateDraft} from "../../../lib/update-safety";
 import { formatMoney } from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { projectSellableItems, indexInventory, type SellableItem } from "../../../lib/catalog-read-model";
@@ -26,6 +27,10 @@ export function PosWorkspace() {
   const [voiceCustomerId,setVoiceCustomerId]=useState<string|null>(null);
   const [voicePayment,setVoicePayment]=useState<VoicePayment>("UNSPECIFIED");
   const [voicePaymentSuggestion,setVoicePaymentSuggestion]=useState<VoiceCheckoutSuggestion|null>(null);
+
+  useLayoutEffect(()=>{
+    if(lines.length>0||checkoutOpen||voiceOpen)return registerUpdateDraft();
+  },[lines.length,checkoutOpen,voiceOpen]);
 
   const cashOnly = role === "POS_ATTENDANT";
   const currencyCode = session?.currencyCode ?? "GHS";

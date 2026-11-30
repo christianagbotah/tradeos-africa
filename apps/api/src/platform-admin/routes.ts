@@ -6,6 +6,7 @@ import { passwordRecoveryMailSettings, sendPasswordRecoveryEmail } from "../auth
 import { requestPlatformPasswordReset, confirmPlatformPasswordReset } from "./password-recovery-service.js";
 import {
   authenticatePlatformAdmin,
+  adminContextId,
   loginPlatformAdmin,
   logoutPlatformAdmin,
   PlatformAdminError,
@@ -25,6 +26,8 @@ import {
   revokeOwnAdminSession,
   updateAdminProfile,
 } from "./profile-service.js";
+import {getClientCompatibilityReview} from "./client-compatibility.js";
+import {getTenantSyncDiagnostics} from "./tenant-sync-diagnostics.js";
 import { changeTenantStatus, getTenant360 } from "./tenant-service.js";
 import {
   createPlan,
@@ -50,13 +53,13 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
   app.get("/api/admin/marketplace/storefronts",async(request,reply)=>{
     reply.header("Cache-Control","no-store");
     if(!marketplaceEnabled())return reply.code(404).send({error:"MARKETPLACE_NOT_FOUND"});
-    try{return await listStorefrontReviews(pool,await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie)));}
+    try{return await listStorefrontReviews(pool,await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]));}
     catch(error){if(error instanceof AuthError)return reply.code(error.statusCode).send({error:error.code,message:error.message});return sendAdminError(request,reply,error,"ADMIN_MARKETPLACE_FAILED","Storefront reviews unavailable");}
   });
   app.post<{Params:{storefrontId:string}}>("/api/admin/marketplace/storefronts/:storefrontId/review",{bodyLimit:4096},async(request,reply)=>{
     reply.header("Cache-Control","no-store");
     if(!marketplaceEnabled())return reply.code(404).send({error:"MARKETPLACE_NOT_FOUND"});
-    try{return await reviewStorefront(pool,await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie)),request.params.storefrontId,request.body);}
+    try{return await reviewStorefront(pool,await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]),request.params.storefrontId,request.body);}
     catch(error){if(error instanceof AuthError)return reply.code(error.statusCode).send({error:error.code,message:error.message});return sendAdminError(request,reply,error,"ADMIN_MARKETPLACE_FAILED","Storefront review unavailable");}
   });
   app.post<{ Body: { email?: unknown } }>("/api/admin/password/forgot", async (request, reply) => {
@@ -101,7 +104,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
       try {
         const result = await loginPlatformAdmin(pool, request.body ?? {});
         setAdminCookie(reply, result.sessionToken, result.session.expiresAt);
-        return { adminUser: result.adminUser, session: result.session };
+        return { adminUser: result.adminUser, session: {...result.session,contextId:result.contextId} };
       } catch (error) {
         return sendAdminError(request, reply, error, "ADMIN_LOGIN_FAILED", "Administrator sign-in failed.");
       }
@@ -110,10 +113,10 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/session/me", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return {
         adminUser: stripContext(admin),
-        session: { expiresAt: admin.expiresAt, idleExpiresAt: admin.idleExpiresAt },
+        session: { expiresAt: admin.expiresAt, idleExpiresAt: admin.idleExpiresAt,contextId:adminContextId(admin.sessionId,admin.role) },
       };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_ME_FAILED", "Administrator session could not be verified.");
@@ -122,7 +125,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.post("/api/admin/session/logout", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       await logoutPlatformAdmin(pool, admin.sessionId, admin.id);
       clearAdminCookie(reply);
       return reply.code(204).send();
@@ -133,7 +136,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/profile", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { profile: await getAdminProfile(pool, admin) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_PROFILE_FAILED", "Administrator profile could not be loaded.");
@@ -142,7 +145,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.patch<{ Body: { email?: unknown; displayName?: unknown } }>("/api/admin/profile", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { profile: await updateAdminProfile(pool, admin, request.body ?? {}) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_PROFILE_UPDATE_FAILED", "Administrator profile could not be updated.");
@@ -151,7 +154,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.post<{ Body: { currentPassword?: unknown; newPassword?: unknown } }>("/api/admin/profile/password", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       await changeAdminPassword(pool, admin, request.body ?? {});
       return reply.code(204).send();
     } catch (error) {
@@ -161,7 +164,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/profile/sessions", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { sessions: await listOwnAdminSessions(pool, admin) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_SESSIONS_FAILED", "Administrator sessions could not be loaded.");
@@ -170,7 +173,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.delete<{ Params: { sessionId: string } }>("/api/admin/profile/sessions/:sessionId", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       await revokeOwnAdminSession(pool, admin, request.params.sessionId);
       return reply.code(204).send();
     } catch (error) {
@@ -180,7 +183,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/admins", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { admins: await listPlatformAdmins(pool, admin) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_USERS_FAILED", "Platform administrators could not be loaded.");
@@ -191,7 +194,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/admins",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return reply.code(201).send({ admin: await createPlatformAdmin(pool, admin, request.body ?? {}) });
       } catch (error) {
         return sendAdminError(request, reply, error, "ADMIN_USER_CREATE_FAILED", "Platform administrator could not be created.");
@@ -203,7 +206,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/admins/:id/role",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { admin: await updatePlatformAdminRole(pool, admin, request.params.id, request.body ?? {}) };
       } catch (error) {
         return sendAdminError(request, reply, error, "ADMIN_USER_ROLE_FAILED", "Administrator role could not be changed.");
@@ -215,7 +218,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/admins/:id/status",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { admin: await setPlatformAdminActive(pool, admin, request.params.id, request.body ?? {}) };
       } catch (error) {
         return sendAdminError(request, reply, error, "ADMIN_USER_STATUS_FAILED", "Administrator status could not be changed.");
@@ -225,16 +228,28 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/tenants", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { tenants: await listAdminTenants(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_TENANTS_FAILED", "Tenants could not be loaded.");
     }
   });
 
+  app.get<{Params:{id:string}}>("/api/admin/tenants/:id/sync-diagnostics",async(request,reply)=>{
+    reply.header("Cache-Control","no-store");
+    try{
+      const actor=await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
+      return await getTenantSyncDiagnostics(pool,actor,request.params.id);
+    }catch(error){
+      if(error instanceof PlatformAdminError)return reply.code(error.statusCode).send({error:error.code,message:error.message});
+      request.log.error({event:"ADMIN_SYNC_DIAGNOSTICS_FAILED"});
+      return reply.code(503).send({error:"ADMIN_SYNC_DIAGNOSTICS_UNAVAILABLE",message:"Tenant sync diagnostics unavailable."});
+    }
+  });
+
   app.get<{ Params: { id: string } }>("/api/admin/tenants/:id/overview", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { tenant: await getTenant360(pool, admin, request.params.id) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_TENANT_OVERVIEW_FAILED", "Tenant overview could not be loaded.");
@@ -245,7 +260,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/tenants/:id/status",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { tenant: await changeTenantStatus(pool, admin, request.params.id, request.body ?? {}) };
       } catch (error) {
         return sendAdminError(request, reply, error, "ADMIN_TENANT_STATUS_FAILED", "Tenant status could not be changed.");
@@ -255,7 +270,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get<{ Params: { id: string } }>("/api/admin/tenants/:id", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { tenant: await getAdminTenant(pool, request.params.id) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_TENANT_FAILED", "Tenant details could not be loaded.");
@@ -266,8 +281,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/payments/hubtel/merchant-accounts",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(
-          pool,readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         reply.header("Cache-Control","no-store");
         return await listHubtelMerchantAccountReviews(pool,admin,{
           limit:Number(request.query?.limit??50),
@@ -289,8 +303,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     {bodyLimit:4096},
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(
-          pool,readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         reply.header("Cache-Control","no-store");
         return {review:await reviewHubtelMerchantAccount(
           pool,admin,request.params.businessId,{
@@ -311,7 +324,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/plans", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { plans: await listPlans(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_PLANS_FAILED", "Plans could not be loaded.");
@@ -320,7 +333,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.post<{ Body: Record<string, unknown> }>("/api/admin/plans", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return reply.code(201).send({ plan: await createPlan(pool, admin, request.body ?? {}) });
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_PLAN_CREATE_FAILED", "Plan could not be created.");
@@ -329,7 +342,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.patch<{ Params: { id: string }; Body: Record<string, unknown> }>("/api/admin/plans/:id", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { plan: await updatePlan(pool, admin, request.params.id, request.body ?? {}) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_PLAN_UPDATE_FAILED", "Plan could not be updated.");
@@ -340,7 +353,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/plans/:id/entitlements",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { plan: await setPlanEntitlements(pool, admin, request.params.id, request.body ?? {}) };
       } catch (error) {
         return sendAdminError(request, reply, error, "ADMIN_PLAN_ENTITLEMENTS_FAILED", "Plan entitlements could not be updated.");
@@ -350,7 +363,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/subscriptions", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { subscriptions: await listSubscriptions(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_SUBSCRIPTIONS_FAILED", "Subscriptions could not be loaded.");
@@ -361,7 +374,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/tenants/:id/subscription",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         const subscription = await transitionSubscription(pool, admin, {
           action: "ASSIGN", businessId: request.params.id, planId: request.body?.planId, mode: request.body?.mode, reason: request.body?.reason,
         });
@@ -376,7 +389,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     "/api/admin/subscriptions/:id",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { subscription: await transitionSubscription(pool, admin, {
           subscriptionId: request.params.id, action: request.body?.action, planId: request.body?.planId,
           reason: request.body?.reason, expectedUpdatedAt: request.body?.expectedUpdatedAt,
@@ -389,7 +402,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/devices", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { devices: await listAdminDevices(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_DEVICES_FAILED", "Device health could not be loaded.");
@@ -398,16 +411,24 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get<{ Querystring: { limit?: string } }>("/api/admin/audit-events", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { events: await listAdminAuditEvents(pool, request.query?.limit) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_AUDIT_FAILED", "Platform audit events could not be loaded.");
     }
   });
 
+  app.get("/api/admin/releases/compatibility",async(request,reply)=>{
+    try{
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
+      reply.header("Cache-Control","no-store");
+      return await getClientCompatibilityReview(pool);
+    }catch(error){return sendAdminError(request,reply,error,"ADMIN_COMPATIBILITY_REVIEW_FAILED","Client compatibility review unavailable.");}
+  });
+
   app.get("/api/admin/releases", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { releases: await listAdminReleases(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_RELEASES_FAILED", "Client releases could not be loaded.");
@@ -416,7 +437,7 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
 
   app.get("/api/admin/feature-flags", async (request, reply) => {
     try {
-      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { flags: await listAdminFeatureFlags(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_FLAGS_FAILED", "Feature flags could not be loaded.");

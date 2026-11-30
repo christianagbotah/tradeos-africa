@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { AdminShell } from "./admin-shell";
+import {ADMIN_CONTEXT_HEADER,AdminSessionFence,adminRequestPath,parseAdminIdentity} from "./admin-session-fence";
 
 export interface PlatformAdminUserView {
   id: string;
@@ -17,6 +18,7 @@ type AdminSessionPhase = "loading" | "signed-out" | "authenticated";
 interface AdminSessionContextValue {
   phase: AdminSessionPhase;
   adminUser: PlatformAdminUserView | null;
+  contextId:string|null;
   login(identifier: string, password: string): Promise<void>;
   logout(): Promise<void>;
   refreshAdminUser(): Promise<void>;
@@ -30,75 +32,111 @@ export function PlatformAdminProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<AdminSessionPhase>("loading");
   const [adminUser, setAdminUser] = useState<PlatformAdminUserView | null>(null);
 
+  const [contextId,setContextId]=useState<string|null>(null);
+  const fence=useRef(new AdminSessionFence()).current;
+  const transition=useRef(false),refreshSequence=useRef(0);
   const markSignedOut = useCallback(() => {
+    fence.invalidate();
+    setContextId(null);
     setAdminUser(null);
     setPhase("signed-out");
-  }, []);
+  }, [fence]);
 
   const refreshAdminUser = useCallback(async (): Promise<void> => {
-    const response = await fetch("/api/admin/session/me", { credentials: "include" });
-    if (!response.ok) {
-      if (response.status === 401) markSignedOut();
-      throw new Error("Administrator session could not be refreshed");
+    if(transition.current)throw Error("Administrator session is changing");
+    const snapshot=fence.snapshot(),requestId=++refreshSequence.current;
+    const current=()=>fence.accepts(snapshot)&&requestId===refreshSequence.current&&!transition.current;
+    try{
+      const headers=new Headers();
+      if(snapshot.identity)headers.set(ADMIN_CONTEXT_HEADER,snapshot.identity);
+      const response=await fetch("/api/admin/session/me",{credentials: "include",cache:"no-store",redirect:"error",headers});
+      if(!response.ok)throw Error("Administrator session could not be refreshed");
+      const body=parseAdminIdentity(await response.json());
+      if(!current())return;
+      if(snapshot.identity&&snapshot.identity!==body.contextId)throw Error("Administrator session changed");
+      fence.establish(body.contextId);
+      setContextId(body.contextId);
+      setAdminUser(body.user);
+      setPhase("authenticated");
+    }catch(error){
+      if(current())markSignedOut();
+      throw error;
     }
-    const body = await response.json() as { adminUser: PlatformAdminUserView };
-    setAdminUser(body.adminUser);
-    setPhase("authenticated");
-  }, [markSignedOut]);
+  },[fence,markSignedOut]);
 
-  useEffect(() => {
-    let active = true;
-    void refreshAdminUser().catch(() => {
-      if (active) markSignedOut();
-    });
-    return () => {
-      active = false;
-    };
-  }, [markSignedOut, refreshAdminUser]);
+  useEffect(()=>{
+    void refreshAdminUser().catch(()=>{});
+    return ()=>{++refreshSequence.current;};
+  },[refreshAdminUser]);
+
+  useEffect(()=>{
+    if(!contextId)return;
+    const verify=()=>{if(document.visibilityState==="visible")void refreshAdminUser().catch(()=>{});};
+    window.addEventListener("focus",verify);
+    document.addEventListener("visibilitychange",verify);
+    return ()=>{window.removeEventListener("focus",verify);document.removeEventListener("visibilitychange",verify);};
+  },[contextId,refreshAdminUser]);
 
   const login = useCallback(async (identifier: string, password: string) => {
-    const response = await fetch("/api/admin/session/login", {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ identifier, password, platform: "WEB", deviceKey: browserDeviceKey() }),
-    });
-    const body = await response.json().catch(() => ({})) as {
-      adminUser?: PlatformAdminUserView;
-      message?: string;
-    };
-    if (!response.ok || !body.adminUser) {
-      throw new Error(body.message ?? "Administrator sign-in failed");
-    }
-    setAdminUser(body.adminUser);
-    setPhase("authenticated");
-  }, []);
+    if(transition.current||fence.current)throw Error("Administrator session is already changing or active");
+    transition.current=true;
+    fence.invalidate();
+    ++refreshSequence.current;
+    try{
+      const response=await fetch("/api/admin/session/login",{
+        method:"POST",credentials: "include",cache:"no-store",redirect:"error",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({identifier,password,platform:"WEB",deviceKey:browserDeviceKey()}),
+      });
+      const body=await response.json().catch(()=>({}));
+      if(!response.ok)throw Error(body.message??"Administrator sign-in failed");
+      const identity=parseAdminIdentity(body);
+      fence.establish(identity.contextId);
+      setContextId(identity.contextId);
+      setAdminUser(identity.user);
+      setPhase("authenticated");
+    }finally{transition.current=false;}
+  },[fence]);
 
   const logout = useCallback(async () => {
-    try {
-      await fetch("/api/admin/session/logout", { method: "POST", credentials: "include" });
-    } finally {
+    if(transition.current)return;
+    const identity=fence.current;
+    transition.current=true;
+    fence.invalidate();
+    ++refreshSequence.current;
+    setContextId(null);setAdminUser(null);setPhase("loading");
+    try{
+      if(identity){
+        const response=await fetch("/api/admin/session/logout",{method:"POST",credentials: "include",cache:"no-store",redirect:"error",headers:{[ADMIN_CONTEXT_HEADER]:identity}});
+        if(!response.ok&&response.status!==401)throw Error("Server sign-out was not confirmed");
+      }
+    }finally{
+      transition.current=false;
       markSignedOut();
     }
-  }, [markSignedOut]);
+  },[fence,markSignedOut]);
 
-  const authenticatedFetch = useCallback(async (path: string, init?: RequestInit): Promise<Response> => {
-    const response = await fetch(path, { cache: "no-store", ...init, credentials: "include" });
-    if (response.ok && ["POST","PUT","PATCH","DELETE"].includes((init?.method??"GET").toUpperCase())) {
-      window.dispatchEvent(new Event(ADMIN_MUTATION_EVENT));
-    }
-    if (response.status === 401) markSignedOut();
+  const authenticatedFetch = useCallback(async (path:string,init?:RequestInit):Promise<Response>=>{
+    const snapshot=fence.snapshot();
+    if(!contextId||snapshot.identity!==contextId||transition.current)throw Error("Administrator session changed. Sign in again.");
+    const headers=new Headers(init?.headers);
+    headers.set(ADMIN_CONTEXT_HEADER,contextId);
+    const response=await fetch(adminRequestPath(path),{...init,headers,cache:"no-store",redirect:"error",credentials: "include"});
+    if(!fence.accepts(snapshot)||transition.current)throw Error("Administrator session changed. Discarded the previous response.");
+    if(response.status===401){markSignedOut();throw Error("Administrator session expired or changed. Sign in again.");}
+    if (response.ok && ["POST","PUT","PATCH","DELETE"].includes((init?.method??"GET").toUpperCase()))window.dispatchEvent(new Event(ADMIN_MUTATION_EVENT));
     return response;
-  }, [markSignedOut]);
+  },[contextId,fence,markSignedOut]);
 
   const value = useMemo<AdminSessionContextValue>(() => ({
     phase,
     adminUser,
+    contextId,
     login,
     logout,
     refreshAdminUser,
     apiFetch: authenticatedFetch,
-  }), [adminUser, authenticatedFetch, login, logout, phase, refreshAdminUser]);
+  }), [adminUser, contextId, authenticatedFetch, login, logout, phase, refreshAdminUser]);
 
   return <AdminSessionContext.Provider value={value}>{children}</AdminSessionContext.Provider>;
 }
@@ -110,22 +148,22 @@ export function usePlatformAdminSession(): AdminSessionContextValue {
 }
 
 export function PlatformAdminConsoleGate({ children }: { children: ReactNode }) {
-  const { phase, adminUser, logout } = usePlatformAdminSession();
+  const { phase, adminUser, contextId, logout } = usePlatformAdminSession();
   const router = useRouter();
   useEffect(() => {
     if (phase === "signed-out") router.replace("/");
   }, [phase, router]);
 
-  if (phase !== "authenticated" || !adminUser) {
+  if (phase !== "authenticated" || !adminUser || !contextId) {
     return <div className="admin-auth-state" role="status">Verifying administrator session…</div>;
   }
 
   return (
-    <AdminShell
+    <AdminShell key={contextId}
       adminName={adminUser.displayName}
       adminRole={humanizeRole(adminUser.role)}
       adminInitials={initials(adminUser.displayName)}
-      onSignOut={() => void logout().finally(() => router.replace("/"))}
+      onSignOut={() => void logout().catch(()=>{}).finally(() => router.replace("/"))}
     >
       {children}
     </AdminShell>
@@ -133,8 +171,8 @@ export function PlatformAdminConsoleGate({ children }: { children: ReactNode }) 
 }
 
 export function useAdminResource<T>(path: string) {
-  const { apiFetch,adminUser } = usePlatformAdminSession();
-  const scope = (adminUser?.id??"signed-out")+":"+path;
+  const { apiFetch,contextId } = usePlatformAdminSession();
+  const scope = (contextId??"signed-out")+":"+path;
   const scopeRef = useRef(scope);
   scopeRef.current=scope;
   const [sourceScope,setSourceScope]=useState(scope);

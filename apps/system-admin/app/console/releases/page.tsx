@@ -37,6 +37,7 @@ export default function ReleasesPage() {
       <Banner tone="info" icon={IconRelease} title="Release publishing is intentionally unavailable.">
         <span className="admin-banner__text">This milestone reads live release metadata only. Publishing, withdrawal and minimum-version changes follow in the write-plane release.</span>
       </Banner>
+      <CompatibilityReview/>
       <CommandBar>
         <CommandSelect label="Filter by platform" value={platform} onChange={(event) => setPlatform(event.target.value)} options={[
           { value: "all", label: "All platforms" }, { value: "web", label: "Web" }, { value: "windows", label: "Windows" }, { value: "macos", label: "macOS" }, { value: "android", label: "Android" }, { value: "ios", label: "iOS" },
@@ -72,4 +73,27 @@ const releaseColumns = [
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleString();
+}
+
+type CompatibilityGroup={platform:string;channel:string;registeredActiveDevices:number;activeReleaseCount:number;decision:string;activeVersion:string|null;minimumVersion:string|null;meetsMinimum:number;belowMinimum:number;uncomparable:number;unassessed:number};
+function CompatibilityReview(){
+ const {data,loading,error,reload}=useAdminResource<{checkedAt:string;groups:CompatibilityGroup[];enforced:false;notice:string}>("/api/admin/releases/compatibility");
+ const [all,setAll]=useState(false);
+ const valid=!loading&&!error&&data?.enforced===false?data:null;
+ const rows=valid?.groups.filter(g=>all||g.registeredActiveDevices>0||g.activeReleaseCount>0)??[];
+ return <section className="admin-billing-card" aria-label="Client compatibility review">
+  <strong>Client compatibility review</strong><p>Read-only advisory by platform and channel. Registered device versions are not proof of installed build identity.</p>
+  <div className="admin-billing-toolbar"><button type="button" className="admin-secondary-button" onClick={()=>void reload()}>Refresh compatibility</button>
+   <label><input type="checkbox" checked={all} onChange={e=>setAll(e.target.checked)}/> Include empty channels</label></div>
+  {loading?<p role="status">Checking release registry and device versions…</p>:!valid?<Banner tone="warning" title="Review unavailable">{error??"No verified compatibility data."}</Banner>:<>
+   {rows.length===0&&<p>No active devices or release policies recorded.</p>}
+   <div className="admin-billing-grid">{rows.map(g=><article className="admin-billing-card" key={g.platform+":"+g.channel}>
+    <strong>{g.platform} · {g.channel}</strong><Badge tone={g.decision==="ADVISORY_ONLY"?"neutral":"warning"}>{g.decision.replaceAll("_"," ").toLowerCase()}</Badge>
+    <small>{g.registeredActiveDevices} active registered devices · {g.activeReleaseCount} active release records</small>
+    {g.activeVersion&&<p>Active version {g.activeVersion}</p>}
+    {g.minimumVersion&&<p>Declared minimum {g.minimumVersion}</p>}
+    {g.decision==="ADVISORY_ONLY"?<p>Meets minimum: {g.meetsMinimum} · Below minimum: {g.belowMinimum} · Uncomparable: {g.uncomparable}</p>:<p>Not assessed: {g.unassessed}</p>}
+   </article>)}</div><small>{valid.notice} Checked {new Date(valid.checkedAt).toLocaleString()}.</small>
+  </>}
+ </section>;
 }
