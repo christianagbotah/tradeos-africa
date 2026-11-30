@@ -49,7 +49,9 @@ export function assessCutover(files,rows,counts,invalidScopes,backup,admission='
  if(unresolved.length)blockers.push('Unresolved payment, refund or synchronization work');
  if(invalidScopes)blockers.push('Internal events contain invalid tenant/branch scope');
  if(!backupReady)blockers.push('Fresh verified local backup/restore evidence required');
- return {migration,finance,invalidScopes,backupReady,blockers,
+ const offsiteRecoveryReady=backupReady&&backup?.offsiteVerified===true;
+ if(!offsiteRecoveryReady)blockers.push('Independent offsite recovery evidence required');
+ return {migration,finance,invalidScopes,backupReady,offsiteRecoveryReady,blockers,
    checksClear:blockers.length===0,authorizedToDeploy:false,
    internalEventsRequireDelivery:counts.unpublishedOutboxEvents};
 }

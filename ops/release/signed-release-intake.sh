@@ -55,7 +55,8 @@ result="$(jq -n --argjson report "$report" --argjson backup "$backup" '
   preflightReady:($report.migration.expansionEligible and
     ($report.finance.blockers|all(.check=="unpublishedOutboxEvents")) and
     $report.invalidScopes==0 and $backup.fresh==true and
-    $backup.checksumsVerified==true and
+    $backup.checksumsVerified==true and $backup.isolatedRestoresVerified==3 and
+    $backup.offsiteVerified==true and
     $backup.migrationRows==$report.migration.ledger.appliedMigrations),
   authorizedToDeploy:false, databaseWrites:false, serviceChanges:false}')"
 printf '%s\n' "$result"

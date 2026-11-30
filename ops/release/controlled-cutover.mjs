@@ -22,7 +22,7 @@ export async function controlledCutover(ops, identity) {
     await advance('PREFLIGHT');
     const before=await ops.preflight(identity);
     if (before?.artifactVerified!==true||before?.scope!=='tradeos-africa/staging'||
-        before?.storageReady!==true||before?.financeClear!==true||
+        before?.storageReady!==true||before?.offsiteRecoveryReady!==true||before?.financeClear!==true||
         before?.migrationEligible!==true||before?.previousVerified!==true||before?.targetMigrationRows!==targetRows)
       throw new CutoverRejected('Preflight is not clear');
     await advance('STAGE');
@@ -34,8 +34,8 @@ export async function controlledCutover(ops, identity) {
     await advance('BACKUP');
     const backup=await ops.backup(identity);
     if(backup?.checksumsVerified!==true||backup?.isolatedRestoresVerified!==3||
-        backup?.fresh!==true||![60,targetRows].includes(backup?.migrationRows))
-      throw new CutoverRejected('Fresh independently verified backup required');
+        backup?.fresh!==true||backup?.offsiteVerified!==true||![60,targetRows].includes(backup?.migrationRows))
+      throw new CutoverRejected('Fresh local and independently verified offsite backup required');
     await advance('RECHECK');
     const snapshot=await ops.recheck(identity,backup);
     if(snapshot?.quiescent!==true||snapshot?.financeClear!==true||snapshot?.migrationEligible!==true||

@@ -53,6 +53,7 @@ function snapshot(root){
  if(report.sourceCommit!==sha||report.readOnly!==true||report.authorizedToDeploy!==false)fail('Invalid readiness report');
  return report;
 }
+function backupEvidence(){return JSON.parse(run('/usr/bin/python3',['-B',path.join(scripts,'check-root-backup-evidence.py')]));}
 function financeClear(report){return report.invalidScopes===0&&Array.isArray(report.finance?.blockers)&&report.finance.blockers.every(x=>x.check==='unpublishedOutboxEvents');}
 function pids(){
  const list=JSON.parse(run('/usr/bin/pm2',['jlist']));
@@ -107,7 +108,13 @@ try{
    if(!storageReady) return {storageReady:false};
    if(mainIdentity()!==sha||!healthyAt(previous))fail('Previous runtime or source not verified');
    const report=snapshot(quarantine);
-   return {artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,previousVerified:true};
+   // Hold before staging or stopping processes unless the root checker has
+   // current, schema-matched local and offsite recovery evidence.
+   const backup=backupEvidence();
+   const offsiteRecoveryReady=backup.fresh===true&&backup.checksumsVerified===true&&
+     backup.isolatedRestoresVerified===3&&backup.offsiteVerified===true&&
+     backup.migrationRows===report.migration.ledger.appliedMigrations;
+   return {offsiteRecoveryReady,artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,previousVerified:true};
   },
   stage:async()=>{
    if(mainIdentity()!==sha)fail('Main advanced before staging');
@@ -131,7 +138,7 @@ try{
   },
   backup:async()=>{
    run('/usr/bin/systemctl',['start','lightworld-tradeos-staging-backup.service'],{timeout:960000});
-   const report=JSON.parse(run('/usr/bin/python3',['-B',path.join(scripts,'check-root-backup-evidence.py')]));
+   const report=backupEvidence();
    if(Date.now()-report.ageSeconds*1000<stoppedAt-1000)fail('Backup not created during maintenance');
    return report;
   },
