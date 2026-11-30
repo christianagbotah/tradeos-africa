@@ -178,7 +178,7 @@ export function MoreScreen({
       {["OWNER", "ADMIN", "MANAGER", "ACCOUNTANT"].includes(ready.membership.role) ? (
         <Card padding="default" style={styles.section}>
           <Text style={styles.kicker}>Business intelligence</Text>
-          <Text style={styles.sectionTitle}>Notifications and approvals</Text>
+          <Text style={styles.sectionTitle}>Business Pulse</Text>
           <Text style={styles.sectionCopy}>
             Check recorded business alerts and pending reviews for this branch. Read confirmations
             synchronize with your TradeOS web dashboard.
@@ -189,7 +189,7 @@ export function MoreScreen({
           </Button>
           <Button variant="secondary" fullWidth accessibilityLabel="Open business notifications"
             onPress={onGoToNotifications}>
-            Open notifications
+            Open Business Pulse
           </Button>
         </Card>
       ) : null}

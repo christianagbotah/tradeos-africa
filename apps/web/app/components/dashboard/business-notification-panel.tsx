@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {validatePulse,summarizePulse,filterPulse,PULSE_FILTERS,type PulseFilter,type BusinessNotificationItem,type BusinessNotificationsResponse} from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
@@ -12,13 +12,18 @@ import styles from "./business-notification-panel.module.css";
 const ROLES = new Set(["OWNER","ADMIN","MANAGER","ACCOUNTANT"]);
 const LEVELS = ["CRITICAL","HIGH","MEDIUM","LOW","INFO"];
 
-export function BusinessNotificationPanel() {
-  const { session, role, queue } = useWorkspace();
+export function BusinessNotificationPanel({ initiallyOpen=false }: { initiallyOpen?:boolean } = {}) {
+  const { session, role, queue,account } = useWorkspace();
+  const scopeKey=session&&account?JSON.stringify([account.id,session.businessId,session.branchId,session.staffId,role,queue.online]):"unavailable";
+  return <ScopedNotificationPanel key={scopeKey} initiallyOpen={initiallyOpen}/>;
+}
+function ScopedNotificationPanel({initiallyOpen}:{initiallyOpen:boolean}) {
+  const { session, role, queue,account } = useWorkspace();
   const [working, setWorking] = useState<string | null>(null);
   const [noticeError, setNoticeError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [filter,setFilter]=useState<PulseFilter>("ALL");
-  const identity = session ? session.businessId + ":" + session.branchId + ":" + session.staffId : "";
+  const identity=useMemo(()=>({}),[account?.id,session?.businessId,session?.branchId,session?.staffId,session?.accessToken,session?.refreshToken,role,queue.online]);
   const identityRef = useRef(identity);
   identityRef.current = identity;
   const allowed = role !== null && ROLES.has(role);
@@ -61,7 +66,7 @@ export function BusinessNotificationPanel() {
   }
   return (
     <section className={styles.panel} aria-label="Business notifications">
-      <details>
+      <details open={initiallyOpen||undefined}>
         <summary className={styles.summary}>
           <span className={styles.title}>Business Pulse</span>
           <span className={styles.count}>
@@ -75,6 +80,7 @@ export function BusinessNotificationPanel() {
             Your business alerts and owner approval requests. Read confirmations are private to your account.
           </p>
           {pulse?<><p className={styles.intro}>{pulse.unread} unread · {pulse.priority} priority{role==="OWNER"?" · "+pulse.approvals+" awaiting approval":""}{pulse.truncated?" (loaded alerts only)":""}</p><div className={styles.actions}>{PULSE_FILTERS.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>{setFilter(f);setExpanded(false);}}>{f==="ALL"?"All":f==="UNREAD"?"Unread":"Priority"}</button>)}</div></>:null}
+          <div className={styles.actions}><button type="button" onClick={refetch} disabled={loading||!queue.online||working!==null}>Refresh alerts</button>{!initiallyOpen?<Link href="/business-pulse" className={styles.open}>Open Business Pulse</Link>:null}</div>
           {!queue.online ? (
             <p className={styles.notice} role="status">
               Connect to load current notifications. Offline sales are unaffected.
