@@ -313,7 +313,7 @@ function MobileWorkspace() {
               {activeScreen==="documents"&&ready?<DocumentsScreen
                 feedbackOpen={Boolean(feedback)}
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
-                api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
+                api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 online={snapshot.online===true} currencyCode={ready.business.currencyCode}
                 onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="suppliers"&&ready?<SuppliersScreen

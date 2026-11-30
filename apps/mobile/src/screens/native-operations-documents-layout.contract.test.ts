@@ -18,3 +18,13 @@ describe("native operations and documents layout safeguards",()=>{
   expect(documents).toContain("<PdfDeliveryPanel");
  });
 });
+
+it("native document email requires an exact PDF, explicit consent and scoped online access",()=>{
+ const panel=read("CommercialEmailPanel.tsx");
+ expect(documents).toContain('online&&["OWNER","ADMIN","MANAGER"].includes(role)');
+ expect(documents).toContain("<CommercialEmailPanel");
+ expect(panel).toContain("hash!==d.pdfSha256");
+ expect(panel).toContain("!recipientConfirmed||!consent");
+ expect(panel).toContain("await active.assertCurrent()");
+ expect(panel).toContain("customer delivery is not confirmed");
+});

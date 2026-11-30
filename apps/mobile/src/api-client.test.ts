@@ -400,3 +400,42 @@ describe("native delivery order account binding",()=>{
   await expect(client.submitDeliveryOrder("user-1",body)).rejects.toBeInstanceOf(SessionExpiredError);
  });
 });
+
+describe("Native commercial email exact session",()=>{
+ it("pins all calls to the verified staff account and never replays a 401",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(init?.method==="GET")return jsonResponse({deliveries:[],senderReady:true,deliveryConfirmed:false});
+   expect(JSON.parse(String(init?.body))).toMatchObject({recipientConfirmed:true,consentConfirmed:true,pdfSha256:"a".repeat(64)});
+   return jsonResponse({error:"AUTH_REQUIRED"},401);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const session=await client.openCommercialEmailSession("user-1",mePayload.memberships[0]!.businessId,"branch","document");
+  expect((await session.list()).deliveries).toEqual([]);
+  await expect(session.authorize("delivery","buyer@example.test","a".repeat(64))).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(3);
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+ it("rejects another identity before dispatching a request",async()=>{
+  let calls=0;const {client,persistence}=harness((async()=>{calls++;return jsonResponse(mePayload);}) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.openCommercialEmailSession("wrong",mePayload.memberships[0]!.businessId,"branch","document")).rejects.toBeInstanceOf(SessionExpiredError);
+  const session=await client.openCommercialEmailSession("user-1",mePayload.memberships[0]!.businessId,"branch","document");
+  await persistence.saveSession(newSession);
+  await expect(session.cancel("delivery")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(calls).toBe(2);
+ });
+ it("rejects a PDF returned after token rotation",async()=>{
+  const {client,persistence}=harness((async(input)=>{
+   if(String(input).endsWith("/v1/me"))return jsonResponse(mePayload);
+   await persistence.saveSession(newSession);
+   return new Response("%PDF-synthetic",{headers:{"content-type":"application/pdf"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const session=await client.openCommercialEmailSession("user-1",mePayload.memberships[0]!.businessId,"branch","document");
+  await expect(session.preview("delivery")).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});

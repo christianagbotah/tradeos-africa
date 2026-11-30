@@ -64,6 +64,15 @@ export type MobileCatalogItem = {
 export type MobileCatalogDraft=Pick<MobileCatalogItem,"name"|"sku"|"kind"|"trackStock"|"stockUnitCode"|"units"|"conversions">;
 export type MobileCatalogPatch=Partial<Pick<MobileCatalogItem,"name"|"sku"|"units"|"active">>&{expectedUpdatedAt:string};
 export type MobileInventoryDetail={item:Omit<MobileInventoryItem,"latestStockUnitCostMinor">&{active:boolean};movements:Array<{id:string;stockUnitCode:string;quantityDelta:number;location:string;reason:string;actorName:string|null;occurredAt:string}>};
+export type CommercialEmailDelivery={id:string;documentId:string;clientRequestId:string;recipientEmail:string;pdfSha256:string;status:"PREPARED"|"QUEUED"|"SENDING"|"ACCEPTED"|"REVIEW_REQUIRED"|"CANCELLED";deliveryConfirmed:false;createdAt:string};
+export type CommercialEmailSession={
+ list():Promise<{deliveries:CommercialEmailDelivery[];senderReady:boolean;deliveryConfirmed:false}>;
+ prepare(clientRequestId:string,recipientEmail:string):Promise<{delivery:CommercialEmailDelivery}>;
+ preview(deliveryId:string):Promise<Uint8Array>;
+ authorize(deliveryId:string,recipientEmail:string,pdfSha256:string):Promise<{delivery:CommercialEmailDelivery}>;
+ cancel(deliveryId:string):Promise<{delivery:CommercialEmailDelivery}>;
+ assertCurrent():Promise<void>;
+};
 export type MobileDocumentKind="QUOTATION"|"PROFORMA";
 export type MobileDocumentSummary={id:string;businessId:string;branchId:string;documentNumber:string;kind:MobileDocumentKind;status:"DRAFT"|"ISSUED"|"CANCELLED";customerId:string|null;customerName:string;customerPhone:string|null;customerEmail:string|null;currencyCode:string;notes:string;totalMinor:number;expiresAt:string|null;updatedAt:string};
 export type MobileDocument=MobileDocumentSummary&{companyLogoUrl?:string|null;lines:Array<{id:string;itemId:string;itemName:string;saleUnitCode:string;quantity:number;unitNetMinor:number;lineTotalMinor:number}>};
@@ -600,6 +609,52 @@ export class MobileApiClient {
     } finally {
       await this.options.persistence.clearSession();
     }
+  }
+
+  // Pin every email operation to the same authenticated account and exact tokens.
+  // No refresh/replay after an uncertain POST and no offline queue.
+  async openCommercialEmailSession(userId:string,businessId:string,branchId:string,documentId:string):Promise<CommercialEmailSession>{
+    if(!this.baseUrl.startsWith("https://"))throw new Error("Email delivery requires HTTPS.");
+    const session=await this.options.persistence.loadSession();
+    if(!session)throw new SessionExpiredError();
+    const assertCurrent=async()=>{
+      const active=await this.options.persistence.loadSession();
+      if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError("Session changed. Refresh before reviewing an email.");
+    };
+    const send=async(path:string,init:RequestInit)=>{
+      await assertCurrent();
+      const response=await this.fetchAuthorized(path,{...init,redirect:"error",credentials:"omit",cache:"no-store"},session.accessToken);
+      await assertCurrent();
+      if(response.status===401)throw new SessionExpiredError("Refresh the workspace before reviewing an email.");
+      return response;
+    };
+    const meResponse=await send("/v1/me",{method:"GET"});
+    const me=await readJson<MobileMe&ApiErrorPayload>(meResponse);
+    if(!meResponse.ok||me.user?.id!==userId||!me.memberships?.some(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE"&&!!m.staffId&&["OWNER","ADMIN","MANAGER"].includes(m.role)))throw new SessionExpiredError();
+    const root="/v1/commercial-documents/"+encodeURIComponent(documentId)+"/email-deliveries";
+    const scope={businessId,branchId},query="?"+new URLSearchParams(scope);
+    const json=async<T>(path:string,init:RequestInit):Promise<T>=>{
+      const res=await send(path,init);const payload=await readJson<T&ApiErrorPayload>(res);
+      await assertCurrent();if(!res.ok)throw apiError(res.status,payload);return payload;
+    };
+    const post=(path:string,body:object)=>json<{delivery:CommercialEmailDelivery}>(path,{method:"POST",body:JSON.stringify({...scope,...body})});
+    return {
+      assertCurrent,
+      list:()=>json(root+query,{method:"GET"}),
+      prepare:(clientRequestId,recipientEmail)=>post(root,{clientRequestId,recipientEmail}),
+      preview:async deliveryId=>{
+        const res=await send(root+"/"+encodeURIComponent(deliveryId)+"/pdf"+query,{method:"GET"});
+        if(!res.ok||!res.headers.get("content-type")?.toLowerCase().startsWith("application/pdf"))throw new Error("Private PDF unavailable.");
+        const length=Number(res.headers.get("content-length")??0);
+        if(length>2097152)throw new Error("PDF exceeds supported size.");
+        const bytes=new Uint8Array(await res.arrayBuffer());
+        await assertCurrent();
+        if(bytes.length<5||bytes.length>2097152||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid PDF.");
+        return bytes;
+      },
+      authorize:(deliveryId,recipientEmail,pdfSha256)=>post(root+"/"+encodeURIComponent(deliveryId)+"/authorize",{recipientEmail,pdfSha256,recipientConfirmed:true,consentConfirmed:true}),
+      cancel:deliveryId=>post(root+"/"+encodeURIComponent(deliveryId)+"/cancel",{})
+    };
   }
 
   async downloadDocumentPdf(kind:"receipt"|"document",businessId:string,branchId:string,id:string,paper:"A5"|"80mm"|"58mm"):Promise<Uint8Array>{
