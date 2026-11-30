@@ -90,6 +90,29 @@ describe("platform administrator tenant 360 and lifecycle", () => {
     expect(JSON.stringify(tenant)).not.toMatch(/password_hash|session_token|access_token|refresh_token/i);
   });
 
+  it("shows scoped collectible subscription balances by currency only to authorized billing roles",async()=>{
+    await seedAdmin("tenant-billing@tradeos.test","BILLING");
+    await seedAdmin("tenant-support@tradeos.test","SUPPORT");
+    const id=await seedTenant360();
+    const sub=(await pool.query<{id:string}>("SELECT id FROM business_subscriptions WHERE business_id=$1",[id])).rows[0]!.id;
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,amount_paid_minor,status,period_start,period_end,due_at)
+      VALUES($1,$2,'GHS-OPEN','GHS',10000,10000,2000,'PARTIALLY_PAID',now()-interval '1 month',now(),now()-interval '1 day'),
+       ($1,$2,'USD-OPEN','USD',5000,5000,0,'OPEN',now(),now()+interval '1 month',now()+interval '7 days'),
+       ($1,$2,'GHS-DRAFT','GHS',6000,6000,0,'DRAFT',now(),now()+interval '1 month',now()+interval '7 days'),
+       ($1,$2,'USD-VOID','USD',1000,1000,0,'VOID',now(),now()+interval '1 month',now()+interval '7 days')`,[id,sub]);
+    const cookie=adminCookie((await adminLogin("tenant-billing@tradeos.test","billing-device")).headers);
+    const support=adminCookie((await adminLogin("tenant-support@tradeos.test","support-device")).headers);
+    const url=`/api/admin/tenants/${id}/overview`;
+    const result=await app.inject({method:"GET",url,headers:cookieHeader(cookie)});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().tenant.billing).toMatchObject({available:true,openInvoiceCount:2,overdueInvoiceCount:1,openBalanceMinor:null,overdueBalanceMinor:null,balanceCurrencyCode:null,
+     balancesByCurrency:[{currencyCode:"GHS",openInvoiceCount:1,overdueInvoiceCount:1,openBalanceMinor:8000,overdueBalanceMinor:8000},{currencyCode:"USD",openInvoiceCount:1,overdueInvoiceCount:0,openBalanceMinor:5000,overdueBalanceMinor:0}]});
+    const restricted=await app.inject({method:"GET",url,headers:cookieHeader(support)});
+    expect(restricted.statusCode,restricted.body).toBe(200);
+    expect(restricted.json().tenant.billing).toMatchObject({available:false,unavailableReason:"ROLE_RESTRICTED",openInvoiceCount:null,openBalanceMinor:null});
+    expect(restricted.json().tenant.billing.balancesByCurrency).toBeUndefined();
+  });
+
   it.each(["OPERATIONS", "PLATFORM_ADMIN", "SUPER_ADMIN"] as const)("allows %s to suspend and reactivate with audited before/after state", async (role) => {
     await seedAdmin(`${role.toLowerCase()}@tradeos.test`, role);
     const businessId = await seedTenant360();

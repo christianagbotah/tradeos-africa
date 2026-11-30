@@ -74,6 +74,10 @@ interface Tenant360 {
     overdueInvoiceCount: number | null;
     openBalanceMinor: number | null;
     overdueBalanceMinor: number | null;
+    balanceCurrencyCode?:string|null;
+    balancesByCurrency?:Array<{currencyCode:string;openInvoiceCount:number;overdueInvoiceCount:number;openBalanceMinor:number;overdueBalanceMinor:number}>;
+    unavailableReason?:"ROLE_RESTRICTED"|"INTEGRITY_REVIEW";
+    checkedAt?:string;
   };
   recentActivity: Array<{
     id: string;
@@ -257,17 +261,26 @@ export default function Tenant360Page() {
 
               <section id="tenant-billing">
                 <Section title="Billing" sub="TradeOS SaaS billing is intentionally separate from tenant POS and cashbook payments." padded>
-                  {tenant.billing.available ? (
-                    <div className="admin-tenant-facts">
-                      <Fact label="Open invoices" value={String(tenant.billing.openInvoiceCount ?? 0)} />
-                      <Fact label="Overdue invoices" value={String(tenant.billing.overdueInvoiceCount ?? 0)} />
-                      <Fact label="Open balance" value={minorMoney(tenant.billing.openBalanceMinor, tenant.currencyCode)} />
-                      <Fact label="Overdue balance" value={minorMoney(tenant.billing.overdueBalanceMinor, tenant.currencyCode)} />
-                    </div>
+                  {tenant.billing.available&&Array.isArray(tenant.billing.balancesByCurrency)&&tenant.billing.openInvoiceCount!==null&&tenant.billing.overdueInvoiceCount!==null ? (
+                    <>
+                      <div className="admin-tenant-facts">
+                        <Fact label="Collectible open invoices" value={String(tenant.billing.openInvoiceCount)} />
+                        <Fact label="Overdue invoices" value={String(tenant.billing.overdueInvoiceCount)} />
+                      </div>
+                      <div className="admin-billing-grid">{tenant.billing.balancesByCurrency.map(row=><article className="admin-billing-card" key={row.currencyCode}>
+                        <strong>{row.currencyCode} billing</strong>
+                        <Fact label="Collectible balance" value={minorMoney(row.openBalanceMinor,row.currencyCode)}/>
+                        <Fact label="Overdue balance" value={minorMoney(row.overdueBalanceMinor,row.currencyCode)}/>
+                        <small>{row.openInvoiceCount} open · {row.overdueInvoiceCount} overdue</small>
+                      </article>)}</div>
+                      {tenant.billing.balancesByCurrency.length===0&&<p className="admin-section__sub">No collectible invoice balances recorded.</p>}
+                      <p className="admin-section__sub">Recorded subscription balances only, separated by currency. Draft, void, refunded and uncollectible invoices are excluded. {tenant.billing.checkedAt?"Checked "+formatDate(tenant.billing.checkedAt)+".":""}</p>
+                      <Link href="/console/billing/invoices">Open invoice workspace</Link>
+                    </>
                   ) : (
                     <div className="admin-tenant-pending">
-                      <strong>Platform billing ledger not connected yet</strong>
-                      <p>No zero balances are fabricated. Authoritative SaaS invoices and payment standing will appear here when the platform billing ledger is enabled.</p>
+                      <strong>{tenant.billing.unavailableReason==="ROLE_RESTRICTED"?"Billing details restricted":"Billing evidence unavailable"}</strong>
+                      <p>{tenant.billing.unavailableReason==="ROLE_RESTRICTED"?"Only authorized platform billing roles can view tenant invoice balances.":"Recorded balances could not be verified. No zero balances are fabricated."}</p>
                     </div>
                   )}
                 </Section>
