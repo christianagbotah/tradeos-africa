@@ -1,3 +1,4 @@
+import {isSupportedCurrency} from "@tradeos/contracts";
 import type {
   AdminBillingInterval,
   AdminBusinessSubscription,
@@ -458,7 +459,7 @@ function parseDescription(value: unknown): string | null {
   return value.trim();
 }
 function parseCurrency(value: unknown): string {
-  if (typeof value !== "string" || !/^[A-Za-z]{3}$/.test(value.trim())) throw new PlatformAdminError("Currency code is invalid", 400, "ADMIN_PLAN_CURRENCY_INVALID");
+  if (typeof value !== "string" || !/^[A-Za-z]{3}$/.test(value.trim()) || !isSupportedCurrency(value.trim().toUpperCase())) throw new PlatformAdminError("Currency code is unsupported or invalid", 400, "ADMIN_PLAN_CURRENCY_INVALID");
   return value.trim().toUpperCase();
 }
 function parseMinor(value: unknown): number {

@@ -1,4 +1,6 @@
 "use client";
+import {SUPPORTED_CURRENCIES,getCurrencyMeta} from "@tradeos/contracts";
+import {formatAdminMoney as formatMinor,parsePlanPrice,planPriceInput} from "../../components/admin-money";
 import { useActionFeedbackMessages } from "../../components/action-feedback";
 
 import { confirmAction } from "../../components/action-dialog";
@@ -30,6 +32,7 @@ export default function PlansPage() {
   const { data, loading, error, reload } = useAdminResource<{ plans: Plan[] }>("/api/admin/plans");
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingRevision,setEditingRevision]=useState<string|null>(null);
   const [draft, setDraft] = useState<PlanDraft>(blankDraft);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -40,10 +43,10 @@ export default function PlansPage() {
   const filtered = useMemo(() => plans.filter((plan) => `${plan.code} ${plan.name}`.toLowerCase().includes(query.toLowerCase())), [plans, query]);
 
   function edit(plan: Plan) {
-    setEditingId(plan.id);
+    setEditingId(plan.id);setEditingRevision(plan.updatedAt);
     setDraft({
       code: plan.code, name: plan.name, description: plan.description ?? "", currencyCode: plan.currencyCode,
-      amountMajor: (plan.amountMinor / 100).toFixed(2), billingInterval: plan.billingInterval,
+      amountMajor: planPriceInput(plan.amountMinor,plan.currencyCode), billingInterval: plan.billingInterval,
       trialDays: String(plan.trialDays), public: plan.public, active: plan.active, reason: "",
     });
     document.getElementById("plan-editor")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -51,16 +54,17 @@ export default function PlansPage() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const amountMinor = majorToMinor(draft.amountMajor);
+    const amountMinor = parsePlanPrice(draft.amountMajor,draft.currencyCode);
     if (amountMinor === null) { setActionError("Enter a valid non-negative price."); return; }
     const current = editingId ? plans.find((plan) => plan.id === editingId) : null;
+    if(editingId&&(!current||current.updatedAt!==editingRevision)){setActionError("Plan changed since editing began. Reopen it before saving.");return;}
     const verb = current ? "update" : "create";
     if (!await confirmAction(`Confirm ${verb} plan ${draft.name || draft.code}? This changes what can be assigned to tenants.`)) return;
     setSaving(true); setActionError(null); setNotice(null);
     const payload = {
       code: draft.code, name: draft.name, description: draft.description || null, currencyCode: draft.currencyCode,
       amountMinor, billingInterval: draft.billingInterval, trialDays: Number(draft.trialDays || 0), public: draft.public,
-      active: draft.active, reason: draft.reason, ...(current ? { expectedUpdatedAt: current.updatedAt } : {}),
+      active: draft.active, reason: draft.reason, ...(current ? { expectedUpdatedAt: editingRevision } : {}),
     };
     try {
       const response = current
@@ -76,7 +80,7 @@ export default function PlansPage() {
           });
       const body = await response.json().catch(() => ({})) as { message?: string };
       if (!response.ok) throw new Error(body.message ?? `Could not ${verb} plan`);
-      setDraft(blankDraft); setEditingId(null); await reload(); setNotice(`Plan ${verb}d successfully.`);
+      setDraft(blankDraft); setEditingId(null);setEditingRevision(null); await reload(); setNotice(`Plan ${verb}d successfully.`);
     } catch (requestError) {
       setActionError(requestError instanceof Error ? requestError.message : "Plan could not be saved");
     } finally { setSaving(false); }
@@ -90,7 +94,7 @@ export default function PlansPage() {
       <div className="admin-billing-toolbar">
         <input className="admin-field__input" aria-label="Search plans" placeholder="Search plans" value={query} onChange={(event) => setQuery(event.target.value)} />
         <button className="admin-secondary-button" type="button" onClick={() => void reload()}>Refresh</button>
-        {canWrite ? <button className="admin-primary-button" type="button" onClick={() => { setEditingId(null); setDraft(blankDraft); document.getElementById("plan-editor")?.scrollIntoView({ behavior: "smooth" }); }}>New plan</button> : null}
+        {canWrite ? <button className="admin-primary-button" type="button" onClick={() => { setEditingId(null);setEditingRevision(null); setDraft(blankDraft); document.getElementById("plan-editor")?.scrollIntoView({ behavior: "smooth" }); }}>New plan</button> : null}
       </div>
       {loading ? <div className="admin-api-state" role="status">Loading plans…</div> : null}
       {!loading && filtered.length === 0 ? <div className="admin-api-state">No plans match this view.</div> : null}
@@ -112,8 +116,8 @@ export default function PlansPage() {
             <form className="admin-billing-form" onSubmit={save}>
               <label className="admin-field"><span className="admin-field__label">Plan code</span><input className="admin-field__input" required value={draft.code} onChange={(e) => setDraft({ ...draft, code: e.target.value.toUpperCase() })} /></label>
               <label className="admin-field"><span className="admin-field__label">Name</span><input className="admin-field__input" required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-              <label className="admin-field"><span className="admin-field__label">Price</span><input className="admin-field__input" inputMode="decimal" required value={draft.amountMajor} onChange={(e) => setDraft({ ...draft, amountMajor: e.target.value })} /></label>
-              <label className="admin-field"><span className="admin-field__label">Currency</span><input className="admin-field__input" maxLength={3} required value={draft.currencyCode} onChange={(e) => setDraft({ ...draft, currencyCode: e.target.value.toUpperCase() })} /></label>
+              <label className="admin-field"><span className="admin-field__label">Price ({getCurrencyMeta(draft.currencyCode)?.symbol??"select currency"})</span><input className="admin-field__input" inputMode="decimal" required value={draft.amountMajor} onChange={(e) => setDraft({ ...draft, amountMajor: e.target.value })} /></label>
+              <label className="admin-field"><span className="admin-field__label">Currency</span><select className="admin-field__input" required value={draft.currencyCode} onChange={e=>setDraft({...draft,currencyCode:e.target.value,amountMajor:""})}>{!getCurrencyMeta(draft.currencyCode)&&<option value={draft.currencyCode}>Unsupported currency — choose a replacement</option>}{SUPPORTED_CURRENCIES.map(c=><option key={c.currencyCode} value={c.currencyCode}>{c.name} ({c.symbol})</option>)}</select></label>
               <label className="admin-field"><span className="admin-field__label">Billing interval</span><select className="admin-field__input" value={draft.billingInterval} onChange={(e) => setDraft({ ...draft, billingInterval: e.target.value as Interval })}><option value="MONTHLY">Monthly</option><option value="ANNUAL">Annual</option><option value="CUSTOM">Custom</option></select></label>
               <label className="admin-field"><span className="admin-field__label">Trial days</span><input className="admin-field__input" type="number" min="0" value={draft.trialDays} onChange={(e) => setDraft({ ...draft, trialDays: e.target.value })} /></label>
               <label className="admin-field admin-billing-form__wide"><span className="admin-field__label">Description</span><textarea className="admin-field__input admin-billing-textarea" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></label>
@@ -128,5 +132,3 @@ export default function PlansPage() {
   );
 }
 
-function majorToMinor(value: string): number | null { const match = value.trim().match(/^(\d+)(?:\.(\d{0,2}))?$/); if (!match) return null; const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")); return Number.isSafeInteger(minor) ? minor : null; }
-function formatMinor(amountMinor: number, currencyCode: string) { try { return new Intl.NumberFormat("en-GH", { style: "currency", currency: currencyCode }).format(amountMinor / 100); } catch { return `${currencyCode} ${(amountMinor / 100).toFixed(2)}`; } }
