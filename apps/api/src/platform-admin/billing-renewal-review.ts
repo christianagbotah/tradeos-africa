@@ -75,9 +75,9 @@ export async function inspectPeriodSettlement(client:DatabaseClient,scope:Period
  if(net===total)return {...confirmed,status:"INTEGRITY_REVIEW"};
  return {...confirmed,status:"UNSETTLED"};
 }
-export type RenewalApprovalScope={businessId:string;subscriptionId:string;planId:string;subscriptionVersion:string;planVersion:string;currency:string;currentInvoiceId:string;nextInvoiceId:string;start:string;end:string};
+export type RenewalApprovalScope={businessId:string;subscriptionId:string;planId:string;subscriptionVersion:string;planVersion:string;currency:string;currentInvoiceId:string|null;nextInvoiceId:string;start:string;end:string;periodKind?:"NEXT"|"TRIAL_FIRST"};
 export async function hasApprovedRenewalInvoice(client:DatabaseClient,s:RenewalApprovalScope):Promise<boolean>{
- const exact={periodKind:"NEXT",priorInvoiceId:s.currentInvoiceId,subscriptionId:s.subscriptionId,planId:s.planId,subscriptionVersion:s.subscriptionVersion,planVersion:s.planVersion,currencyCode:s.currency,periodStart:s.start,periodEnd:s.end};
+ const exact={periodKind:s.periodKind??"NEXT",priorInvoiceId:s.currentInvoiceId,subscriptionId:s.subscriptionId,planId:s.planId,subscriptionVersion:s.subscriptionVersion,planVersion:s.planVersion,currencyCode:s.currency,periodStart:s.start,periodEnd:s.end};
  const result=await client.query<{n:string}>(`
   SELECT COUNT(*)::text AS n FROM subscription_invoices i
   JOIN platform_audit_events prep ON prep.business_id=i.business_id AND prep.entity_id=i.id::text AND prep.entity_type='SUBSCRIPTION_INVOICE' AND prep.event_type='SUBSCRIPTION_DRAFT_PREPARED'

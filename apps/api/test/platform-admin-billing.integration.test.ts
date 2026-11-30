@@ -301,6 +301,36 @@ describe("System Admin SaaS billing ledger", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM platform_audit_events WHERE entity_id=$1 AND event_type='SUBSCRIPTION_RENEWED_FROM_SETTLEMENT'",[fixture.subscriptionId])).rows[0].n).toBe(1);
   });
 
+  it("converts only a separately approved, settled first paid trial period",async()=>{
+    const fixture=await seedInvoice(5000);
+    await pool.query("UPDATE subscription_invoices SET status='VOID' WHERE id=$1",[fixture.invoiceId]);
+    await pool.query("UPDATE business_subscriptions SET status='TRIALING',current_period_starts_at=NULL,current_period_ends_at=NULL,trial_ends_at=date_trunc('second',now())-interval '1 day'+interval '123 microseconds' WHERE id=$1",[fixture.subscriptionId]);
+    const cookie=await adminCookieFor("trial-paid@tradeos.test","BILLING");
+    const reviewer=await adminCookieFor("trial-paid-review@tradeos.test","BILLING");
+    const base=`/api/admin/billing/subscriptions/${fixture.subscriptionId}`;
+    const inspect=async()=>{const r=await app.inject({method:"GET",url:base+"/trial-conversion-review",headers:cookieHeader(cookie)});expect(r.statusCode,r.body).toBe(200);return r.json();};
+    const before=await inspect();expect(before.decision).toBe("FIRST_INVOICE_REQUIRED");
+    const c=before.draftContext;
+    const draft=await app.inject({method:"POST",url:base+"/draft",headers:jsonHeaders(cookie),payload:{periodKind:"TRIAL_FIRST",requestId:randomUUID(),subscriptionVersion:c.subscriptionVersion,planVersion:c.planVersion,currencyCode:"GHS",subtotal:"50.00",tax:"0",dueDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),reviewReference:"Approved first paid period and tax",reason:"Prepare agreed paid trial conversion"}});
+    expect(draft.statusCode,draft.body).toBe(201);
+    const invoiceId=draft.json().invoiceId;
+    expect((await inspect()).invoice.status).toBe("UNISSUED");
+    const review=await app.inject({method:"GET",url:`/api/admin/billing/invoices/${invoiceId}/draft-review`,headers:cookieHeader(reviewer)});
+    expect(review.statusCode,review.body).toBe(200);
+    const issued=await app.inject({method:"POST",url:`/api/admin/billing/invoices/${invoiceId}/draft-decision`,headers:jsonHeaders(reviewer),payload:{decision:"ISSUE",expectedUpdatedAt:review.json().expectedUpdatedAt,confirmed:true,reason:"Independent trial commercial approval"}});
+    expect(issued.statusCode,issued.body).toBe(200);
+    expect((await inspect()).decision).toBe("FIRST_INVOICE_REVIEW");
+    await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"trial-paid-event",providerTransactionReference:"trial-paid-txn",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
+    const settled=await inspect();expect(settled.decision).toBe("READY_FOR_ACTIVATION");
+    const activate=(confirmed:boolean)=>app.inject({method:"POST",url:base+"/activate-paid-trial",headers:jsonHeaders(cookie),payload:{...settled.activationContext,confirmed,reason:"Activate agreed settled first paid period"}});
+    expect((await activate(false)).statusCode).toBe(400);
+    const results=await Promise.all([activate(true),activate(true)]);
+    expect(results.map(r=>r.statusCode),results.map(r=>r.body).join("\n")).toEqual([200,200]);
+    expect(results.map(r=>r.json().applied).sort()).toEqual([false,true]);
+    expect((await pool.query("SELECT s.status,s.trial_ends_at=s.current_period_starts_at AND s.current_period_starts_at=i.period_start AND s.current_period_ends_at=i.period_end AS exact FROM business_subscriptions s JOIN subscription_invoices i ON i.subscription_id=s.id WHERE s.id=$1 AND i.id=$2",[fixture.subscriptionId,invoiceId])).rows[0]).toEqual({status:"ACTIVE",exact:true});
+    expect(await count("subscription_payments")).toBe(1);
+  });
+
   it("rejects divergent provider replays instead of silently changing money", async () => {
     const fixture = await seedInvoice(5000);
     await recordProviderPayment(pool, {

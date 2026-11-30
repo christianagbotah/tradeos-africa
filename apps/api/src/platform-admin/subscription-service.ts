@@ -212,6 +212,8 @@ export async function transitionSubscription(
 
     if (action === "ACTIVATE") {
       if (current.status !== "TRIALING") invalidTransition(current.status, action);
+      const billing=await client.query("SELECT 1 FROM subscription_invoices WHERE subscription_id=$1 AND status<>'VOID' LIMIT 1",[subscriptionId]);
+      if(billing.rowCount)throw new PlatformAdminError("Use the paid trial conversion workflow for recorded billing evidence",409,"ADMIN_TRIAL_BILLING_REVIEW_REQUIRED");
       const period = await periodForPlan(client, current.plan_id);
       next.status = "ACTIVE";
       next.currentPeriodStartsAt = period.start;
