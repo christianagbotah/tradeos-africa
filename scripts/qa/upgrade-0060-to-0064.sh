@@ -23,6 +23,15 @@ INSERT INTO cashbook_entries(business_id,branch_id,amount_delta_minor,currency_c
  SELECT business_id,branch_id,2500,'GHS','CASH','SALE_RECEIPT','PAYMENT','99999999-9999-4999-8999-999999999999','66666666-6666-4666-8666-666666666666','upgrade-payment',now(),money_account_id FROM money_account_defaults WHERE branch_id='33333333-3333-4333-8333-333333333333' AND method='CASH';
 INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload) VALUES ('11111111-1111-4111-8111-111111111111','33333333-3333-4333-8333-333333333333','SALE','88888888-8888-4888-8888-888888888888','SALE_COMPLETED','{}');
 SQL
+# Additional historical events use genuine predecessor records. They deliberately
+# remain unpublished until the actual durable consumer is invoked after upgrade.
+psql -X -v ON_ERROR_STOP=1 -d "$db" <<'SQL'
+INSERT INTO suppliers(id,business_id,name) VALUES ('77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','Synthetic supplier');
+INSERT INTO purchases(id,business_id,branch_id,supplier_id,received_by_staff_id,status,currency_code,settlement_method,total_minor,client_mutation_id,received_at)
+ VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','11111111-1111-4111-8111-111111111111','33333333-3333-4333-8333-333333333333','77777777-7777-4777-8777-777777777777','55555555-5555-4555-8555-555555555555','RECEIVED','GHS','CASH',0,'upgrade-purchase',now());
+INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload,occurred_at)
+ VALUES ('11111111-1111-4111-8111-111111111111','33333333-3333-4333-8333-333333333333','PURCHASE','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','PURCHASE_RECEIVED','{}',now()-interval '7 days');
+SQL
 pg_dump -Fc --no-owner --no-acl -d "$db" > "$base/baseline.dump"
 createdb tradeos_upgrade_restored_ci
 pg_restore --exit-on-error --no-owner --no-acl -d tradeos_upgrade_restored_ci "$base/baseline.dump"
@@ -75,4 +84,16 @@ BEGIN
  INSERT INTO programme_cohorts(organisation_id,programme_id,name,capacity) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','dddddddd-dddd-4ddd-8ddd-dddddddddddd','Cohort A',1);
 END $$;
 SQL
+# Capture all pre-existing baseline tables AFTER the migration constraint tests,
+# then allow only outbox published_at to change during real consumer delivery.
+grep -v "FROM public.outbox_events t;" "$base/fingerprint.sql" > "$base/non-outbox.sql"
+test "$(wc -l < "$base/non-outbox.sql")" -eq "$(( $(wc -l < "$base/fingerprint.sql") - 1 ))"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/non-outbox.sql" > "$base/before-feed"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -c "SELECT to_jsonb(o)-'published_at' FROM outbox_events o ORDER BY id" > "$base/source-before"
+pnpm --filter @tradeos/api exec tsx src/scripts/rehearse-historical-feed.ts
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/non-outbox.sql" > "$base/after-feed"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -c "SELECT to_jsonb(o)-'published_at' FROM outbox_events o ORDER BY id" > "$base/source-after"
+cmp "$base/before-feed" "$base/after-feed"
+cmp "$base/source-before" "$base/source-after"
 printf 'Upgrade rehearsal passed: 60 -> 82, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n'
+printf 'Historical outbox rehearsal passed: real durable feed acknowledgement; no other baseline row changes.\n'
