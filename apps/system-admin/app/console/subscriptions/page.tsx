@@ -21,6 +21,7 @@ export default function SubscriptionsPage() {
   const { data: tenantData } = useAdminResource<{ tenants: Tenant[] }>("/api/admin/tenants");
   const [renewalId,setRenewalId]=useState<string|null>(null);
   const [periodEndId,setPeriodEndId]=useState<string|null>(null);
+  const [trialId,setTrialId]=useState<string|null>(null);
   const [statusFilter, setStatusFilter] = useState("ALL"); const [query,setQuery]=useState("");
   const [notice,setNotice]=useState<string|null>(null); const [actionError,setActionError]=useState<string|null>(null); const [saving,setSaving]=useState(false);
   useActionFeedbackMessages(notice,actionError);
@@ -72,12 +73,14 @@ export default function SubscriptionsPage() {
     <div className="admin-billing-grid">{filtered.map(subscription=><article className="admin-billing-card" key={subscription.id}>
       <div className="admin-billing-card__head"><div><strong>{subscription.businessName}</strong><small>{subscription.planName} · {subscription.planCode}</small></div><Badge tone={tone(subscription.status)}>{subscription.status.toLowerCase()}</Badge></div>
       <div className="admin-billing-card__facts"><span>Period ends {formatDate(subscription.currentPeriodEndsAt)}</span><span>{subscription.cancelAtPeriodEnd?"Cancellation scheduled":"Renewal requires review"}</span></div>
-      {canWrite?<button className="admin-secondary-button" type="button" onClick={()=>{setPeriodEndId(null);setRenewalId(subscription.id);}}>Review renewal</button>:null}
-      {canWrite&&(subscription.cancelAtPeriodEnd||subscription.status==="TRIALING")?<button className="admin-secondary-button" type="button" onClick={()=>{setRenewalId(null);setPeriodEndId(subscription.id);}}>Review period end</button>:null}
+      {canWrite?<button className="admin-secondary-button" type="button" onClick={()=>{setTrialId(null);setPeriodEndId(null);setRenewalId(subscription.id);}}>Review renewal</button>:null}
+      {canWrite&&(subscription.cancelAtPeriodEnd||subscription.status==="TRIALING")?<button className="admin-secondary-button" type="button" onClick={()=>{setTrialId(null);setRenewalId(null);setPeriodEndId(subscription.id);}}>Review period end</button>:null}
+      {canWrite&&subscription.status==="TRIALING"&&!subscription.cancelAtPeriodEnd?<button className="admin-secondary-button" type="button" onClick={()=>{setRenewalId(null);setPeriodEndId(null);setTrialId(subscription.id);}}>Review paid trial conversion</button>:null}
       {canWrite?<form className="admin-billing-inline-form" onSubmit={e=>void transition(e,subscription)}><select className="admin-field__input" name="action" aria-label="Subscription action">{ACTIONS.map(a=><option key={a} value={a}>{a.replaceAll("_"," ")}</option>)}</select><select className="admin-field__input" name="planId" aria-label="Replacement plan"><option value="">Replacement plan (when changing)</option>{plans.filter(p=>p.active).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><input className="admin-field__input" name="reason" required placeholder="Reason for change" /><button className="admin-primary-button" type="submit" disabled={saving}>Review & confirm</button></form>:null}
     </article>)}</div>
     {canWrite&&renewalId&&<RenewalReview key={adminUser?.id+":"+renewalId} id={renewalId} close={()=>setRenewalId(null)}/>}
     {canWrite&&periodEndId&&<PeriodEndReview key={adminUser?.id+":"+periodEndId} id={periodEndId} close={()=>setPeriodEndId(null)} onFinalized={()=>{setPeriodEndId(null);void reload();setNotice("Period-end decision recorded.");}}/>}
+    {canWrite&&trialId&&<TrialConversion key={adminUser?.id+":"+trialId} id={trialId} close={()=>setTrialId(null)} onActivated={()=>{setTrialId(null);void reload();setNotice("Paid trial conversion recorded.");}}/>}
     {!loading&&filtered.length===0?<div className="admin-api-state">No subscriptions match this view.</div>:null}
     {canWrite?<Section title="Assign a subscription" sub="Choose a tenant without a current plan, then confirm the commercial impact." padded><form className="admin-billing-form" onSubmit={assign}><label className="admin-field"><span className="admin-field__label">Tenant</span><select className="admin-field__input" name="businessId" required><option value="">Select tenant</option>{(tenantData?.tenants??[]).map(t=><option key={t.id} value={t.id}>{t.name}{t.subscriptionStatus?` · ${t.subscriptionStatus}`:""}</option>)}</select></label><label className="admin-field"><span className="admin-field__label">Plan</span><select className="admin-field__input" name="planId" required><option value="">Select plan</option>{plans.filter(p=>p.active).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="admin-field"><span className="admin-field__label">Start mode</span><select className="admin-field__input" name="mode"><option value="ACTIVE">Active now</option><option value="TRIAL">Trial</option></select></label><label className="admin-field"><span className="admin-field__label">Reason</span><input className="admin-field__input" name="reason" required placeholder="Why is this subscription being assigned?" /></label><div className="admin-profile-actions admin-billing-form__wide"><button className="admin-primary-button" disabled={saving} type="submit">Review & confirm assignment</button></div></form></Section>:null}
   </div>;
@@ -161,6 +164,40 @@ function PeriodEndReview({id,close,onFinalized}:{id:string;close:()=>void;onFina
     <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> I confirm the reviewed period-end decision.</label>
     {failure&&<Banner tone="danger" title="Decision not confirmed">{failure}</Banner>}
     <button className="admin-primary-button" type="submit" disabled={busy||!confirmed||!reason.trim()}>{busy?"Submitting…":"Confirm period end"}</button>
+   </form>}
+  </>}
+ </Section>;
+}
+
+type TrialEvidence={subscriptionId:string;decision:string;periodStart:string|null;periodEnd:string|null;invoice:PeriodEvidence|null;draftContext:DraftContext|null;activationContext:Record<string,unknown>|null};
+function TrialConversion({id,close,onActivated}:{id:string;close:()=>void;onActivated:()=>void}){
+ const {apiFetch}=usePlatformAdminSession();
+ const {data,loading,error,reload}=useAdminResource<TrialEvidence>("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/trial-conversion-review");
+ const review=!loading&&!error&&data?.subscriptionId===id?data:null;
+ const [preparing,setPreparing]=useState(false),[reason,setReason]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[failure,setFailure]=useState("");
+ async function activate(){
+  if(!review?.activationContext||review.decision!=="READY_FOR_ACTIVATION"||busy||!confirmed||!reason.trim())return;
+  setBusy(true);setFailure("");
+  try{
+   const response=await apiFetch("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/activate-paid-trial",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...review.activationContext,reason,confirmed})});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok||result.subscriptionId!==id||result.status!=="ACTIVE")throw new Error(result.message??"Conversion could not be confirmed.");
+   onActivated();
+  }catch(e){setFailure(e instanceof Error?e.message:"Conversion could not be confirmed.");}finally{setBusy(false);}
+ }
+ return <Section title="Paid trial conversion" sub="The first paid period begins at the trial boundary. No automatic charge or extension." padded>
+  <button className="admin-secondary-button" type="button" disabled={busy} onClick={()=>{setConfirmed(false);void reload();}}>Refresh evidence</button>
+  <button className="admin-secondary-button" type="button" disabled={busy} onClick={close}>Close</button>
+  {loading?<p role="status">Reviewing first paid period…</p>:!review?<Banner tone="danger" title="Review unavailable">{error??"No verified evidence."}</Banner>:<>
+   <p>{review.periodStart?.slice(0,10)??"—"} – {review.periodEnd?.slice(0,10)??"—"} (UTC) · <Badge tone="neutral">{review.decision.replaceAll("_"," ").toLowerCase()}</Badge></p>
+   {review.invoice&&<p>Invoice {review.invoice.invoiceNumber??"Not issued"} · {review.invoice.status.replaceAll("_"," ").toLowerCase()} · Net collected {review.invoice.netCollected??"Not verified"}</p>}
+   {review.decision==="FIRST_INVOICE_REQUIRED"&&review.draftContext&&(preparing?<DraftPreparation key={review.draftContext.subscriptionVersion+review.draftContext.planVersion} row={review.draftContext} periodKind="TRIAL_FIRST" close={()=>setPreparing(false)} onPrepared={()=>{setPreparing(false);void reload();}}/>:<button className="admin-secondary-button" type="button" onClick={()=>setPreparing(true)}>Prepare first paid invoice draft</button>)}
+   {review.decision==="READY_FOR_ACTIVATION"&&review.activationContext&&<form className="admin-billing-card" onSubmit={e=>{e.preventDefault();void activate();}}>
+    <p>Independently approved invoice and reconciled settlement confirmed. Activate only after trial expiry.</p>
+    <label>Reason<input className="admin-field__input" value={reason} onChange={e=>setReason(e.target.value)} maxLength={500} required disabled={busy}/></label>
+    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> I reviewed the paid agreement and settlement.</label>
+    {failure&&<Banner tone="danger" title="Conversion not confirmed">{failure}</Banner>}
+    <button className="admin-primary-button" type="submit" disabled={busy||!confirmed||!reason.trim()}>{busy?"Activating…":"Activate paid period"}</button>
    </form>}
   </>}
  </Section>;

@@ -4,6 +4,7 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {getTrialConversionReview,activatePaidTrial} from "./billing-trial-conversion.js";
 import {getPeriodEndReview,finalizePeriodEnd} from "./billing-period-end.js";
 import {activateSettledRenewal} from "./billing-renewal-activate.js";
 import {getRenewalReview} from "./billing-renewal-review.js";
@@ -39,6 +40,20 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
       const result=await prepareBillingDraft(pool,actor,request.params.id,request.body??{});
       return reply.code(result.created?201:200).send(result);
     }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_DRAFT_FAILED","Invoice draft could not be prepared.");}
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/billing/subscriptions/:id/trial-conversion-review",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getTrialConversionReview(pool,actor,request.params.id);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_TRIAL_REVIEW_FAILED","Trial conversion review could not be loaded.");}
+  });
+  app.post<{Params:{id:string};Body:Parameters<typeof activatePaidTrial>[3]}>("/api/admin/billing/subscriptions/:id/activate-paid-trial",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      return await activatePaidTrial(pool,actor,request.params.id,request.body??{});
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_TRIAL_ACTIVATION_FAILED","Paid trial conversion could not be confirmed.");}
   });
 
   app.get<{Params:{id:string}}>("/api/admin/billing/subscriptions/:id/period-end-review",async(request,reply)=>{

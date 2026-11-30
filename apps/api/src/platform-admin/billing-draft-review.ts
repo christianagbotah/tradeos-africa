@@ -64,26 +64,31 @@ export async function decideBillingDraft(pool:DatabasePool,actor:PlatformAdminCo
   if(evidence.length!==1||!validEvidence(i,evidence[0]))return fail("Draft lacks matching preparation evidence.","ADMIN_DRAFT_EVIDENCE_INVALID");
   const a=evidence[0]!;
   const periodKind=a.payload.periodKind??"CURRENT";
-  if(periodKind!=="CURRENT"&&periodKind!=="NEXT")return fail("Invalid recorded billing period kind.","ADMIN_DRAFT_EVIDENCE_INVALID");
+  if(periodKind!=="CURRENT"&&periodKind!=="NEXT"&&periodKind!=="TRIAL_FIRST")return fail("Invalid recorded billing period kind.","ADMIN_DRAFT_EVIDENCE_INVALID");
   if(decision==="ISSUE"){
    if(a.platform_user_id===actor.id)return fail("A different authorized billing reviewer must approve issuance.","ADMIN_DRAFT_SECOND_REVIEW_REQUIRED",403);
    const row=(await client.query(`
-    SELECT b.status AS business_status,s.status,s.cancel_at_period_end,s.current_period_starts_at AS starts,s.current_period_ends_at AS ends,
+    SELECT b.status AS business_status,s.status,s.cancel_at_period_end,s.current_period_starts_at AS starts,(CASE WHEN s.status='TRIALING' THEN s.trial_ends_at ELSE s.current_period_ends_at END) AS ends,
      s.updated_at AS subscription_version,p.id AS plan_id,p.updated_at AS plan_version,p.currency_code,p.is_active,p.billing_interval,clock_timestamp() AS checked_at,
      to_char(s.current_period_starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_exact,
-     to_char(s.current_period_ends_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ends_exact,
-     ((s.current_period_ends_at AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END) AT TIME ZONE 'UTC' AS next_end,
-     to_char((s.current_period_ends_at AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_end_exact
+     to_char((CASE WHEN s.status='TRIALING' THEN s.trial_ends_at ELSE s.current_period_ends_at END) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ends_exact,
+     (((CASE WHEN s.status='TRIALING' THEN s.trial_ends_at ELSE s.current_period_ends_at END) AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END) AT TIME ZONE 'UTC' AS next_end,
+     to_char(((CASE WHEN s.status='TRIALING' THEN s.trial_ends_at ELSE s.current_period_ends_at END) AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_end_exact
     FROM business_subscriptions s JOIN businesses b ON b.id=s.business_id JOIN subscription_plans p ON p.id=s.plan_id
     WHERE s.id=$1 AND s.business_id=$2 FOR UPDATE OF s,p
    `,[i.subscription_id,i.business_id])).rows[0];
-   if(!row||row.business_status!=="ACTIVE"||!["ACTIVE","PAST_DUE"].includes(row.status)||row.cancel_at_period_end||!row.is_active||
+   if(!row||row.business_status!=="ACTIVE"||!["ACTIVE","PAST_DUE","TRIALING"].includes(row.status)||row.cancel_at_period_end||!row.is_active||
     !["MONTHLY","ANNUAL"].includes(row.billing_interval)||row.currency_code!==i.currency_code||
     row.plan_id!==a.payload.planId||row.subscription_version.toISOString()!==a.payload.subscriptionVersion||
-    row.plan_version.toISOString()!==a.payload.planVersion||!row.starts||!row.ends||
-    row.starts>row.checked_at||i.due_at<=row.checked_at)
+    row.plan_version.toISOString()!==a.payload.planVersion||!row.ends||i.due_at<=row.checked_at)
     return fail("Subscription, price revision, period or due date changed. Void and prepare a new draft.","ADMIN_DRAFT_PERIOD_REVIEW");
-   if(periodKind==="CURRENT"){
+   if(periodKind==="TRIAL_FIRST"){
+    if(row.status!=="TRIALING"||row.starts||!row.next_end||row.next_end<=row.checked_at||row.ends.getTime()-row.checked_at.getTime()>30*86400000||
+       row.ends_exact!==i.period_start_exact||row.next_end_exact!==i.period_end_exact||i.due_at>row.next_end||a.payload.priorInvoiceId!==null)
+     return fail("Trial or first paid period changed. Void and prepare again.","ADMIN_TRIAL_PERIOD_REVIEW");
+   }else if(!row.starts||row.starts>=row.ends||row.starts>row.checked_at||!["ACTIVE","PAST_DUE"].includes(row.status)){
+    return fail("A valid current paid period is required.","ADMIN_DRAFT_PERIOD_REVIEW");
+   }else if(periodKind==="CURRENT"){
     if(row.status!=="ACTIVE"||row.ends<=row.checked_at||row.starts_exact!==i.period_start_exact||row.ends_exact!==i.period_end_exact)
      return fail("Current period changed. Void and prepare again.","ADMIN_DRAFT_PERIOD_REVIEW");
    }else{
