@@ -158,6 +158,25 @@ describe("Business action queue", () => {
     expect(history.json().events.every((e: { actorDisplayName: string }) => e.actorDisplayName === "Action Owner")).toBe(true);
   });
 
+  it("records optional completion feedback once, without accepting arbitrary evidence",async()=>{
+    const b=await owner("outcome");await addAlert(b);
+    const gen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});
+    const t=gen.json().items[0];
+    const url="/v1/intelligence/actions/"+t.id+params(b);
+    const payload={state:"DONE",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt,reviewOutcome:"USEFUL"};
+    for(const invalid of [{...payload,reviewOutcome:"PROFIT_GUARANTEED"},{...payload,state:"SNOOZED"},{...payload,expectedUpdatedAt:undefined}]){
+      expect((await app.inject({method:"PATCH",url,headers:b.headers,payload:invalid})).statusCode).toBe(400);
+    }
+    expect((await app.inject({method:"PATCH",url,headers:b.headers,payload})).statusCode).toBe(200);
+    expect((await app.inject({method:"PATCH",url,headers:b.headers,payload})).statusCode).toBe(409);
+    const history=await app.inject({method:"GET",url:"/v1/intelligence/actions/"+t.id+"/history"+params(b),headers:b.headers});
+    expect(history.statusCode).toBe(200);
+    expect(history.json().events.filter((e:{reviewOutcome?:string})=>e.reviewOutcome)).toHaveLength(1);
+    expect(history.json().events.find((e:{reviewOutcome?:string})=>e.reviewOutcome).reviewOutcome).toBe("USEFUL");
+    const rows=await pool.query("SELECT evidence FROM business_action_events WHERE action_id=$1 AND to_state='DONE'",[t.id]);
+    expect(rows.rows).toEqual([{evidence:{reviewOutcome:"USEFUL"}}]);
+  });
+
   it("rejects a reviewed stale revision even if the task was reopened to its original state",async()=>{
     const b=await owner("revision");await addAlert(b);
     const gen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});

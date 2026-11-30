@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {StyleSheet,Text,View} from "react-native";
+import {BUSINESS_REVIEW_OUTCOMES,type BusinessReviewOutcome} from "@tradeos/contracts";
 import type {BusinessActionItem,BusinessActionListResponse,BusinessActionState,BusinessActionExplanation} from "@tradeos/contracts";
 import type {MobileApiClient} from "../api-client";
 import {Card} from "../components/Card";
@@ -15,7 +16,7 @@ export function validTask(a:unknown,b:string,br:string):a is BusinessActionItem{
 }
 export function BusinessTasksCard({api,userId,businessId,branchId,online}:Props){
  const [items,setItems]=useState<BusinessActionItem[]>([]),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
- const [confirm,setConfirm]=useState<{task:BusinessActionItem;state:BusinessActionState}|null>(null);
+ const [confirm,setConfirm]=useState<{task:BusinessActionItem;state:BusinessActionState;outcome?:BusinessReviewOutcome}|null>(null);
  const [explanation,setExplanation]=useState<BusinessActionExplanation|null>(null);
  const live=useRef(false),lock=useRef(false),generation=useRef(0);
  const apply=useCallback((result:BusinessActionListResponse)=>{
@@ -39,8 +40,8 @@ export function BusinessTasksCard({api,userId,businessId,branchId,online}:Props)
   if(live.current){apply(result);setMessage("Follow-up tasks refreshed. No money or inventory was changed.");}
  }
  async function update(){
-  if(!confirm)return;const {task,state}=confirm;
-  const result=await api.updateBusinessAction(userId,businessId,branchId,task,state);
+  if(!confirm)return;const {task,state,outcome}=confirm;
+  const result=await api.updateBusinessAction(userId,businessId,branchId,task,state,outcome);
   if(!live.current)return;
   if(!validTask(result,businessId,branchId)||result.id!==task.id||result.state!==state)throw Error("Unverified task update.");
   await refresh();if(live.current)setMessage("Task status updated.");
@@ -63,7 +64,7 @@ export function BusinessTasksCard({api,userId,businessId,branchId,online}:Props)
    {task.state==="OPEN"?<Button size="compact" variant="secondary" accessibilityLabel={"Snooze "+task.title} disabled={disabled||!!confirm} onPress={()=>setConfirm({task,state:"SNOOZED"})}>Snooze</Button>:<Button size="compact" variant="secondary" accessibilityLabel={"Reopen "+task.title} disabled={disabled||!!confirm} onPress={()=>setConfirm({task,state:"OPEN"})}>Reopen</Button>}
    <Button size="compact" variant="secondary" accessibilityLabel={"Explain "+task.title} disabled={disabled||!!confirm} onPress={()=>explanation?.actionId===task.id?setExplanation(null):void run(()=>explain(task))}>{explanation?.actionId===task.id?"Hide":"Why?"}</Button></View>
    {explanation?.actionId===task.id?<Text style={styles.muted}>{explanation.origin==="APPROVED_AUTOMATION"?"Owner-approved automation":explanation.origin==="ALERT"?"Recorded business alert":"Source unavailable"} · {explanation.recordedReason}</Text>:null}
-   {confirm?.task.id===task.id?<><Text style={styles.muted}>Change this internal task to {confirm.state}?</Text><View style={styles.row}><Button size="compact" accessibilityLabel="Confirm task status change" disabled={disabled} onPress={()=>void run(update)}>Confirm</Button><Button size="compact" variant="secondary" accessibilityLabel="Keep task unchanged" disabled={busy} onPress={()=>setConfirm(null)}>Cancel</Button></View></>:null}
+   {confirm?.task.id===task.id?<><Text style={styles.muted}>Change this internal task to {confirm.state}?</Text>{confirm.state==="DONE"?<><Text style={styles.muted}>Was this follow-up useful? Optional feedback.</Text><View style={styles.row}>{BUSINESS_REVIEW_OUTCOMES.map(outcome=><Button key={outcome} size="compact" variant={confirm.outcome===outcome?"gold":"secondary"} accessibilityLabel={"Review "+outcome.toLowerCase().replaceAll("_"," ")} disabled={busy} onPress={()=>setConfirm({...confirm,outcome})}>{outcome==="USEFUL"?"Useful":outcome==="NOT_USEFUL"?"Not useful":"Unsure"}</Button>)}</View></>:null}<View style={styles.row}><Button size="compact" accessibilityLabel="Confirm task status change" disabled={disabled} onPress={()=>void run(update)}>Confirm</Button><Button size="compact" variant="secondary" accessibilityLabel="Keep task unchanged" disabled={busy} onPress={()=>setConfirm(null)}>Cancel</Button></View></>:null}
   </View>):<Text style={styles.muted}>No follow-up tasks yet.</Text>:null}
  </Card>;
 }

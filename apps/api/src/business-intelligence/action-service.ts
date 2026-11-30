@@ -7,6 +7,7 @@ import type {
   BusinessActionState,
   BusinessActionTransition,
 } from "@tradeos/contracts";
+import { isBusinessReviewOutcome } from "@tradeos/contracts";
 import type { DatabasePool } from "../db.js";
 import { withTransaction } from "../db.js";
 
@@ -125,6 +126,10 @@ export async function transitionBusinessAction(
   if (!transition || !STATES.has(transition.state) || !STATES.has(transition.expectedState)) {
     throw new BusinessActionError("A supported state and expectedState are required.");
   }
+  const outcome=transition.reviewOutcome;
+  if(outcome!==undefined&&(!isBusinessReviewOutcome(outcome)||transition.state!=="DONE"||transition.expectedState==="DONE"||typeof transition.expectedUpdatedAt!=="string")){
+    throw new BusinessActionError("Review feedback requires a new completion and its reviewed revision.");
+  }
   return withTransaction(pool, async (client) => {
     const found = await client.query<ActionRow>(
       `SELECT ${ACTION_COLUMNS} FROM business_action_items
@@ -153,8 +158,8 @@ export async function transitionBusinessAction(
     await client.query(
       `INSERT INTO business_action_events(
         business_id,action_id,actor_user_id,event_type,from_state,to_state,evidence
-      ) VALUES($1,$2,$3,'STATE_CHANGED',$4,$5,'{}'::jsonb)`,
-      [businessId, actionId, actorUserId, existing.state, transition.state],
+      ) VALUES($1,$2,$3,'STATE_CHANGED',$4,$5,$6::jsonb)`,
+      [businessId, actionId, actorUserId, existing.state, transition.state, JSON.stringify(outcome===undefined?{}:{reviewOutcome:outcome})],
     );
     return mapRow(updated.rows[0]!);
   });
@@ -178,10 +183,10 @@ export async function listBusinessActionHistory(
   const result = await pool.query<{
     id: string; action_id: string; actor_user_id: string; actor_display_name: string;
     event_type: "CREATED" | "STATE_CHANGED"; from_state: BusinessActionState | null;
-    to_state: BusinessActionState; occurred_at: Date;
+    to_state: BusinessActionState; occurred_at: Date; review_outcome: unknown;
   }>(
     `SELECT e.id,e.action_id,e.actor_user_id,COALESCE(u.display_name,'Former user') AS actor_display_name,
-      e.event_type,e.from_state,e.to_state,e.occurred_at
+      e.event_type,e.from_state,e.to_state,e.occurred_at,CASE WHEN e.event_type='STATE_CHANGED' AND e.to_state='DONE' THEN e.evidence->>'reviewOutcome' END AS review_outcome
       FROM business_action_events e
       LEFT JOIN app_users u ON u.id=e.actor_user_id
       WHERE e.business_id=$1 AND e.action_id=$2
@@ -192,6 +197,7 @@ export async function listBusinessActionHistory(
     id: row.id, actionId: row.action_id, actorUserId: row.actor_user_id,
     actorDisplayName: row.actor_display_name, eventType: row.event_type,
     fromState: row.from_state, toState: row.to_state,
+    ...(isBusinessReviewOutcome(row.review_outcome)?{reviewOutcome:row.review_outcome}:{}),
     occurredAt: row.occurred_at.toISOString(),
   }));
   return { businessId, branchId, actionId, events };

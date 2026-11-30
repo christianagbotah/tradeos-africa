@@ -24,7 +24,15 @@ export interface BusinessActionListResponse {
   /** Number newly created by the current explicit Generate request. */
   createdCount?: number;
 }
+export type BusinessReviewOutcome = "USEFUL" | "NOT_USEFUL" | "UNSURE";
+export const BUSINESS_REVIEW_OUTCOMES: readonly BusinessReviewOutcome[] = ["USEFUL","NOT_USEFUL","UNSURE"];
+export function isBusinessReviewOutcome(value:unknown):value is BusinessReviewOutcome {
+ return BUSINESS_REVIEW_OUTCOMES.some(outcome=>outcome===value);
+}
+
 export interface BusinessActionTransition {
+  /** Optional feedback on a reviewed completion, not proof of economic impact. */
+  reviewOutcome?: BusinessReviewOutcome;
   state: BusinessActionState;
   /** Mandatory optimistic concurrency check. */
   expectedState: BusinessActionState;
@@ -38,6 +46,7 @@ export interface BusinessActionAuditEvent {
   actorUserId: string;
   actorDisplayName: string;
   eventType: "CREATED" | "STATE_CHANGED";
+  reviewOutcome?: BusinessReviewOutcome;
   fromState: BusinessActionState | null;
   toState: BusinessActionState;
   occurredAt: string;
