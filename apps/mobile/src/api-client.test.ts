@@ -483,3 +483,17 @@ describe("Native owner automation review",()=>{
   expect(seen).toHaveLength(4);
  });
 });
+
+describe("Native merchant billing account scope",()=>{
+ it("pins the read to the verified account and does not replay under another user",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   expect(init?.method).toBe("GET");expect(init?.cache).toBe("no-store");expect(path).toContain("/v1/billing/overview?businessId=business");return jsonResponse({businessId:"business"});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.getMerchantBillingOverview("user-1","business")).resolves.toMatchObject({businessId:"business"});
+  await expect(client.getMerchantBillingOverview("other","business")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen.filter(p=>p.includes("/v1/billing/overview"))).toHaveLength(1);
+ });
+});

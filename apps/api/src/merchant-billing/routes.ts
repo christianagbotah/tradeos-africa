@@ -63,6 +63,7 @@ export function registerMerchantBillingRoutes(app: FastifyInstance, pool: Databa
         throw new AuthError("Valid businessId is required",400,"BUSINESS_ID_REQUIRED");
       }
       await requireBusinessRole(pool, auth, businessId, BILLING_READ_ROLES);
+      reply.header("Cache-Control","private, no-store");
       return await loadMerchantBillingOverview(pool, businessId);
     } catch (error) {
       if (error instanceof AuthError) {

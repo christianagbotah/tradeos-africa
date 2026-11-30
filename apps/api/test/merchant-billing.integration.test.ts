@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
+import {recordProviderRefund} from "../src/platform-admin/billing-service.js";
 
 process.env.DATABASE_URL ??= "postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
 const pool = createPool();
@@ -73,6 +74,7 @@ describe("merchant subscription and billing visibility",()=>{
     const before=await pool.query("SELECT COUNT(*)::int AS n FROM subscription_payments");
     const res=await app.inject({method:"GET",url:path(a),headers:a.headers});
     expect(res.statusCode,res.body).toBe(200);
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(res.json()).toMatchObject({
       businessId:a.businessId,paymentCollectionEnabled:false,
       subscription:{planName:"TradeOS Growth",status:"ACTIVE",planAmountMinor:10000,
@@ -89,6 +91,30 @@ describe("merchant subscription and billing visibility",()=>{
     expect(res.json().payments[0]).not.toHaveProperty("providerEventReference");
     const after=await pool.query("SELECT COUNT(*)::int AS n FROM subscription_payments");
     expect(after.rows[0].n).toBe(before.rows[0].n);
+  });
+
+  it("does not present void, uncollectible or fully refunded invoices as collectible debt",async()=>{
+    const a=await owner("noncollectible"),f=await addInvoice(a);
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+      SELECT i.business_id,i.subscription_id,'LEGACY-'||v.status,'GHS',5000,5000,v.status,i.period_end,i.period_end+interval '1 month',now()+interval '7 days'
+      FROM subscription_invoices i CROSS JOIN (VALUES('VOID'),('UNCOLLECTIBLE'),('REFUNDED')) v(status) WHERE i.id=$1`,[f.invoiceId]);
+    const r=await app.inject({method:"GET",url:path(a),headers:a.headers});
+    expect(r.statusCode,r.body).toBe(200);
+    for(const status of ["VOID","UNCOLLECTIBLE","REFUNDED"])expect(r.json().invoices).toEqual(expect.arrayContaining([expect.objectContaining({status,totalMinor:5000,outstandingMinor:0})]));
+    expect(r.json().invoices).toHaveLength(4);
+  });
+
+  it("shows completed refunds and net payment collections separately within tenant scope",async()=>{
+    const a=await owner("refund-history"),f=await addInvoice(a);
+    const payment=(await pool.query<{id:string}>("SELECT id FROM subscription_payments WHERE invoice_id=$1",[f.invoiceId])).rows[0]!;
+    await recordProviderRefund(pool,{businessId:a.businessId,paymentId:payment.id,amountMinor:500,currencyCode:"GHS",provider:"TESTPAY",providerEventReference:"merchant-refund-1",providerRefundReference:"merchant-refund-1",status:"SUCCEEDED",completedAt:new Date().toISOString()});
+    await pool.query(`INSERT INTO subscription_payment_refunds(business_id,payment_id,amount_minor,currency_code,provider,provider_event_reference,provider_refund_reference,status)
+      VALUES($1,$2,200,'GHS','TESTPAY','merchant-pending','merchant-pending','REQUESTED')`,[a.businessId,payment.id]);
+    const result=await app.inject({method:"GET",url:path(a),headers:a.headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json()).toMatchObject({invoices:[{id:f.invoiceId,amountPaidMinor:2500,outstandingMinor:7500}],payments:[{id:payment.id,status:"PARTIALLY_REFUNDED",amountMinor:3000,refundedMinor:500,netCollectedMinor:2500,pendingRefundCount:1}]});
+    const b=await owner("refund-other");
+    expect((await app.inject({method:"GET",url:path(a),headers:b.headers})).statusCode).toBe(403);
   });
 
   it("returns honest empty business billing data without creating a subscription",async()=>{

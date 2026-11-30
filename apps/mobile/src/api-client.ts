@@ -1,6 +1,6 @@
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
-import type { PurchaseReturnTotals, AccountObligationKind, AccountObligationOverview, InventoryIntelligenceReport, SyncReviewResponse, MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessReviewOutcome, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
+import type { MerchantBillingOverview, PurchaseReturnTotals, AccountObligationKind, AccountObligationOverview, InventoryIntelligenceReport, SyncReviewResponse, MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessReviewOutcome, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
 
 export type MobilePlatform = "ANDROID" | "IOS";
@@ -603,6 +603,9 @@ export class MobileApiClient {
   }
   getAccountObligationOverview(userId:string,businessId:string,branchId:string,kind:AccountObligationKind,id:string):Promise<AccountObligationOverview>{
     return this.customerScopedJson(userId,"/v1/intelligence/accounts/"+kind+"/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getMerchantBillingOverview(userId:string,businessId:string):Promise<MerchantBillingOverview>{
+    return this.customerScopedJson(userId,"/v1/billing/overview?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store",redirect:"error"});
   }
   getBusinessBriefing(userId:string,businessId:string,branchId:string,range:BusinessBriefingRange):Promise<BusinessBriefing>{
     return this.customerScopedJson(userId,"/v1/intelligence/briefing?"+new URLSearchParams({businessId,branchId,range}),{method:"GET",cache:"no-store",redirect:"error"});
