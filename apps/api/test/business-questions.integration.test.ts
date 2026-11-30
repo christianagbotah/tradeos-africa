@@ -328,6 +328,20 @@ describe("grounded merchant questions", () => {
     expect(overview.statusCode).toBe(200);
     expect(overview.headers["cache-control"]).toContain("no-store");
     expect(overview.json()).toMatchObject({openMinor:3500,pastDueMinor:3500,dueWithin7DaysMinor:0,laterMinor:0,openCount:1,pastDueCount:1});
+
+    // More than a typical account detail page: no pagination limit may affect financial totals.
+    await pool.query(`
+      WITH inserted AS (
+        INSERT INTO sales(business_id,branch_id,customer_id,status,currency_code,client_mutation_id,subtotal_net_minor,total_minor,completed_at)
+        SELECT $1,$2,$3,'COMPLETED','GHS',gen_random_uuid()::text,100,100,now()-interval '1 day'
+        FROM generate_series(1,301) RETURNING id
+      )
+      INSERT INTO customer_credit_obligations(business_id,branch_id,customer_id,sale_id,currency_code,original_minor,open_minor,issued_at,due_at)
+      SELECT $1,$2,$3,id,'GHS',100,100,now()-interval '1 day',now()+interval '3 days' FROM inserted
+    `,[owner.businessId,owner.branchId,customer.rows[0]!.id]);
+    const complete=await app.inject({method:"GET",url:path,headers:owner.headers});
+    expect(complete.statusCode).toBe(200);
+    expect(complete.json()).toMatchObject({openMinor:33600,openCount:302,pastDueMinor:3500,pastDueCount:1,dueWithin7DaysMinor:30100,dueWithin7DaysCount:301,laterMinor:0});
     const other=await createOwner("account-overview-other");
     expect((await app.inject({method:"GET",url:path,headers:other.headers})).statusCode).toBe(403);
     expect((await app.inject({method:"GET",url:path.replace(owner.branchId,other.branchId),headers:owner.headers})).statusCode).toBe(404);
