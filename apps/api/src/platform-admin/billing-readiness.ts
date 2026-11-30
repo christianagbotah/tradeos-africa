@@ -1,3 +1,4 @@
+import {getCurrencyMeta} from "@tradeos/contracts";
 import type { DatabasePool } from "../db.js";
 import { PlatformAdminError, type PlatformAdminContext } from "./security.js";
 
@@ -10,11 +11,11 @@ export async function listBillingReadiness(pool: DatabasePool, actor: PlatformAd
   const result = await pool.query<{
     subscription_id: string; business_name: string; plan_name: string;
     status: string; period_start: Date | null; period_end: Date | null;
-    currency_code: string; amount_minor: string; review_status: string;
+    currency_code: string; amount_minor: string; review_status: string; subscription_version:Date; plan_version:Date;
   }>(`
     SELECT s.id AS subscription_id,b.name AS business_name,p.name AS plan_name,
       s.status,s.current_period_starts_at AS period_start,s.current_period_ends_at AS period_end,
-      p.currency_code,p.amount_minor::text,
+      p.currency_code,p.amount_minor::text,s.updated_at AS subscription_version,p.updated_at AS plan_version,
       CASE
         WHEN b.status <> 'ACTIVE' OR s.status <> 'ACTIVE' THEN 'INACTIVE_OR_TRIAL'
         WHEN s.current_period_starts_at IS NULL OR s.current_period_ends_at IS NULL
@@ -46,6 +47,8 @@ export async function listBillingReadiness(pool: DatabasePool, actor: PlatformAd
       periodEnd: row.period_end?.toISOString() ?? null,
       currentPlanPrice: { currencyCode: row.currency_code, minorUnits: row.amount_minor },
       reviewStatus: row.review_status,
+      subscriptionVersion:row.subscription_version.toISOString(),planVersion:row.plan_version.toISOString(),
+      currencySymbol:getCurrencyMeta(row.currency_code)?.symbol??row.currency_code,
     })),
   };
 }
