@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {execFileSync} from "node:child_process";
+
+// Hard-coded isolated runner boundary. This is not a live UAT or deployment tool.
+if(process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||
+ process.env.DATABASE_URL!=="postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci"||
+ process.env.TRADEOS_HUBTEL_POS_ENABLED!=="false")throw Error("Packaged pilot requires isolated hosted CI.");
+const base="http://127.0.0.1:14036";
+const run=randomUUID();
+const sql=(query)=>execFileSync("psql",["-X","-At","-v","ON_ERROR_STOP=1","-h","127.0.0.1","-p","5432","-U","tradeos","-d","tradeos_ci","-c",query],{env:{...process.env,PGPASSWORD:"tradeos"},encoding:"utf8"}).trim();
+assert.equal(sql("SELECT count(*) FROM businesses"),"0","Expected empty synthetic database");
+async function request(path,{method="GET",token,body,status=200}={}){
+ const response=await fetch(base+path,{method,headers:{...(token?{authorization:"Bearer "+token}:{}),...(body===undefined?{}:{"content-type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(15000)});
+ assert.equal(response.status,status,method+" "+path+" expected "+status);
+ return response.json();
+}
+async function merchant(tag){
+ const device="packaged-"+tag+"-"+run;
+ const registration=await request("/v1/auth/register",{method:"POST",status:201,body:{displayName:"Synthetic "+tag,email:tag+"-"+run+"@tradeos.test",password:"Pilot-"+randomUUID()+"!",platform:"WEB",deviceKey:device,appVersion:"pilot"}});
+ const token=registration.session.accessToken;
+ const b=await request("/v1/onboarding/business",{method:"POST",status:201,token,body:{name:"Synthetic pilot "+tag,businessType:"RETAIL_HARDWARE",branchName:"Main",currencyCode:"GHS",countryCode:"GH",timezone:"Africa/Accra"}});
+ assert.match(b.business.id,/^[0-9a-f-]{36}$/i);assert.match(b.branch.id,/^[0-9a-f-]{36}$/i);
+ return {token,device,businessId:b.business.id,branchId:b.branch.id};
+}
+const a=await merchant("merchant-a"),b=await merchant("merchant-b");
+const post=(path,body)=>request(path,{method:"POST",status:201,token:a.token,body});
+const item=(await post("/v1/catalog/items",{businessId:a.businessId,name:"Synthetic nails",sku:"PILOT-NAIL",kind:"PRODUCT",trackStock:true,stockUnitCode:"lb",units:[{code:"lb",label:"Pound",canStock:true,canSell:true,defaultSalePriceMinor:1000},{code:"box",label:"Box",canPurchase:true}],conversions:[{fromUnitCode:"box",toUnitCode:"lb",factor:20}]})).item.id;
+const supplier=(await post("/v1/suppliers",{businessId:a.businessId,name:"Synthetic wholesaler"})).supplier.id;
+const mutation=(id,mutationType,payload)=>({clientId:a.device,clientMutationId:id,businessId:a.businessId,branchId:a.branchId,mutationType,occurredAt:new Date().toISOString(),payload});
+const sync=async m=>(await request("/v1/sync",{method:"POST",token:a.token,body:{mutations:[m]}})).mutationResults[0];
+const purchase=mutation("pilot-purchase","PURCHASE_RECEIVE_CREATE",{supplierId:supplier,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId:item,purchaseUnitCode:"box",quantity:2,unitCostMinor:4000}]});
+assert.equal((await sync(purchase)).status,"APPLIED");
+const sale=mutation("pilot-sale","SALE_CREATE",{currencyCode:"GHS",paymentMethod:"CASH",lines:[{itemId:item,saleUnitCode:"lb",quantity:2.5,expectedUnitPriceMinor:1000}]});
+const sold=await sync(sale);assert.equal(sold.status,"APPLIED");assert.equal(sold.result.totalMinor,2500);
+assert.deepEqual((await sync(sale)).result,sold.result);
+const saleId=sold.result.saleId;assert.match(saleId,/^[0-9a-f-]{36}$/i);
+const lineId=sql("SELECT id FROM sale_lines WHERE sale_id='"+saleId+"'");assert.match(lineId,/^[0-9a-f-]{36}$/i);
+const returned=mutation("pilot-return","RETURN_CREATE",{originalSaleId:saleId,reason:"Synthetic partial return",refundMethod:"ORIGINAL_METHOD",lines:[{saleLineId:lineId,quantity:0.5,disposition:"RESTOCK"}]});
+const refund=await sync(returned);assert.equal(refund.status,"APPLIED");assert.deepEqual((await sync(returned)).result,refund.result);
+assert.equal((await sync(mutation("pilot-insufficient","SALE_CREATE",{paymentMethod:"CASH",lines:[{itemId:item,saleUnitCode:"lb",quantity:1000}]}))).errorCode,"INSUFFICIENT_STOCK");
+const q="?businessId="+a.businessId+"&branchId="+a.branchId;
+const report=await request("/v1/reports/financial-summary"+q+"&range=today",{token:a.token});
+assert.equal(report.businessId,a.businessId);assert.equal(report.branchId,a.branchId);assert.equal(report.flow.netRevenueMinor,2000);assert.equal(report.flow.netCogsMinor,400);
+await request("/v1/reports/financial-summary"+q+"&range=today",{token:b.token,status:403});
+await request("/v1/reports/financial-summary"+q+"&range=today",{status:401});
+const ledger=JSON.parse(sql("SELECT json_build_object('sales',(SELECT count(*) FROM sales WHERE business_id='"+a.businessId+"'),'returns',(SELECT count(*) FROM return_cases WHERE business_id='"+a.businessId+"'),'stock',(SELECT quantity FROM inventory_valuations WHERE business_id='"+a.businessId+"' AND item_id='"+item+"' AND branch_id='"+a.branchId+"' AND location_type='AVAILABLE'),'value',(SELECT value_minor FROM inventory_valuations WHERE business_id='"+a.businessId+"' AND item_id='"+item+"' AND branch_id='"+a.branchId+"' AND location_type='AVAILABLE'),'pending',(SELECT count(*) FROM sync_mutations WHERE business_id='"+a.businessId+"' AND status='RECEIVED'))"));
+assert.deepEqual(ledger,{sales:1,returns:1,stock:38,value:7600,pending:0});
+console.log("Packaged merchant pilot: actual HTTP onboarding, purchase conversion, fractional POS, return, idempotency, stock and finance reconciliation, insufficient-stock guard, cross-tenant denial passed. Synthetic CI only.");
