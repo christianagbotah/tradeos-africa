@@ -56,7 +56,7 @@ export function CommercialEmailPanel({api,userId,businessId,branchId,document,di
  async function preview(d:CommercialEmailDelivery){
   const active=session.current;if(!active||!verified)throw new Error("Refresh delivery history.");
   const bytes=await active.preview(d.id);
-  const hash=Array.from(new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256,bytes))).map(n=>n.toString(16).padStart(2,"0")).join("");
+  const hash=Array.from(new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256,Uint8Array.from(bytes)))).map(n=>n.toString(16).padStart(2,"0")).join("");
   if(hash!==d.pdfSha256)throw new Error("PDF checksum mismatch.");
   await active.assertCurrent();if(!live.current)return;
   const root=new Directory(Paths.cache,"tradeos-private-email-preview");root.create({intermediates:true,idempotent:true});
@@ -74,19 +74,19 @@ export function CommercialEmailPanel({api,userId,businessId,branchId,document,di
  if(!available&&!error)return null;
  return <View style={styles.panel}>
   <Text accessibilityRole="header" style={styles.heading}>Email document</Text>
-  <Button variant="secondary" size="compact" disabled={busy||disabled} onPress={()=>void run(async()=>{resetReview();await refresh();})}>Refresh email history</Button>
+  <Button accessibilityLabel="Refresh email history" variant="secondary" size="compact" disabled={busy||disabled} onPress={()=>void run(async()=>{resetReview();await refresh();})}>Refresh email history</Button>
   {error?<Banner tone="warning" message={error}/>:null}{notice?<Banner tone="info" message={notice}/>:null}
   {available?<><Text style={styles.muted}>{ready?"Verified sender configured. SMTP acceptance is not delivery confirmation.":"Verified sender unavailable. Sending is disabled."}</Text>
-  {!active&&shareable&&document.customerEmail?<Button disabled={blocked} onPress={()=>void run(async()=>{const key=requestKey.current??Crypto.randomUUID();requestKey.current=key;await mutation(s=>s.prepare(key,document.customerEmail!),"PREPARED");requestKey.current=null;})}>Prepare email PDF</Button>:null}
+  {!active&&shareable&&document.customerEmail?<Button accessibilityLabel="Prepare email PDF" disabled={blocked} onPress={()=>void run(async()=>{const key=requestKey.current??Crypto.randomUUID();requestKey.current=key;await mutation(s=>s.prepare(key,document.customerEmail!),"PREPARED");requestKey.current=null;})}>Prepare email PDF</Button>:null}
   {!active&&shareable&&!document.customerEmail?<Text style={styles.muted}>No recorded customer email.</Text>:null}
   {rows.map(d=><View key={d.id} style={styles.delivery}><Text style={styles.heading}>{d.recipientEmail}</Text><Text style={styles.muted}>{d.status.replaceAll("_"," ")}</Text>
    {d.status==="ACCEPTED"?<Text style={styles.muted}>Accepted by the email server; customer delivery is not confirmed.</Text>:null}
    {d.status==="REVIEW_REQUIRED"?<Banner tone="warning" message="Outcome uncertain. Verify with the customer. Resending is blocked."/>:null}
-   {d.status==="PREPARED"&&shareable?<><Button variant="secondary" disabled={blocked} onPress={()=>void run(()=>preview(d))}>Open exact PDF for review / print</Button>
-    {reviewed===d.id?<><Button variant={recipientConfirmed?"gold":"secondary"} disabled={blocked} onPress={()=>setRecipientConfirmed(v=>!v)}>{recipientConfirmed?"Confirmed recipient and PDF":"Confirm reviewed PDF and recipient"}</Button>
-    <Button variant={consent?"gold":"secondary"} disabled={blocked} onPress={()=>setConsent(v=>!v)}>{consent?"Customer consent confirmed":"Confirm customer expects email"}</Button>
-    <Button disabled={blocked||!ready||!recipientConfirmed||!consent} onPress={()=>void run(()=>mutation(s=>s.authorize(d.id,d.recipientEmail,d.pdfSha256),"QUEUED",d))}>Authorize email</Button></>:null}</>:null}
-   {["PREPARED","QUEUED"].includes(d.status)?cancel===d.id?<><Text style={styles.muted}>Cancel this unsent email?</Text><Button variant="danger" disabled={blocked} onPress={()=>void run(()=>mutation(s=>s.cancel(d.id),"CANCELLED",d))}>Confirm cancellation</Button><Button variant="secondary" disabled={busy||disabled} onPress={()=>setCancel(null)}>Keep email</Button></>:<Button variant="secondary" disabled={blocked} onPress={()=>setCancel(d.id)}>Cancel unsent email</Button>:null}
+   {d.status==="PREPARED"&&shareable?<><Button accessibilityLabel="Open exact PDF for review" variant="secondary" disabled={blocked} onPress={()=>void run(()=>preview(d))}>Open exact PDF for review / print</Button>
+    {reviewed===d.id?<><Button accessibilityLabel="Confirm reviewed PDF and recipient" variant={recipientConfirmed?"gold":"secondary"} disabled={blocked} onPress={()=>setRecipientConfirmed(v=>!v)}>{recipientConfirmed?"Confirmed recipient and PDF":"Confirm reviewed PDF and recipient"}</Button>
+    <Button accessibilityLabel="Confirm customer expects email" variant={consent?"gold":"secondary"} disabled={blocked} onPress={()=>setConsent(v=>!v)}>{consent?"Customer consent confirmed":"Confirm customer expects email"}</Button>
+    <Button accessibilityLabel="Authorize email" disabled={blocked||!ready||!recipientConfirmed||!consent} onPress={()=>void run(()=>mutation(s=>s.authorize(d.id,d.recipientEmail,d.pdfSha256),"QUEUED",d))}>Authorize email</Button></>:null}</>:null}
+   {["PREPARED","QUEUED"].includes(d.status)?cancel===d.id?<><Text style={styles.muted}>Cancel this unsent email?</Text><Button accessibilityLabel="Confirm cancellation" variant="danger" disabled={blocked} onPress={()=>void run(()=>mutation(s=>s.cancel(d.id),"CANCELLED",d))}>Confirm cancellation</Button><Button accessibilityLabel="Keep email" variant="secondary" disabled={busy||disabled} onPress={()=>setCancel(null)}>Keep email</Button></>:<Button accessibilityLabel="Cancel unsent email" variant="secondary" disabled={blocked} onPress={()=>setCancel(d.id)}>Cancel unsent email</Button>:null}
   </View>)}</>:null}
  </View>;
 }
