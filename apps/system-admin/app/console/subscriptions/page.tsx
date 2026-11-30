@@ -22,6 +22,7 @@ export default function SubscriptionsPage() {
   const [renewalId,setRenewalId]=useState<string|null>(null);
   const [periodEndId,setPeriodEndId]=useState<string|null>(null);
   const [trialId,setTrialId]=useState<string|null>(null);
+  const [previewId,setPreviewId]=useState<string|null>(null);
   const [statusFilter, setStatusFilter] = useState("ALL"); const [query,setQuery]=useState("");
   const [notice,setNotice]=useState<string|null>(null); const [actionError,setActionError]=useState<string|null>(null); const [saving,setSaving]=useState(false);
   useActionFeedbackMessages(notice,actionError);
@@ -77,11 +78,13 @@ export default function SubscriptionsPage() {
       {canWrite?<button className="admin-secondary-button" type="button" onClick={()=>{setTrialId(null);setPeriodEndId(null);setRenewalId(subscription.id);}}>Review renewal</button>:null}
       {canWrite&&(subscription.cancelAtPeriodEnd||subscription.status==="TRIALING")?<button className="admin-secondary-button" type="button" onClick={()=>{setTrialId(null);setRenewalId(null);setPeriodEndId(subscription.id);}}>Review period end</button>:null}
       {canWrite&&subscription.status==="TRIALING"&&!subscription.cancelAtPeriodEnd?<button className="admin-secondary-button" type="button" onClick={()=>{setRenewalId(null);setPeriodEndId(null);setTrialId(subscription.id);}}>Review paid trial conversion</button>:null}
+      {canWrite&&subscription.status==="ACTIVE"?<button className="admin-secondary-button" type="button" onClick={()=>setPreviewId(subscription.id)}>Preview plan adjustment</button>:null}
       {canWrite?<form className="admin-billing-inline-form" onSubmit={e=>void transition(e,subscription)}><select className="admin-field__input" name="action" aria-label="Subscription action">{ACTIONS.map(a=><option key={a} value={a}>{a.replaceAll("_"," ")}</option>)}</select><select className="admin-field__input" name="planId" aria-label="Replacement plan"><option value="">Replacement plan (when changing)</option>{plans.filter(p=>p.active).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><input className="admin-field__input" name="reason" required placeholder="Reason for change" /><button className="admin-primary-button" type="submit" disabled={saving}>Review & confirm</button></form>:null}
     </article>)}</div>
     {canWrite&&renewalId&&<RenewalReview key={adminUser?.id+":"+renewalId} id={renewalId} close={()=>setRenewalId(null)}/>}
     {canWrite&&periodEndId&&<PeriodEndReview key={adminUser?.id+":"+periodEndId} id={periodEndId} close={()=>setPeriodEndId(null)} onFinalized={()=>{setPeriodEndId(null);void reload();setNotice("Period-end decision recorded.");}}/>}
     {canWrite&&trialId&&<TrialConversion key={adminUser?.id+":"+trialId} id={trialId} close={()=>setTrialId(null)} onActivated={()=>{setTrialId(null);void reload();setNotice("Paid trial conversion recorded.");}}/>}
+    {canWrite&&previewId&&<PlanChangePreview key={adminUser?.id+":"+previewId} id={previewId} plans={plans.filter(p=>p.active&&p.id!==subscriptions.find(s=>s.id===previewId)?.planId)} close={()=>setPreviewId(null)}/>}
     {!loading&&filtered.length===0?<div className="admin-api-state">No subscriptions match this view.</div>:null}
     {canWrite?<Section title="Assign a subscription" sub="Choose a tenant without a current plan, then confirm the commercial impact." padded><form className="admin-billing-form" onSubmit={assign}><label className="admin-field"><span className="admin-field__label">Tenant</span><select className="admin-field__input" name="businessId" required><option value="">Select tenant</option>{(tenantData?.tenants??[]).map(t=><option key={t.id} value={t.id}>{t.name}{t.subscriptionStatus?` · ${t.subscriptionStatus}`:""}</option>)}</select></label><label className="admin-field"><span className="admin-field__label">Plan</span><select className="admin-field__input" name="planId" required><option value="">Select plan</option>{plans.filter(p=>p.active).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="admin-field"><span className="admin-field__label">Start mode</span><select className="admin-field__input" name="mode"><option value="ACTIVE">Active now</option><option value="TRIAL">Trial</option></select></label><label className="admin-field"><span className="admin-field__label">Reason</span><input className="admin-field__input" name="reason" required placeholder="Why is this subscription being assigned?" /></label><div className="admin-profile-actions admin-billing-form__wide"><button className="admin-primary-button" disabled={saving} type="submit">Review & confirm assignment</button></div></form></Section>:null}
   </div>;
@@ -233,4 +236,34 @@ function BillingAttention({onReview}:{onReview:(id:string,kind:"trial"|"end"|"re
    <small>Live review queue, not a frozen report. Changes between pages may alter results. No subscription is changed automatically.</small>
   </>}
  </Section>;
+}
+
+type ProrationEvidence={subscriptionId:string;targetPlanId:string;currentPlanName:string;targetPlanName:string;decision:string;invoiceNumber:string|null;periodStart:string|null;periodEnd:string|null;checkedAt:string;method:string;estimate:null|{recordedSubtotal:string;catalogSubtotal:string;credit:string;charge:string;delta:string;deltaMinor:number}};
+function PlanChangePreview({id,plans,close}:{id:string;plans:Plan[];close:()=>void}){
+ const [target,setTarget]=useState("");
+ return <Section title="Plan adjustment preview" sub="Indicative remaining-period calculation only. Existing invoices and the plan remain unchanged." padded>
+  <label>Replacement plan<select className="admin-field__input" value={target} onChange={e=>setTarget(e.target.value)}><option value="">Choose active plan</option>{plans.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+  <button className="admin-secondary-button" type="button" onClick={close}>Close</button>
+  {target&&<ProrationResult key={target} id={id} target={target}/>}
+ </Section>;
+}
+function ProrationResult({id,target}:{id:string;target:string}){
+ const {data,loading,error,reload}=useAdminResource<ProrationEvidence>("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/plan-change-preview?targetPlanId="+encodeURIComponent(target));
+ const review=!loading&&!error&&data?.subscriptionId===id&&data.targetPlanId===target?data:null;
+ return <div className="admin-billing-card">
+  <button className="admin-secondary-button" type="button" onClick={()=>void reload()}>Refresh preview</button>
+  {loading?<p role="status">Checking historical billing and remaining period…</p>:!review?<Banner tone="danger" title="Preview unavailable">{error??"No verified preview."}</Banner>:<>
+   <strong>{review.currentPlanName} → {review.targetPlanName}</strong>
+   <p><Badge tone="neutral">{review.decision.replaceAll("_"," ").toLowerCase()}</Badge></p>
+   {review.invoiceNumber&&<p>Current invoice: {review.invoiceNumber}</p>}
+   {review.estimate&&<div className="admin-billing-detail">
+    <div><span>Recorded period subtotal</span><strong>{review.estimate.recordedSubtotal}</strong></div>
+    <div><span>Replacement catalog subtotal</span><strong>{review.estimate.catalogSubtotal}</strong></div>
+    <div><span>Illustrative unused subtotal credit</span><strong>{review.estimate.credit}</strong></div>
+    <div><span>Illustrative remaining-period charge</span><strong>{review.estimate.charge}</strong></div>
+    <div><span>Indicative difference</span><strong>{review.estimate.delta}</strong></div>
+   </div>}
+   <p>{review.method}</p><small>Checked {new Date(review.checkedAt).toLocaleString()}. Do not collect or refund based on this preview.</small>
+  </>}
+ </div>;
 }

@@ -223,6 +223,11 @@ export async function transitionSubscription(
       if (!CURRENT_STATUSES.has(current.status)) invalidTransition(current.status, action);
       const planId = requireUuid(input.planId, "ADMIN_PLAN_NOT_FOUND", "Plan was not found");
       await requireActivePlan(client, planId);
+      if(planId!==current.plan_id){
+        const billing=await client.query(`SELECT 1 FROM subscription_invoices i JOIN business_subscriptions s ON s.id=$1
+          WHERE i.business_id=s.business_id AND i.status<>'VOID' AND i.period_end>COALESCE(s.current_period_starts_at,now()) LIMIT 1`,[subscriptionId]);
+        if(billing.rowCount)throw new PlatformAdminError("Recorded billing overlaps this plan change. Review the financial adjustment before changing the plan.",409,"ADMIN_PLAN_CHANGE_BILLING_REVIEW_REQUIRED");
+      }
       next.planId = planId;
     } else if (action === "PAUSE") {
       if (current.status !== "ACTIVE" && current.status !== "PAST_DUE") invalidTransition(current.status, action);

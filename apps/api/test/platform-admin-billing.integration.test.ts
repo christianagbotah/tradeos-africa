@@ -358,6 +358,38 @@ describe("System Admin SaaS billing ledger", () => {
     expect(await count("subscription_payments")).toBe(1);
   });
 
+  it("previews a reviewed same-currency plan adjustment without changing the plan or ledger",async()=>{
+    const f=await seedInvoice(5000);
+    const cookie=await adminCookieFor("proration-billing@tradeos.test","BILLING");
+    const target=(await pool.query<{id:string}>(`INSERT INTO subscription_plans(code,name,currency_code,amount_minor,billing_interval,is_active,is_public)
+     VALUES('PRORATE','Replacement','GHS',7000,'MONTHLY',true,false) RETURNING id`)).rows[0]!.id;
+    await pool.query("UPDATE subscription_invoices SET status='VOID' WHERE id=$1",[f.invoiceId]);
+    const readiness=await app.inject({method:"GET",url:"/api/admin/billing/readiness",headers:cookieHeader(cookie)});
+    const c=readiness.json().subscriptions.find((s:any)=>s.subscriptionId===f.subscriptionId);
+    const base=`/api/admin/billing/subscriptions/${f.subscriptionId}`;
+    const draft=await app.inject({method:"POST",url:base+"/draft",headers:jsonHeaders(cookie),payload:{requestId:randomUUID(),subscriptionVersion:c.subscriptionVersion,planVersion:c.planVersion,currencyCode:"GHS",subtotal:"50",tax:"0",dueDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),reviewReference:"Approved base price and tax",reason:"Prepare base invoice"}});
+    expect(draft.statusCode,draft.body).toBe(201);
+    const id=draft.json().invoiceId;
+    const reviewer=await adminCookieFor("proration-reviewer@tradeos.test","BILLING");
+    const review=await app.inject({method:"GET",url:`/api/admin/billing/invoices/${id}/draft-review`,headers:cookieHeader(reviewer)});
+    expect(review.statusCode,review.body).toBe(200);
+    const issued=await app.inject({method:"POST",url:`/api/admin/billing/invoices/${id}/draft-decision`,headers:jsonHeaders(reviewer),payload:{decision:"ISSUE",confirmed:true,expectedUpdatedAt:review.json().expectedUpdatedAt,reason:"Approve base invoice"}});
+    expect(issued.statusCode,issued.body).toBe(200);
+    const url=base+"/plan-change-preview?targetPlanId="+target;
+    const inspect=async()=>{const r=await app.inject({method:"GET",url,headers:cookieHeader(cookie)});expect(r.statusCode,r.body).toBe(200);return r.json();};
+    expect((await inspect()).decision).toBe("CURRENT_SETTLEMENT_REVIEW");
+    await recordProviderPayment(pool,{businessId:f.businessId,invoiceId:id,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"prorate-paid",providerTransactionReference:"prorate-paid",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
+    const result=await inspect();expect(result).toMatchObject({decision:"INDICATIVE_PREVIEW",estimate:{currencyCode:"GHS",recordedSubtotalMinor:5000,catalogSubtotalMinor:7000}});
+    expect(result.estimate.deltaMinor).toBe(result.estimate.chargeMinor-result.estimate.creditMinor);
+    expect(result.estimate.deltaMinor).toBeGreaterThan(0);
+    const denied=await app.inject({method:"PATCH",url:`/api/admin/subscriptions/${f.subscriptionId}`,headers:jsonHeaders(cookie),payload:{action:"CHANGE_PLAN",planId:target,expectedUpdatedAt:c.subscriptionVersion,reason:"Unsafe direct change"}});
+    expect(denied.statusCode,denied.body).toBe(409);
+    expect(denied.json().error).toBe("ADMIN_PLAN_CHANGE_BILLING_REVIEW_REQUIRED");
+    expect((await pool.query("SELECT plan_id<>$2 AS unchanged FROM business_subscriptions WHERE id=$1",[f.subscriptionId,target])).rows[0].unchanged).toBe(true);
+    expect(await count("subscription_payments")).toBe(1);
+    expect(await count("subscription_invoices")).toBe(2);
+  });
+
   it("rejects divergent provider replays instead of silently changing money", async () => {
     const fixture = await seedInvoice(5000);
     await recordProviderPayment(pool, {
