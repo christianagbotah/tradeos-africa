@@ -469,3 +469,17 @@ describe("Native internal task actions",()=>{
   expect(seen).toHaveLength(2);
  });
 });
+
+describe("Native owner automation review",()=>{
+ it("sends versioned configuration and does not replay an uncertain decision",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(init?.method==="PUT"){expect(JSON.parse(String(init.body))).toEqual({enabled:true,minSeverity:"HIGH",expectedVersion:2});return jsonResponse({businessId:"b",branchId:"br"});}
+   expect(JSON.parse(String(init?.body))).toEqual({decision:"APPROVE"});return jsonResponse({error:"SESSION_EXPIRED"},401);
+  }) as typeof fetch);await persistence.saveSession(oldSession);
+  await client.saveMerchantAutomation("user-1","b","br",{enabled:true,minSeverity:"HIGH",expectedVersion:2});
+  await expect(client.decideMerchantAutomation("user-1","b","br","run","APPROVE")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(4);
+ });
+});

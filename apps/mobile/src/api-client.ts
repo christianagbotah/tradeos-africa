@@ -1,6 +1,6 @@
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
-import type { BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
+import type { MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
 
 export type MobilePlatform = "ANDROID" | "IOS";
@@ -570,6 +570,18 @@ export class MobileApiClient {
     });
   }
 
+  getMerchantAutomation(userId:string,businessId:string,branchId:string):Promise<MerchantAutomationView>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  saveMerchantAutomation(userId:string,businessId:string,branchId:string,input:MerchantAutomationConfigUpdate):Promise<MerchantAutomationView>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation/config?"+new URLSearchParams({businessId,branchId}),{method:"PUT",redirect:"error",body:JSON.stringify(input)});
+  }
+  proposeMerchantAutomation(userId:string,businessId:string,branchId:string):Promise<MerchantAutomationView&{proposedCount:number}>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation/propose?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error"});
+  }
+  decideMerchantAutomation(userId:string,businessId:string,branchId:string,runId:string,decision:"APPROVE"|"REJECT"):Promise<MerchantAutomationRun>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation/runs/"+encodeURIComponent(runId)+"/decision?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error",body:JSON.stringify({decision})});
+  }
   getBusinessActions(userId:string,businessId:string,branchId:string):Promise<BusinessActionListResponse>{
     return this.customerScopedJson(userId,"/v1/intelligence/actions?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
   }

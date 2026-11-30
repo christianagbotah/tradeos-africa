@@ -154,6 +154,25 @@ describe("owner-approved merchant action automation", () => {
     expect(records.rows[0].n).toBe(1);
   });
 
+  it("serializes concurrent policy changes and approvals without a deadlock",async()=>{
+    const owner=await onboard("policy-race");await configure(owner,true);await addAlert(owner);
+    const proposal=(await propose(owner)).json().pending[0];
+    const [changed,decision]=await Promise.all([configure(owner,false,"HIGH",1),decide(owner,proposal.id,"APPROVE")]);
+    expect(changed.statusCode).toBe(200);expect([200,409]).toContain(decision.statusCode);
+    const view=(await app.inject({method:"GET",url:url(owner),headers:owner.headers})).json();
+    expect(view.policy.enabled).toBe(false);expect(view.pending).toHaveLength(0);
+    const tasks=await pool.query("SELECT count(*)::int AS n FROM business_action_items WHERE business_id=$1",[owner.businessId]);
+    expect(tasks.rows[0].n).toBe(decision.statusCode===200?1:0);
+  });
+  it("does not approve changed alert content under an older review",async()=>{
+    const owner=await onboard("content-change");await configure(owner,true);const alert=await addAlert(owner);
+    const proposal=(await propose(owner)).json().pending[0];
+    await pool.query("UPDATE business_attention_items SET summary='Changed after review' WHERE id=$1",[alert]);
+    const result=await decide(owner,proposal.id,"APPROVE");
+    expect(result.statusCode).toBe(409);expect(result.json().error).toBe("MERCHANT_SOURCE_CHANGED");
+    expect((await decide(owner,proposal.id,"REJECT")).statusCode).toBe(200);
+    expect((await pool.query("SELECT count(*)::int AS n FROM business_action_items WHERE business_id=$1",[owner.businessId])).rows[0].n).toBe(0);
+  });
   it("enforces ownership and branch isolation for settings and approvals", async () => {
     const a = await onboard("scope-a"), b = await onboard("scope-b");
     expect((await app.inject({ method: "GET", url: url(a), headers: b.headers })).statusCode).toBe(403);

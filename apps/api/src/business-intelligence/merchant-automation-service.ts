@@ -54,6 +54,16 @@ function mapRun(row: RunRow): MerchantAutomationRun {
   };
 }
 function policyCode(branchId: string): string { return CODE_PREFIX + branchId; }
+// Revalidate the actor under transaction locks before changing policy or decisions.
+// A revoked owner cannot authorize a proposal using a prior route-level check.
+async function lockActiveOwner(client:import("../db.js").DatabaseClient,businessId:string,branchId:string,userId:string){
+  const active=await client.query(`SELECT 1 FROM business_memberships m
+    JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE'
+    JOIN branches br ON br.business_id=b.id AND br.id=$2 AND br.is_active
+    WHERE m.business_id=$1 AND m.user_id=$3 AND m.status='ACTIVE' AND m.role='OWNER'
+    FOR SHARE OF m,b,br`,[businessId,branchId,userId]);
+  if(active.rowCount!==1)throw new MerchantAutomationError("Active owner and branch required.",403,"MERCHANT_OWNER_REQUIRED");
+}
 
 export async function readMerchantAutomation(
   pool: DatabasePool, businessId: string, branchId: string,
@@ -95,12 +105,7 @@ export async function configureMerchantAutomation(
     throw new MerchantAutomationError("Enabled, supported minimum severity and expected version are required.");
   }
   await withTransaction(pool, async (client) => {
-    const scope = await client.query(
-      "SELECT 1 FROM branches br JOIN businesses b ON b.id=br.business_id " +
-      "WHERE b.id=$1 AND br.id=$2 AND b.status='ACTIVE' AND br.is_active=true",
-      [businessId, branchId],
-    );
-    if (!scope.rows[0]) throw new MerchantAutomationError("Business branch is unavailable.", 404, "MERCHANT_BRANCH_NOT_FOUND");
+    await lockActiveOwner(client,businessId,branchId,actorUserId);
     const old = await client.query<PolicyRow>(
       "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
       "WHERE business_id=$1 AND code=$2 FOR UPDATE",
@@ -217,26 +222,26 @@ export async function decideMerchantAutomationRun(
     throw new MerchantAutomationError("Decision must be APPROVE or REJECT.");
   }
   const row = await withTransaction(pool, async (client) => {
+    await lockActiveOwner(client,input.businessId,input.branchId,input.actorUserId);
+    // Match configuration's lock order: policy first, then run. Lock the
+    // canonical policy, not an arbitrary policy supplied by a client.
+    const locked = await client.query<PolicyRow>(
+      "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
+      "WHERE business_id=$1 AND branch_id=$2 AND code=$3 AND execution_class=2 AND approval_role='OWNER' AND action_type='CREATE_ACTION_ITEM' FOR SHARE",
+      [input.businessId,input.branchId,policyCode(input.branchId)],
+    );
+    const policy=locked.rows[0];
+    if(!policy)throw new MerchantAutomationError("Proposal not found.",404,"MERCHANT_RUN_NOT_FOUND");
     const res = await client.query<RunRow & { policy_id: string; business_id: string; branch_id: string }>(
       "SELECT id,policy_version,state,structured_input,output_summary,created_at,approved_at,rejected_at," +
       "policy_id,business_id,branch_id FROM business_automation_runs " +
-      "WHERE id=$1 AND business_id=$2 AND branch_id=$3 FOR UPDATE",
-      [input.runId, input.businessId, input.branchId],
+      "WHERE id=$1 AND business_id=$2 AND branch_id=$3 AND policy_id=$4 FOR UPDATE",
+      [input.runId,input.businessId,input.branchId,policy.id],
     );
-    const run = res.rows[0];
-    if (!run) throw new MerchantAutomationError("Proposal not found.", 404, "MERCHANT_RUN_NOT_FOUND");
-    if (run.state !== "WAITING_APPROVAL") {
-      throw new MerchantAutomationError("This proposal is no longer awaiting approval.", 409, "MERCHANT_RUN_STALE");
-    }
-    const locked = await client.query<PolicyRow>(
-      "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
-      "WHERE id=$1 AND business_id=$2 AND branch_id=$3 FOR SHARE",
-      [run.policy_id, input.businessId, input.branchId],
-    );
-    const policy = locked.rows[0];
-    if (!policy || !policy.enabled || policy.policy_version !== run.policy_version) {
-      throw new MerchantAutomationError("The approval policy has changed.", 409, "MERCHANT_POLICY_STALE");
-    }
+    const run=res.rows[0];
+    if(!run)throw new MerchantAutomationError("Proposal not found.",404,"MERCHANT_RUN_NOT_FOUND");
+    if(run.state!=="WAITING_APPROVAL")throw new MerchantAutomationError("This proposal is no longer awaiting approval.",409,"MERCHANT_RUN_STALE");
+    if(!policy.enabled||policy.policy_version!==run.policy_version)throw new MerchantAutomationError("The approval policy has changed.",409,"MERCHANT_POLICY_STALE");
     let taskCreated = false;
     if (input.decision === "APPROVE") {
       const alertId = run.structured_input?.sourceAttentionId;
@@ -250,6 +255,9 @@ export async function decideMerchantAutomationRun(
       const threshold = isThreshold(policy.conditions?.minSeverity) ? policy.conditions.minSeverity : "HIGH";
       if (!source || (alertRank[source.severity] ?? -1) < RANK[threshold]) {
         throw new MerchantAutomationError("The alert has resolved or no longer meets the policy.", 409, "MERCHANT_SOURCE_STALE");
+      }
+      if(source.title!==run.structured_input.title||source.summary!==run.structured_input.summary||source.severity!==run.structured_input.severity){
+        throw new MerchantAutomationError("Alert details changed. Reject the outdated proposal and review current alerts.",409,"MERCHANT_SOURCE_CHANGED");
       }
       const inserted = await client.query<{ id: string }>(
         "INSERT INTO business_action_items(" +
