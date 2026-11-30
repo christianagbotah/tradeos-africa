@@ -35,3 +35,5 @@ export * from "./merchant-billing.js";
 
 export * from "./marketplace.js";
 export * from "./marketplace-pickup.js";
+
+export * from "./sync-review.js";

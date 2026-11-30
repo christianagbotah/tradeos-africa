@@ -13,6 +13,7 @@ import { BottomNav, type BottomNavTab } from "./src/components/BottomNav";
 import { createNativeMobilePersistence, createNativeQueueStorage } from "./src/native-storage";
 import { MobileRuntime } from "./src/runtime";
 import {BusinessAutomationCard} from "./src/screens/BusinessAutomationCard";
+import {SyncReviewCard} from "./src/screens/SyncReviewCard";
 import {BusinessTasksCard} from "./src/screens/BusinessTasksCard";
 import {BusinessBriefingCard} from "./src/screens/BusinessBriefingCard";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
@@ -265,6 +266,7 @@ function MobileWorkspace() {
                 <DashboardScreen
                   briefing={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessBriefingCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} currencyCode={ready.business.currencyCode} online={snapshot.online===true}/>:null}
                   tasks={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessTasksCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
+                  syncReview={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<SyncReviewCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
                   automation={ready&&ready.membership.role==="OWNER"?<BusinessAutomationCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
                   marketplaceAlert={ready&&ready.membership.role==="OWNER"&&snapshot.online===true?<MarketplaceRequestAlert key={[ready.user.id,ready.business.id,ready.branch.id].join(":")} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} onOpen={()=>setScreen("pickupRequests")}/>:null}
                   snapshot={snapshot}

@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { BusinessBriefingPanel } from "./business-briefing-panel";
+import {SyncReviewPanel} from "./sync-review-panel";
 import { BusinessEventFeedPanel } from "./business-event-feed-panel";
 import { MarketplaceRequestAlert } from "./marketplace-request-alert";
 import { BusinessQuestionPanel } from "./business-question-panel";
@@ -184,6 +185,7 @@ export function DashboardCommandCenter() {
       <BusinessBriefingPanel />
       <MarketplaceRequestAlert />
       <BusinessEventFeedPanel />
+      <SyncReviewPanel />
 
       {role === "VIEWER" ? (
         <div className="tos-callout tos-callout--info">

@@ -1,6 +1,6 @@
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
-import type { MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
+import type { SyncReviewResponse, MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
 
 export type MobilePlatform = "ANDROID" | "IOS";
@@ -581,6 +581,9 @@ export class MobileApiClient {
   }
   decideMerchantAutomation(userId:string,businessId:string,branchId:string,runId:string,decision:"APPROVE"|"REJECT"):Promise<MerchantAutomationRun>{
     return this.customerScopedJson(userId,"/v1/intelligence/automation/runs/"+encodeURIComponent(runId)+"/decision?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error",body:JSON.stringify({decision})});
+  }
+  getSyncReview(userId:string,businessId:string,branchId:string):Promise<SyncReviewResponse>{
+    return this.customerScopedJson(userId,"/v1/sync/review?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
   }
   getBusinessActions(userId:string,businessId:string,branchId:string):Promise<BusinessActionListResponse>{
     return this.customerScopedJson(userId,"/v1/intelligence/actions?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});

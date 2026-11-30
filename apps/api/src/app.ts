@@ -48,6 +48,7 @@ import { registerPaymentProviderRoutes } from "./payment-providers/routes.js";
 import { registerSmsProviderRoutes } from "./messaging/routes.js";
 import { registerPricingRoutes } from "./commerce/pricing-routes.js";
 import { registerStaffRoutes } from "./staff/routes.js";
+import {registerSyncReviewRoutes} from "./sync-review.js";
 import { ingestSyncBatch, SyncRequestError } from "./sync.js";
 
 const SALE_ROLES: readonly BusinessRole[] = ["OWNER", "ADMIN", "MANAGER", "CASHIER", "POS_ATTENDANT", "SALES", "STAFF"];
@@ -116,6 +117,7 @@ export function buildApp(pool: DatabasePool) {
   registerBusinessIntelligenceRoutes(app, pool);
   registerMerchantBillingRoutes(app, pool);
 
+  registerSyncReviewRoutes(app,pool);
   app.post<{ Body: SyncPushRequest }>("/v1/sync", async (request, reply) => {
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
