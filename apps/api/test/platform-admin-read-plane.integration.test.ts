@@ -152,6 +152,30 @@ describe("platform admin authentication", () => {
 });
 
 describe("platform admin read plane", () => {
+  it("reviews compatibility by exact platform and channel without including draft releases or retired devices",async()=>{
+    await seedAdmin("compatibility@tradeos.test");
+    const login=await adminLogin("compatibility@tradeos.test");
+    expect(login.statusCode,login.body).toBe(200);
+    const headers=cookieHeader(adminCookie(login.headers));
+    const business=(await pool.query<{id:string}>(`INSERT INTO businesses(name,business_type,country_code,currency_code,timezone,status)
+      VALUES('Version review','RETAIL','GH','GHS','Africa/Accra','ACTIVE') RETURNING id`)).rows[0]!.id;
+    await pool.query(`INSERT INTO registered_devices(business_id,device_key,platform,app_version,release_channel,status)
+      VALUES($1,'old','ANDROID','1.9.0','STABLE','ACTIVE'),($1,'current','ANDROID','2.10.0','STABLE','ACTIVE'),
+       ($1,'unknown','ANDROID','test','STABLE','ACTIVE'),($1,'beta','ANDROID','1.0.0','BETA','ACTIVE'),($1,'retired','ANDROID','1.0.0','STABLE','RETIRED')`,[business]);
+    await pool.query(`INSERT INTO client_releases(platform,version,release_channel,status,minimum_supported_version,rollout_percent,released_at)
+      VALUES('ANDROID','2.10.0','STABLE','ACTIVE','2.2.0',100,now()),('ANDROID','3.0.0','STABLE','DRAFT','3.0.0',100,NULL)`);
+    const url="/api/admin/releases/compatibility";
+    const response=await app.inject({method:"GET",url,headers});
+    expect(response.statusCode,response.body).toBe(200);
+    expect(response.json().enforced).toBe(false);
+    expect(response.json().groups).toEqual(expect.arrayContaining([
+      expect.objectContaining({platform:"ANDROID",channel:"STABLE",decision:"ADVISORY_ONLY",registeredActiveDevices:3,belowMinimum:1,meetsMinimum:1,uncomparable:1}),
+      expect.objectContaining({platform:"ANDROID",channel:"BETA",decision:"NO_ACTIVE_POLICY",registeredActiveDevices:1,unassessed:1})
+    ]));
+    expect((await app.inject({method:"GET",url})).statusCode).toBe(401);
+    expect((await pool.query("SELECT count(*)::int n FROM registered_devices")).rows[0].n).toBe(5);
+  });
+
   it("returns authoritative tenants, devices, audit events, releases and feature flags", async () => {
     const adminId = await seedAdmin("read@tradeos.test");
     const login = await adminLogin("read@tradeos.test");

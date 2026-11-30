@@ -25,6 +25,7 @@ import {
   revokeOwnAdminSession,
   updateAdminProfile,
 } from "./profile-service.js";
+import {getClientCompatibilityReview} from "./client-compatibility.js";
 import { changeTenantStatus, getTenant360 } from "./tenant-service.js";
 import {
   createPlan,
@@ -403,6 +404,14 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_AUDIT_FAILED", "Platform audit events could not be loaded.");
     }
+  });
+
+  app.get("/api/admin/releases/compatibility",async(request,reply)=>{
+    try{
+      await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getClientCompatibilityReview(pool);
+    }catch(error){return sendAdminError(request,reply,error,"ADMIN_COMPATIBILITY_REVIEW_FAILED","Client compatibility review unavailable.");}
   });
 
   app.get("/api/admin/releases", async (request, reply) => {
