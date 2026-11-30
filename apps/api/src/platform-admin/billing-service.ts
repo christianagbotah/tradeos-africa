@@ -144,6 +144,9 @@ export async function recordProviderRefund(pool: DatabasePool, input: ProviderRe
     if (payment.business_id !== next.businessId || payment.currency_code.trim() !== next.currencyCode) {
       throw new PlatformAdminError("Refund does not match the original payment", 409, "ADMIN_BILLING_REFERENCE_MISMATCH");
     }
+    const invoice=await lockInvoice(client,payment.invoice_id);
+    if(invoice.business_id!==payment.business_id||invoice.currency_code.trim()!==payment.currency_code.trim()||["DRAFT","VOID"].includes(invoice.status))
+      throw new PlatformAdminError("Invoice is not eligible for refund reconciliation",409,"ADMIN_INVOICE_NOT_COLLECTIBLE");
     const existing = await findExistingRefund(client, next.provider, next.providerEventReference, next.providerRefundReference);
     if (existing.length) {
       if (existing.length !== 1 || !sameRefundIdentity(existing[0]!, next)) {
@@ -197,10 +200,10 @@ export async function reconcilePayment(
     if (current.status === "PARTIALLY_REFUNDED" || current.status === "REFUNDED") {
       throw new PlatformAdminError("A refunded payment cannot be reconciled to another status", 409, "ADMIN_PAYMENT_RECONCILE_INVALID");
     }
-    if (status === "SUCCEEDED") {
-      const invoice = await lockInvoice(client, current.invoice_id);
-      assertCollectible(invoice);
-    }
+    const invoice=await lockInvoice(client,current.invoice_id);
+    if(invoice.business_id!==current.business_id||invoice.currency_code.trim()!==current.currency_code.trim()||["DRAFT","VOID"].includes(invoice.status))
+      throw new PlatformAdminError("Invoice is not eligible for reconciliation",409,"ADMIN_INVOICE_NOT_COLLECTIBLE");
+    if(status==="SUCCEEDED")assertCollectible(invoice);
     await client.query(
       `UPDATE subscription_payments
        SET status=$2,reconciled_at=now(),updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond')

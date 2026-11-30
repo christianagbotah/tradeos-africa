@@ -1,4 +1,4 @@
-import {formatMoney,isSupportedCurrency} from "@tradeos/contracts";
+import {formatMoney,isSupportedCurrency,getCurrencyMeta} from "@tradeos/contracts";
 import {withTransaction,type DatabasePool,type DatabaseClient} from "../db.js";
 import {PlatformAdminError,type PlatformAdminContext} from "./security.js";
 
@@ -12,14 +12,14 @@ const empty=(status:PeriodStatus):PeriodEvidence=>({status,invoiceId:null,invoic
 /** Reconcile a precise subscription period against scoped posted payments and
  * completed refunds. A PAID flag or checkout attempt alone is never enough.
  * No automatic renewal, charge or access change. */
-export async function inspectPeriodSettlement(client:DatabaseClient,scope:PeriodScope):Promise<PeriodEvidence>{
+export async function inspectPeriodSettlement(client:DatabaseClient,scope:PeriodScope,lock=false):Promise<PeriodEvidence>{
  const invoiceResult=await client.query<{
   id:string;invoice_number:string;subscription_id:string;currency_code:string;status:string;total_minor:string;amount_paid_minor:string;paid_at:Date|null;exact_period:boolean;
  }>(`
   SELECT id,invoice_number,subscription_id,currency_code,status,total_minor::text,amount_paid_minor::text,paid_at,
     (period_start=$2 AND period_end=$3) AS exact_period
   FROM subscription_invoices WHERE business_id=$1 AND status<>'VOID' AND period_start<$3 AND period_end>$2
-  ORDER BY id LIMIT 2
+  ORDER BY id LIMIT 2 ${lock?"FOR UPDATE":""}
  `,[scope.businessId,scope.start,scope.end]);
  if(!invoiceResult.rows.length)return empty("MISSING");
  if(invoiceResult.rows.length!==1||!invoiceResult.rows[0]!.exact_period||invoiceResult.rows[0]!.subscription_id!==scope.subscriptionId)return empty("OVERLAP_REVIEW");
@@ -81,7 +81,7 @@ export async function getRenewalReview(pool:DatabasePool,actor:PlatformAdminCont
  return withTransaction(pool,async client=>{
   await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
   const row=(await client.query(`
-   SELECT s.id,s.business_id,s.status,s.cancel_at_period_end,s.current_period_starts_at AS starts,s.current_period_ends_at AS ends,
+   SELECT s.id,s.business_id,s.status,b.name AS business_name,p.name AS plan_name,s.updated_at AS subscription_version,p.updated_at AS plan_version,s.cancel_at_period_end,s.current_period_starts_at AS starts,s.current_period_ends_at AS ends,
      p.currency_code,p.billing_interval,p.is_active,b.status AS business_status,now() AS checked_at,
      ((s.current_period_ends_at AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END) AT TIME ZONE 'UTC' AS next_end,
      to_char(s.current_period_starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_exact,
@@ -99,11 +99,17 @@ export async function getRenewalReview(pool:DatabasePool,actor:PlatformAdminCont
   let decision="CURRENT_PERIOD_REVIEW";
   if(current.status==="SETTLED"){
    if(row.next_end<=row.checked_at)decision="MISSED_PERIOD_REVIEW";
-   else if(next.status==="MISSING")decision="NEXT_INVOICE_REQUIRED";
+   else if(next.status==="MISSING")decision=row.ends.getTime()-row.checked_at.getTime()>30*86400000?"NEXT_PERIOD_NOT_DUE":"NEXT_INVOICE_REQUIRED";
    else if(next.status!=="SETTLED")decision="NEXT_PERIOD_REVIEW";
    else if(row.ends>row.checked_at)decision="NEXT_PERIOD_SETTLED_EARLY";
    else decision="SETTLED_RENEWAL_REVIEW";
   }
-  return {...result,current,next,decision};
+  const draftContext=decision==="NEXT_INVOICE_REQUIRED"?{
+   subscriptionId,businessName:row.business_name,planName:row.plan_name,
+   periodStart:row.ends.toISOString(),periodEnd:row.next_end.toISOString(),
+   subscriptionVersion:row.subscription_version.toISOString(),planVersion:row.plan_version.toISOString(),
+   currentPlanPrice:{currencyCode:row.currency_code},currencySymbol:getCurrencyMeta(row.currency_code)?.symbol??row.currency_code
+  }:null;
+  return {...result,current,next,decision,draftContext};
  });
 }

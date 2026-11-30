@@ -261,9 +261,20 @@ describe("System Admin SaaS billing ledger", () => {
     await pool.query("UPDATE subscription_invoices SET status='OPEN',amount_paid_minor=0,paid_at=NULL WHERE id=$1",[fixture.invoiceId]);
     await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:fixture.invoiceId,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-current",providerTransactionReference:"renewal-current",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
     expect(await inspect()).toMatchObject({decision:"NEXT_INVOICE_REQUIRED",current:{status:"SETTLED"},next:{status:"MISSING"}});
-    const next=(await pool.query<{id:string}>(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
-      SELECT business_id,id,'RENEWAL-NEXT','GHS',5000,5000,'OPEN',current_period_ends_at,((current_period_ends_at AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC',now()+interval '7 days'
-      FROM business_subscriptions WHERE id=$1 RETURNING id`,[fixture.subscriptionId])).rows[0]!.id;
+    const renewalReview=await inspect();
+    const context=renewalReview.draftContext;
+    expect(context).toMatchObject({subscriptionId:fixture.subscriptionId});
+    const requestId=randomUUID(),draftPayload={periodKind:"NEXT",requestId,subscriptionVersion:context.subscriptionVersion,planVersion:context.planVersion,currencyCode:"GHS",subtotal:"50.00",tax:"0",dueDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),reviewReference:"Approved next period and explicit tax review",reason:"Prepare renewal invoice"};
+    const created=await app.inject({method:"POST",url:`/api/admin/billing/subscriptions/${fixture.subscriptionId}/draft`,headers:jsonHeaders(cookie),payload:draftPayload});
+    expect(created.statusCode,created.body).toBe(201);
+    const next=created.json().invoiceId;
+    expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNISSUED"}});
+    const reviewer=await adminCookieFor("renewal-invoice-reviewer@tradeos.test","BILLING");
+    const draftReview=await app.inject({method:"GET",url:`/api/admin/billing/invoices/${next}/draft-review`,headers:cookieHeader(reviewer)});
+    expect(draftReview.statusCode,draftReview.body).toBe(200);
+    const issued=await app.inject({method:"POST",url:`/api/admin/billing/invoices/${next}/draft-decision`,headers:jsonHeaders(reviewer),payload:{decision:"ISSUE",expectedUpdatedAt:draftReview.json().expectedUpdatedAt,confirmed:true,reason:"Approve reviewed renewal invoice"}});
+    expect(issued.statusCode,issued.body).toBe(200);
+    expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNSETTLED"}});
     const paid=await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:next,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-next",providerTransactionReference:"renewal-next",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
     expect(await inspect()).toMatchObject({decision:"SETTLED_RENEWAL_REVIEW",current:{status:"SETTLED"},next:{status:"SETTLED"}});
     await recordProviderRefund(pool,{businessId:fixture.businessId,paymentId:paid.id,amountMinor:500,currencyCode:"GHS",provider:"TESTPAY",providerEventReference:"renewal-refund",providerRefundReference:"renewal-refund",status:"SUCCEEDED",completedAt:new Date().toISOString()});

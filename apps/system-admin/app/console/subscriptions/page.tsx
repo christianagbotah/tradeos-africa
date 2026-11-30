@@ -1,4 +1,5 @@
 "use client";
+import {DraftPreparation,type DraftContext} from "../../components/billing-draft-preparation";
 import { useActionFeedbackMessages } from "../../components/action-feedback";
 
 import { confirmAction } from "../../components/action-dialog";
@@ -82,10 +83,11 @@ function tone(status:string):"positive"|"warning"|"danger"|"neutral" { if(status
 function formatDate(value:string|null){return value?new Date(value).toLocaleDateString():"—";}
 
 type PeriodEvidence={status:string;invoiceId:string|null;invoiceNumber:string|null;total:string|null;netCollected:string|null};
-type RenewalEvidence={subscriptionId:string;checkedAt:string;currentPeriodStart:string|null;currentPeriodEnd:string|null;nextPeriodEnd:string|null;decision:string;current:PeriodEvidence;next:PeriodEvidence};
+type RenewalEvidence={subscriptionId:string;checkedAt:string;currentPeriodStart:string|null;currentPeriodEnd:string|null;nextPeriodEnd:string|null;decision:string;current:PeriodEvidence;next:PeriodEvidence;draftContext?:DraftContext|null};
 function RenewalReview({id,close}:{id:string;close:()=>void}){
  const {data,loading,error,reload}=useAdminResource<RenewalEvidence>("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/renewal-review");
  const review=!loading&&!error&&data?.subscriptionId===id?data:null;
+ const [preparing,setPreparing]=useState(false);
  return <Section title="Subscription renewal review" sub="Recorded invoice, payment and refund evidence. No subscription is renewed or charged by this review." padded>
   <button className="admin-secondary-button" type="button" onClick={()=>void reload()}>Refresh evidence</button>
   <button className="admin-secondary-button" type="button" onClick={close}>Close review</button>
@@ -96,7 +98,9 @@ function RenewalReview({id,close}:{id:string;close:()=>void}){
     <Badge tone={p.evidence.status==="SETTLED"?"positive":"warning"}>{p.evidence.status.replaceAll("_"," ").toLowerCase()}</Badge>
     {p.evidence.invoiceNumber&&<p>Invoice {p.evidence.invoiceNumber}</p>}
     {p.evidence.total&&<p>Invoice total {p.evidence.total}</p>}{p.evidence.netCollected&&<p>Reconciled net collections {p.evidence.netCollected}</p>}
-   </article>)}</div><small>Evidence checked {new Date(review.checkedAt).toLocaleString()}. Settlement evidence is not authorization to extend access.</small>
+   </article>)}</div>
+   {review.decision==="NEXT_INVOICE_REQUIRED"&&review.draftContext&&(preparing?<DraftPreparation key={review.draftContext.subscriptionVersion+review.draftContext.planVersion} row={review.draftContext} periodKind="NEXT" close={()=>setPreparing(false)} onPrepared={()=>{setPreparing(false);void reload();}}/>:<button className="admin-secondary-button" type="button" onClick={()=>setPreparing(true)}>Prepare next-period draft</button>)}
+   <small>Evidence checked {new Date(review.checkedAt).toLocaleString()}. Settlement evidence is not authorization to extend access.</small>
   </>}
  </Section>;
 }
