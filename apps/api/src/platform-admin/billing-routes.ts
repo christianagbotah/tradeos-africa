@@ -4,6 +4,7 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {getPeriodEndReview,finalizePeriodEnd} from "./billing-period-end.js";
 import {activateSettledRenewal} from "./billing-renewal-activate.js";
 import {getRenewalReview} from "./billing-renewal-review.js";
 import {getBillingDraftReview,decideBillingDraft} from "./billing-draft-review.js";
@@ -38,6 +39,20 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
       const result=await prepareBillingDraft(pool,actor,request.params.id,request.body??{});
       return reply.code(result.created?201:200).send(result);
     }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_DRAFT_FAILED","Invoice draft could not be prepared.");}
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/billing/subscriptions/:id/period-end-review",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getPeriodEndReview(pool,actor,request.params.id);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_PERIOD_END_REVIEW_FAILED","Period-end review could not be loaded.");}
+  });
+  app.post<{Params:{id:string};Body:Parameters<typeof finalizePeriodEnd>[3]}>("/api/admin/billing/subscriptions/:id/finalize-period-end",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      return await finalizePeriodEnd(pool,actor,request.params.id,request.body??{});
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_PERIOD_END_FAILED","Period-end decision could not be confirmed.");}
   });
 
   app.post<{Params:{id:string};Body:Parameters<typeof activateSettledRenewal>[3]}>("/api/admin/billing/subscriptions/:id/renew",async(request,reply)=>{

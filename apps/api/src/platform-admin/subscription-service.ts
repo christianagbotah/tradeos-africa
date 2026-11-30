@@ -193,6 +193,8 @@ export async function transitionSubscription(
   const expectedUpdatedAt = parseExpectedUpdatedAt(input.expectedUpdatedAt, "ADMIN_SUBSCRIPTION_VERSION_REQUIRED", "ADMIN_SUBSCRIPTION_VERSION_INVALID");
 
   await withTransaction(pool, async (client) => {
+    // Serialize all lifecycle actions with invoice preparation/renewal and assignment.
+    await client.query("SELECT b.id FROM businesses b JOIN business_subscriptions s ON s.business_id=b.id WHERE s.id=$1 FOR UPDATE OF b",[subscriptionId]);
     const found = await client.query<SubscriptionRow>(subscriptionSelect("WHERE bs.id=$1 FOR UPDATE OF bs"), [subscriptionId]);
     const current = found.rows[0];
     if (!current) throw new PlatformAdminError("Subscription was not found", 404, "ADMIN_SUBSCRIPTION_NOT_FOUND");
@@ -242,10 +244,10 @@ export async function transitionSubscription(
     await client.query(
       `UPDATE business_subscriptions
        SET plan_id=$2,status=$3,cancel_at_period_end=$4,canceled_at=$5,trial_ends_at=$6,
-           current_period_starts_at=$7,current_period_ends_at=$8,
+           current_period_starts_at=CASE WHEN $9 THEN $7 ELSE current_period_starts_at END,current_period_ends_at=CASE WHEN $9 THEN $8 ELSE current_period_ends_at END,
            updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond')
        WHERE id=$1`,
-      [subscriptionId,next.planId,next.status,next.cancelAtPeriodEnd,next.canceledAt,next.trialEndsAt,next.currentPeriodStartsAt,next.currentPeriodEndsAt],
+      [subscriptionId,next.planId,next.status,next.cancelAtPeriodEnd,next.canceledAt,next.trialEndsAt,next.currentPeriodStartsAt,next.currentPeriodEndsAt,action==="ACTIVATE"],
     );
     await writeAudit(client, actor.id, current.business_id, "SUBSCRIPTION_TRANSITIONED", "BUSINESS_SUBSCRIPTION", subscriptionId, reason, {
       action,
