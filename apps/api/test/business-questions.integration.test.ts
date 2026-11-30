@@ -323,6 +323,17 @@ describe("grounded merchant questions", () => {
       items:[{id:customer.rows[0]!.id,label:"Ama the Trader",detail:"₵35.00 overdue"}],
     });
     expect(response.json().answer).toContain("₵35.00");
+    const path="/v1/intelligence/accounts/customer/"+customer.rows[0]!.id+"?businessId="+owner.businessId+"&branchId="+owner.branchId;
+    const overview=await app.inject({method:"GET",url:path,headers:owner.headers});
+    expect(overview.statusCode).toBe(200);
+    expect(overview.headers["cache-control"]).toContain("no-store");
+    expect(overview.json()).toMatchObject({openMinor:3500,pastDueMinor:3500,dueWithin7DaysMinor:0,laterMinor:0,openCount:1,pastDueCount:1});
+    const other=await createOwner("account-overview-other");
+    expect((await app.inject({method:"GET",url:path,headers:other.headers})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url:path.replace(owner.branchId,other.branchId),headers:owner.headers})).statusCode).toBe(404);
+    expect((await app.inject({method:"GET",url:path})).statusCode).toBe(401);
+    await pool.query("UPDATE business_memberships SET role='CASHIER' WHERE business_id=$1",[owner.businessId]);
+    expect((await app.inject({method:"GET",url:path,headers:owner.headers})).statusCode).toBe(403);
   });
 
   it("protects business questions from forged tenants, branches and cashier access", async () => {

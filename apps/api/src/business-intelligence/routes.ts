@@ -4,6 +4,7 @@ import type { DatabasePool } from "../db.js";
 import { requireBusinessRole, type BusinessRole } from "../auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "../auth/security.js";
 import { ReportError } from "../reports.js";
+import {loadAccountObligationOverview} from "./account-obligation-service.js";
 import { buildBusinessBriefing } from "./briefing-service.js";
 import { listBusinessAttention, evaluateBusinessAttention } from "./attention-service.js";
 import { listBusinessActions, generateBusinessActions, transitionBusinessAction, listBusinessActionHistory, explainBusinessAction, BusinessActionError } from "./action-service.js";
@@ -22,6 +23,17 @@ const BRIEFING_ROLES: readonly BusinessRole[] = ["OWNER", "ADMIN", "MANAGER", "A
 type Query = { businessId?: string; branchId?: string; range?: string };
 
 export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: DatabasePool): void {
+  app.get<{Querystring:Query;Params:{kind:string;accountId:string}}>("/v1/intelligence/accounts/:kind/:accountId",async(request,reply)=>{
+    try{
+      const {businessId,branchId}=await readAuthorizedScope(pool,request.headers.authorization,request.query);
+      if(!branchId)throw new ReportError("branchId is required.");
+      const {kind}=request.params;
+      if(kind!=="customer"&&kind!=="supplier")throw new ReportError("Unknown account kind.");
+      const accountId=validUuid(request.params.accountId,"accountId");
+      return reply.header("Cache-Control","private, no-store, max-age=0").send(await loadAccountObligationOverview(pool,businessId,branchId,kind,accountId));
+    }catch(error){return sendBusinessIntelligenceError(request,reply,error,"ACCOUNT_OBLIGATION_READ_FAILED");}
+  });
+
 
   // Real, durable subscriber for canonical outbox events. Owners and
   // financial managers only; every request is scoped to an active branch.

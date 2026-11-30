@@ -304,8 +304,8 @@ function MobileWorkspace() {
               ) : null}
               {activeScreen === "customers" && ready ? (
                 <CustomersScreen
-                  key={ready.user.id+":"+ready.membership.businessId+":"+ready.membership.role}
-                  api={api} businessId={ready.membership.businessId}
+                  key={ready.user.id+":"+ready.membership.businessId+":"+ready.branch.id+":"+ready.membership.role}
+                  api={api} userId={ready.user.id} businessId={ready.membership.businessId}
                   role={ready.membership.role} currencyCode={ready.business.currencyCode}
                   branchId={ready.branch.id} onReceipt={recordCustomerReceipt}
                   timezone={ready.branch.timezone} online={snapshot.online===true}
@@ -326,7 +326,7 @@ function MobileWorkspace() {
                 onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="suppliers"&&ready?<SuppliersScreen
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
-                api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
+                api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 online={snapshot.online===true} currencyCode={ready.business.currencyCode}
                 onRecord={recordSupplierTransaction} onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="purchaseOrders"&&ready?<PurchaseOrdersScreen

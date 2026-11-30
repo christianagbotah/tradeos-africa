@@ -1,12 +1,27 @@
+import {useEffect,useState} from "react";
 import {Text,View} from "react-native";
-import {summarizeListedObligations} from "@tradeos/contracts";
-import {formatMoney} from "../lib/format";
+import {formatMoney,validAccountObligationOverview,type AccountObligationOverview,type AccountObligationKind} from "@tradeos/contracts";
+import type {MobileApiClient} from "../api-client";
+import {Button} from "../components/Button";
 import {colors,spacing,typography} from "../theme";
-export function AccountObligationSummary({obligations,currencyCode,role,online}:{obligations:unknown;currencyCode:string;role:string;online:boolean}){
- if(!online||!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(role))return null;
- const summary=summarizeListedObligations(obligations,Date.now());
- return <View style={{gap:spacing.s1}} accessibilityLabel="Obligation overview">
-  <Text style={{fontWeight:typography.weightBold,color:colors.textStrong}}>Obligation overview</Text>
-  {summary?<><Text>Listed open ({summary.openCount}): {formatMoney(summary.openMinor,currencyCode)}</Text><Text>Past due ({summary.pastDueCount}): {formatMoney(summary.pastDueMinor,currencyCode)}</Text><Text style={{color:colors.textMuted,fontSize:typography.meta}}>Based on listed account obligations and device time, not the full account balance.</Text></>:<Text>Obligation detail could not be verified. Reload the account.</Text>}
+type Props={api:Pick<MobileApiClient,"getAccountObligationOverview">;userId:string;businessId:string;branchId:string;kind:AccountObligationKind;id:string;revision:unknown;currencyCode:string;role:string;online:boolean};
+export function AccountObligationSummary(props:Props){
+ if(!props.online||!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(props.role))return null;
+ return <ScopedOverview key={JSON.stringify([props.userId,props.businessId,props.branchId,props.kind,props.id,props.currencyCode,props.role])} {...props}/>;
+}
+function ScopedOverview({api,userId,businessId,branchId,kind,id,revision,currencyCode}:Props){
+ const [result,setResult]=useState<{data:AccountObligationOverview;revision:unknown;nonce:number}|null>(null),[loading,setLoading]=useState(true),[nonce,setNonce]=useState(0);
+ useEffect(()=>{
+  let current=true;setLoading(true);setResult(null);
+  void api.getAccountObligationOverview(userId,businessId,branchId,kind,id).then(data=>{
+   if(current&&validAccountObligationOverview(data,businessId,branchId,kind,id,currencyCode))setResult({data,revision,nonce});
+  }).catch(()=>{}).finally(()=>{if(current)setLoading(false);});
+  return()=>{current=false;};
+ },[api,userId,businessId,branchId,kind,id,currencyCode,revision,nonce]);
+ const summary=result?.revision===revision&&result?.nonce===nonce?result.data:null;
+ return <View style={{gap:spacing.s1}} accessibilityLabel="Branch obligation overview">
+  <Text style={{fontWeight:typography.weightBold,color:colors.textStrong}}>Branch obligation overview</Text>
+  <Button size="compact" variant="secondary" disabled={loading} onPress={()=>setNonce(n=>n+1)}>Refresh obligations</Button>
+  {loading?<Text>Loading branch obligations…</Text>:summary?<><Text>Open ({summary.openCount}): {formatMoney(summary.openMinor,currencyCode)}</Text><Text>Past due ({summary.pastDueCount}): {formatMoney(summary.pastDueMinor,currencyCode)}</Text><Text>Due within 7 days ({summary.dueWithin7DaysCount}): {formatMoney(summary.dueWithin7DaysMinor,currencyCode)}</Text><Text>Due later ({summary.laterCount}): {formatMoney(summary.laterMinor,currencyCode)}</Text><Text style={{color:colors.textMuted,fontSize:typography.meta}}>All recorded open obligations for this branch at the last refresh. Not the business-wide balance or a payment instruction.</Text></>:<Text>Branch obligations could not be verified. Refresh to try again.</Text>}
  </View>;
 }

@@ -16,3 +16,22 @@ export function summarizeListedObligations(input:unknown,asOf:number){
  }
  return {openMinor,pastDueMinor,openCount,pastDueCount};
 }
+
+export type AccountObligationKind = "customer" | "supplier";
+export interface AccountObligationOverview {
+  businessId:string; branchId:string; kind:AccountObligationKind; accountId:string;
+  currencyCode:string; asOf:string;
+  openMinor:number; pastDueMinor:number; dueWithin7DaysMinor:number; laterMinor:number;
+  openCount:number; pastDueCount:number; dueWithin7DaysCount:number; laterCount:number;
+}
+export function validAccountObligationOverview(input:unknown,businessId:string,branchId:string,kind:AccountObligationKind,accountId:string,currencyCode:string):input is AccountObligationOverview {
+  if(!input||typeof input!=="object")return false;
+  const v=input as AccountObligationOverview;
+  if(v.businessId!==businessId||v.branchId!==branchId||v.kind!==kind||v.accountId!==accountId||v.currencyCode!==currencyCode||
+    typeof v.asOf!=="string"||!Number.isFinite(Date.parse(v.asOf)))return false;
+  const numbers=[v.openMinor,v.pastDueMinor,v.dueWithin7DaysMinor,v.laterMinor,v.openCount,v.pastDueCount,v.dueWithin7DaysCount,v.laterCount];
+  return numbers.every(n=>Number.isSafeInteger(n)&&n>=0)&&
+    v.openMinor===v.pastDueMinor+v.dueWithin7DaysMinor+v.laterMinor&&
+    v.openCount===v.pastDueCount+v.dueWithin7DaysCount+v.laterCount&&
+    [[v.openMinor,v.openCount],[v.pastDueMinor,v.pastDueCount],[v.dueWithin7DaysMinor,v.dueWithin7DaysCount],[v.laterMinor,v.laterCount]].every(([amount,count])=>(amount===0)===(count===0));
+}
