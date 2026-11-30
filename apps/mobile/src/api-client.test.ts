@@ -453,3 +453,19 @@ describe("Native business briefing account scope",()=>{
   expect(seen.filter(x=>x.includes("/intelligence/briefing"))).toHaveLength(1);
  });
 });
+
+describe("Native internal task actions",()=>{
+ it("pins account, sends reviewed revision, and does not retry stale actions",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   expect(init?.method).toBe("PATCH");expect(JSON.parse(String(init?.body))).toEqual({state:"DONE",expectedState:"OPEN",expectedUpdatedAt:"2026-11-30T00:00:00Z"});return jsonResponse({error:"BUSINESS_ACTION_STALE"},409);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const task={id:"task",businessId:"business",branchId:"branch",state:"OPEN",updatedAt:"2026-11-30T00:00:00Z"} as import("@tradeos/contracts").BusinessActionItem;
+  await expect(client.updateBusinessAction("user-1","business","branch",task,"DONE")).rejects.toBeDefined();
+  expect(seen).toHaveLength(2);
+  expect(()=>client.updateBusinessAction("user-1","other","branch",task,"DONE")).toThrow();
+  expect(seen).toHaveLength(2);
+ });
+});

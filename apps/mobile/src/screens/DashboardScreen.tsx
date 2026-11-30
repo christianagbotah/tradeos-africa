@@ -11,6 +11,7 @@ export type DashboardScreenProps = {
   snapshot: MobileAppSnapshot;
   marketplaceAlert?:React.ReactNode;
   briefing?:React.ReactNode;
+  tasks?:React.ReactNode;
   onGoToSell: () => void;
   onGoToSales: () => void;
   onGoToMore: () => void;
@@ -19,7 +20,7 @@ export type DashboardScreenProps = {
 };
 
 export function DashboardScreen({
-  snapshot, marketplaceAlert, briefing, onGoToSell, onGoToSales, onGoToMore, onSync, onRefreshCatalog,
+  snapshot, marketplaceAlert, briefing, tasks, onGoToSell, onGoToSales, onGoToMore, onSync, onRefreshCatalog,
 }: DashboardScreenProps) {
   if (snapshot.bootstrap?.status !== "READY") return null;
   const ready = snapshot.bootstrap;
@@ -54,6 +55,7 @@ export function DashboardScreen({
 
       {marketplaceAlert}
       {briefing}
+      {tasks}
       <Text accessibilityRole="header" style={styles.sectionLabel}>Catalog overview</Text>
       <View style={styles.statGrid}>
         <StatCard style={styles.statTile} label="Sellable items"

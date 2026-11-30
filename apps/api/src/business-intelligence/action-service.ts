@@ -134,7 +134,11 @@ export async function transitionBusinessAction(
     );
     const existing = found.rows[0];
     if (!existing) throw new BusinessActionError("Follow-up task was not found.", 404, "BUSINESS_ACTION_NOT_FOUND");
-    if (existing.state !== transition.expectedState) {
+    // Optional reviewed revision preserves old clients while preventing stale
+    // native/web actions even when the state was changed and then reopened.
+    const expectedUpdatedAt=(transition as BusinessActionTransition & {expectedUpdatedAt?:unknown}).expectedUpdatedAt;
+    if(expectedUpdatedAt!==undefined&&(typeof expectedUpdatedAt!=="string"||!Number.isFinite(Date.parse(expectedUpdatedAt))))throw new BusinessActionError("Invalid expected task revision.");
+    if (existing.state !== transition.expectedState || (expectedUpdatedAt!==undefined&&expectedUpdatedAt!==existing.updated_at.toISOString())) {
       throw new BusinessActionError("This task was updated elsewhere. Refresh to see its current state.", 409, "BUSINESS_ACTION_STALE");
     }
     if (existing.state === transition.state) return mapRow(existing);

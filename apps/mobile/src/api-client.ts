@@ -1,6 +1,6 @@
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
-import type { BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
+import type { BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
 
 export type MobilePlatform = "ANDROID" | "IOS";
@@ -570,6 +570,19 @@ export class MobileApiClient {
     });
   }
 
+  getBusinessActions(userId:string,businessId:string,branchId:string):Promise<BusinessActionListResponse>{
+    return this.customerScopedJson(userId,"/v1/intelligence/actions?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  generateBusinessActions(userId:string,businessId:string,branchId:string):Promise<BusinessActionListResponse>{
+    return this.customerScopedJson(userId,"/v1/intelligence/actions/generate?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error"});
+  }
+  updateBusinessAction(userId:string,businessId:string,branchId:string,action:BusinessActionItem,state:BusinessActionState):Promise<BusinessActionItem>{
+    if(action.businessId!==businessId||action.branchId!==branchId)throw new Error("Task context mismatch.");
+    return this.customerScopedJson(userId,"/v1/intelligence/actions/"+encodeURIComponent(action.id)+"?"+new URLSearchParams({businessId,branchId}),{method:"PATCH",redirect:"error",body:JSON.stringify({state,expectedState:action.state,expectedUpdatedAt:action.updatedAt})});
+  }
+  explainBusinessAction(userId:string,businessId:string,branchId:string,actionId:string):Promise<BusinessActionExplanation>{
+    return this.customerScopedJson(userId,"/v1/intelligence/actions/"+encodeURIComponent(actionId)+"/explanation?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
   getBusinessBriefing(userId:string,businessId:string,branchId:string,range:BusinessBriefingRange):Promise<BusinessBriefing>{
     return this.customerScopedJson(userId,"/v1/intelligence/briefing?"+new URLSearchParams({businessId,branchId,range}),{method:"GET",cache:"no-store",redirect:"error"});
   }

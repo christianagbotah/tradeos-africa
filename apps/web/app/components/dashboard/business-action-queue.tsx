@@ -86,7 +86,7 @@ export function BusinessActionQueue() {
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ state: next, expectedState: item.state }),
+          body: JSON.stringify({ state: next, expectedState: item.state, expectedUpdatedAt: item.updatedAt }),
         },
       );
       if (!response.ok) throw new Error(await readApiErrorMessage(response));

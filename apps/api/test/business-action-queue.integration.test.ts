@@ -158,6 +158,19 @@ describe("Business action queue", () => {
     expect(history.json().events.every((e: { actorDisplayName: string }) => e.actorDisplayName === "Action Owner")).toBe(true);
   });
 
+  it("rejects a reviewed stale revision even if the task was reopened to its original state",async()=>{
+    const b=await owner("revision");await addAlert(b);
+    const gen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});
+    const t=gen.json().items[0];
+    const path="/v1/intelligence/actions/"+t.id+params(b);
+    const done=await app.inject({method:"PATCH",url:path,headers:b.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt}});
+    expect(done.statusCode).toBe(200);
+    const reopened=await app.inject({method:"PATCH",url:path,headers:b.headers,payload:{state:"OPEN",expectedState:"DONE",expectedUpdatedAt:done.json().updatedAt}});
+    expect(reopened.statusCode).toBe(200);
+    const stale=await app.inject({method:"PATCH",url:path,headers:b.headers,payload:{state:"SNOOZED",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt}});
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toBe("BUSINESS_ACTION_STALE");
+  });
   it("blocks foreign tenants, branches, suspended businesses and unauthorized roles", async () => {
     const a = await owner("scope-a");
     const b = await owner("scope-b");
