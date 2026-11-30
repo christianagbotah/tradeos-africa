@@ -1,3 +1,4 @@
+import { formatQuestionMoney } from "./question-money.js";
 import type {
   BusinessQuestionIntent,
   BusinessQuestionResponse,
@@ -11,10 +12,7 @@ import { recordedChangeDrivers } from "./question-drivers.js";
 type ComparableIntent = Extract<BusinessQuestionIntent, "SALES" | "PROFIT">;
 
 function amount(minor: number, currency: string): string {
-  const formatted = new Intl.NumberFormat("en-GH", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  }).format(Math.abs(minor) / 100);
-  return (minor < 0 ? "−" : "") + (currency === "GHS" ? "₵" : currency + " ") + formatted;
+  return formatQuestionMoney(minor, currency);
 }
 
 function localDate(iso: string, timezone: string): string {

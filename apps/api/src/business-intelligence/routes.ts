@@ -128,11 +128,11 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
       const answer = await answerBusinessQuestion(
         pool, businessId, branchId, resolved.effectiveQuestion, allowCrossBranchRanking,
       );
-      return {
+      return reply.header("Cache-Control", "private, no-store, max-age=0").send({
         ...answer,
         question: question.trim(),
         ...(resolved.usedContext ? { interpretedQuestion: resolved.effectiveQuestion } : {}),
-      };
+      });
     } catch (error) {
       return sendBusinessIntelligenceError(request, reply, error, "BUSINESS_QUESTION_FAILED");
     }

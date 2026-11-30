@@ -1,3 +1,4 @@
+import { formatQuestionMoney } from "./question-money.js";
 import type {
   BusinessQuestionResponse, BusinessQuestionIntent, BranchFinancialRow,
 } from "@tradeos/contracts";
@@ -8,10 +9,7 @@ import { PERIOD_NAMES, questionPeriod } from "./question-periods.js";
 type RankingMetric = Extract<BusinessQuestionIntent, "SALES" | "PROFIT">;
 
 function money(minor: number, currencyCode: string): string {
-  const formatted = new Intl.NumberFormat("en-GH", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  }).format(Math.abs(minor) / 100);
-  return (minor < 0 ? "−" : "") + (currencyCode === "GHS" ? "₵" : currencyCode + " ") + formatted;
+  return formatQuestionMoney(minor, currencyCode);
 }
 
 export function rankFinancialBranches(
