@@ -24,6 +24,7 @@ export interface AccountObligationOverview {
   openMinor:number; pastDueMinor:number; dueWithin7DaysMinor:number; laterMinor:number;
   openCount:number; pastDueCount:number; dueWithin7DaysCount:number; laterCount:number;
   supplierActivity?:SupplierProcurementActivity | null;
+  customerActivity?:CustomerTradingActivity | null;
 }
 export function validAccountObligationOverview(input:unknown,businessId:string,branchId:string,kind:AccountObligationKind,accountId:string,currencyCode:string):input is AccountObligationOverview {
   if(!input||typeof input!=="object")return false;
@@ -57,4 +58,21 @@ export function validSupplierProcurementActivity(input:unknown,scope:{businessId
  s.receiptMinor===s.creditReceiptMinor+s.otherReceiptMinor&&s.returnRecoveryMinor===s.creditNoteRecoveryMinor+s.otherRecoveryMinor&&
  (s.receiptCount>0||s.receiptMinor===0)&&(s.returnCount>0||s.returnRecoveryMinor===0)&&
  (s.creditPaymentCount>0)===(s.creditPaymentMinor>0)&&s.overdueOrderCount+s.undatedOrderCount<=s.openOrderCount;
+}
+
+/** Recorded branch activity; not a credit score or customer value prediction. */
+export interface CustomerTradingActivity {
+ businessId:string;branchId:string;customerId:string;currencyCode:string;from:string;to:string;
+ salesCount:number;grossRevenueMinor:number;returnCount:number;revenueReversalMinor:number;netRevenueMinor:number;
+ creditPaymentCount:number;creditPaymentMinor:number;
+}
+export function validCustomerTradingActivity(input:unknown,scope:{businessId:string;branchId:string;accountId:string;currencyCode:string}):input is CustomerTradingActivity{
+ if(!input||typeof input!=="object")return false;
+ const c=input as CustomerTradingActivity;
+ if(c.businessId!==scope.businessId||c.branchId!==scope.branchId||c.customerId!==scope.accountId||c.currencyCode!==scope.currencyCode||
+  typeof c.from!=="string"||typeof c.to!=="string"||Date.parse(c.to)-Date.parse(c.from)!==30*86400000)return false;
+ return [c.salesCount,c.grossRevenueMinor,c.returnCount,c.revenueReversalMinor,c.creditPaymentCount,c.creditPaymentMinor].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+  Number.isSafeInteger(c.netRevenueMinor)&&c.netRevenueMinor===c.grossRevenueMinor-c.revenueReversalMinor&&
+  (c.salesCount>0||c.grossRevenueMinor===0)&&(c.returnCount>0||c.revenueReversalMinor===0)&&
+  (c.creditPaymentCount>0)===(c.creditPaymentMinor>0);
 }

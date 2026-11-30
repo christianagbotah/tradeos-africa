@@ -1,6 +1,6 @@
 import {useEffect,useState} from "react";
 import {Text,View} from "react-native";
-import {formatMoney,validSupplierProcurementActivity,validAccountObligationOverview,type AccountObligationOverview,type AccountObligationKind} from "@tradeos/contracts";
+import {formatMoney,validCustomerTradingActivity,validSupplierProcurementActivity,validAccountObligationOverview,type AccountObligationOverview,type AccountObligationKind} from "@tradeos/contracts";
 import type {MobileApiClient} from "../api-client";
 import {Button} from "../components/Button";
 import {colors,spacing,typography} from "../theme";
@@ -20,6 +20,7 @@ function ScopedOverview({api,userId,businessId,branchId,kind,id,revision,currenc
  },[api,userId,businessId,branchId,kind,id,currencyCode,revision,nonce]);
  const summary=result?.revision===revision&&result?.nonce===nonce?result.data:null;
  const activity=summary&&kind==="supplier"&&validSupplierProcurementActivity(summary.supplierActivity,summary)?summary.supplierActivity:null;
+ const customerActivity=summary&&kind==="customer"&&validCustomerTradingActivity(summary.customerActivity,summary)?summary.customerActivity:null;
  return <View style={{gap:spacing.s1}} accessibilityLabel="Branch obligation overview">
   <Text style={{fontWeight:typography.weightBold,color:colors.textStrong}}>Branch obligation overview</Text>
   <Button size="compact" variant="secondary" accessibilityLabel="Refresh branch obligations" disabled={loading} onPress={()=>setNonce(n=>n+1)}>Refresh obligations</Button>
@@ -37,5 +38,13 @@ function ScopedOverview({api,userId,businessId,branchId,kind,id,revision,currenc
    {activity.overdueOrderCount>0?<Text>Review overdue orders before placing another order.</Text>:null}
    <Text style={{color:colors.textMuted,fontSize:typography.meta}}>Issued orders with unreceived quantities as of {activity.localDate}. Not a supplier reliability rating.</Text>
   </View>:!loading&&summary&&kind==="supplier"?<Text>Supplier activity could not be verified.</Text>:null}
+  {!loading&&customerActivity?<View style={{gap:spacing.s1,borderTopWidth:1,borderTopColor:colors.border,paddingTop:spacing.s2}}>
+   <Text style={{fontWeight:typography.weightBold,color:colors.textStrong}}>Customer activity · last 30 days</Text>
+   <Text>Recorded sales ({customerActivity.salesCount}): {formatMoney(customerActivity.grossRevenueMinor,currencyCode)}</Text>
+   <Text>Revenue reversed ({customerActivity.returnCount} returns): {formatMoney(customerActivity.revenueReversalMinor,currencyCode)}</Text>
+   <Text>Net recorded sales: {formatMoney(customerActivity.netRevenueMinor,currencyCode)}</Text>
+   <Text>Received against credit ({customerActivity.creditPaymentCount}): {formatMoney(customerActivity.creditPaymentMinor,currencyCode)}</Text>
+   <Text style={{color:colors.textMuted,fontSize:typography.meta}}>Sales exclude tax; returns use their posting period and may relate to earlier sales. Collections are separate, not additional revenue. {customerActivity.from.slice(0,10)} – {customerActivity.to.slice(0,10)} UTC.</Text>
+  </View>:!loading&&summary&&kind==="customer"?<Text>Customer activity could not be verified.</Text>:null}
  </View>;
 }

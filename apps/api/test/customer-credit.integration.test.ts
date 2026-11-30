@@ -152,6 +152,9 @@ describe("customer credit and receivables", () => {
     expect(detail.customer.availableCreditMinor).toBe(4000);
     expect(detail.ledger[0]).toMatchObject({ entryType: "CREDIT_REFUND", balanceDeltaMinor: -1000 });
     expect(detail.obligations[0]?.openMinor).toBe(2000);
+    const overview=await app.inject({method:"GET",url:`/v1/intelligence/accounts/customer/${customer.id}?businessId=${business.businessId}&branchId=${business.branchId}`,headers:bearer(owner.accessToken)});
+    expect(overview.statusCode,overview.body).toBe(200);
+    expect(overview.json().customerActivity).toMatchObject({salesCount:1,grossRevenueMinor:5000,returnCount:1,revenueReversalMinor:1000,netRevenueMinor:4000,creditPaymentCount:1,creditPaymentMinor:2000});
 
     const aging = await app.inject({ method: "GET", url: `/v1/reports/credit-aging?businessId=${business.businessId}&branchId=${business.branchId}`, headers: bearer(owner.accessToken) });
     expect(aging.statusCode).toBe(200);

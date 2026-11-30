@@ -1,5 +1,5 @@
 "use client";
-import {validSupplierProcurementActivity,validAccountObligationOverview,type AccountObligationOverview,type AccountObligationKind} from "@tradeos/contracts";
+import {validCustomerTradingActivity,validSupplierProcurementActivity,validAccountObligationOverview,type AccountObligationOverview,type AccountObligationKind} from "@tradeos/contracts";
 import {useWorkspace} from "../workspace/use-workspace";
 import {useApiFetch} from "../../../lib/use-api-fetch";
 import {MoneyValue} from "./money-value";
@@ -17,6 +17,7 @@ function ScopedOverview({kind,id}:{kind:AccountObligationKind;id:string}){
  const summary=queue.online&&!loading&&!error&&validAccountObligationOverview(data,session.businessId,session.branchId,kind,id,session.currencyCode)?data:null;
  const money=(minor:number)=><MoneyValue minor={minor} currencyCode={session.currencyCode}/>;
  const activity=summary&&kind==="supplier"&&validSupplierProcurementActivity(summary.supplierActivity,summary)?summary.supplierActivity:null;
+ const customerActivity=summary&&kind==="customer"&&validCustomerTradingActivity(summary.customerActivity,summary)?summary.customerActivity:null;
  return <section className="tos-section" aria-label="Obligation overview">
   <div className="tos-section__head"><h3 className="tos-section__title">Branch obligation overview</h3><button type="button" disabled={!queue.online||loading} onClick={refetch}>Refresh</button></div>
   <div className="tos-section__body--padded">
@@ -34,6 +35,14 @@ function ScopedOverview({kind,id}:{kind:AccountObligationKind;id:string}){
     {activity.overdueOrderCount>0?<p>Review overdue orders before placing another order with this supplier.</p>:null}
     <small>Issued orders with unreceived quantities as of {activity.localDate}. Not a supplier reliability rating.</small>
    </div>:summary&&kind==="supplier"?<p>Supplier activity could not be verified. Refresh to try again.</p>:null}
+   {customerActivity?<div style={{borderTop:"1px solid var(--tos-border,#e2e8f0)",marginTop:12,paddingTop:12}}>
+    <h3 className="tos-section__title">Customer activity · last 30 days</h3>
+    <p>Recorded sales ({customerActivity.salesCount}): {money(customerActivity.grossRevenueMinor)}</p>
+    <p>Revenue reversed ({customerActivity.returnCount} returns): {money(customerActivity.revenueReversalMinor)}</p>
+    <p>Net recorded sales: {money(customerActivity.netRevenueMinor)}</p>
+    <p>Received against customer credit ({customerActivity.creditPaymentCount}): {money(customerActivity.creditPaymentMinor)}</p>
+    <small>{new Date(customerActivity.from).toLocaleString("en-GH",{timeZone:session.timezone})} – {new Date(customerActivity.to).toLocaleString("en-GH",{timeZone:session.timezone})}. Sales exclude tax; returns use their posting period and may relate to earlier sales. Credit collections are separate, not additional revenue or a credit score.</small>
+   </div>:summary&&kind==="customer"?<p>Customer activity could not be verified. Refresh to try again.</p>:null}
   </div>
  </section>;
 }

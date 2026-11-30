@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { BusinessBriefing, BusinessBriefingRange } from "@tradeos/contracts";
+import { validBriefing, formatBriefingEvidence, type BusinessBriefing, type BusinessBriefingRange } from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { MoneyValue } from "../business/money-value";
@@ -17,6 +17,14 @@ const RANGES: Array<{ value: BusinessBriefingRange; label: string }> = [
 ];
 
 export function BusinessBriefingPanel() {
+  const { session, role, queue, account } = useWorkspace();
+  if (!session || !ALLOWED.has(role)) return null;
+  // Remount read state on identity, permission, branch, currency or connectivity changes.
+  const scope = JSON.stringify([account?.id ?? null, session.staffId, session.businessId, session.branchId, session.currencyCode, role, queue.online]);
+  return <ScopedBusinessBriefingPanel key={scope} />;
+}
+
+function ScopedBusinessBriefingPanel() {
   const { session, role, queue } = useWorkspace();
   const [range, setRange] = useState<BusinessBriefingRange>("today");
   const allowed = role !== null && ALLOWED.has(role);
@@ -29,7 +37,7 @@ export function BusinessBriefingPanel() {
   if (!allowed || !session) return null;
 
   const briefing = !loading && !error && queue.online
-    && data?.businessId === session.businessId && data.branchId === session.branchId
+    && validBriefing(data, session.businessId, session.branchId, session.currencyCode, range)
     ? data : null;
 
   return (
@@ -74,7 +82,7 @@ export function BusinessBriefingPanel() {
       ) : briefing ? (
         <BriefingContents briefing={briefing} />
       ) : (
-        <p className={styles.notice}>No briefing available yet.</p>
+        <p className={styles.notice}>No verified briefing available yet.</p>
       )}
       <BusinessAttentionPanel />
     </section>
@@ -94,10 +102,11 @@ function BriefingContents({ briefing }: { briefing: BusinessBriefing }) {
           <p className={styles.explanation}>{briefing.dataQualityMessage}</p>
         </div>
         <p className={styles.timestamp}>
-          Updated {new Date(briefing.generatedAt).toLocaleString("en-GH", { dateStyle: "medium", timeStyle: "short" })}
+          Updated {new Date(briefing.generatedAt).toLocaleString("en-GH", { dateStyle: "medium", timeStyle: "short", timeZone: briefing.period.timezone })}
           {" · "}{briefing.period.timezone}
         </p>
       </div>
+      <p className={styles.period}>Reporting period: {new Date(briefing.period.from).toLocaleString("en-GH", { timeZone: briefing.period.timezone })} – {new Date(briefing.period.to).toLocaleString("en-GH", { timeZone: briefing.period.timezone })}</p>
       <div className={styles.metricGrid}>
         <Metric label="Net sales" minor={briefing.metrics.netRevenueMinor} currency={briefing.currencyCode} />
         <Metric label="Operating profit" minor={briefing.metrics.operatingProfitMinor} currency={briefing.currencyCode} />
@@ -116,6 +125,7 @@ function BriefingContents({ briefing }: { briefing: BusinessBriefing }) {
                     <strong>{action.title}</strong>
                   </div>
                   <p>{action.reason}</p>
+                  {action.evidence.length > 0 && <dl className={styles.evidence}>{action.evidence.map(e => <div key={e.key}><dt>{e.label}</dt><dd>{formatBriefingEvidence(e, briefing.currencyCode)}</dd></div>)}</dl>}
                   <Link href={action.href} className={styles.actionLink}>{action.action}</Link>
                 </li>
               ))}

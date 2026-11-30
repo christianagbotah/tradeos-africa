@@ -66,3 +66,9 @@
   .headline, .explanation { overflow-wrap: break-word; }
   .refresh { width: 100%; }
 }
+
+.period { margin: 0; color: var(--tos-muted, #58677a); font-size: .83rem; line-height: 1.5; overflow-wrap: anywhere; }
+.evidence { margin: 10px 0; display: grid; gap: 5px; font-size: .83rem; }
+.evidence div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; min-width: 0; }
+.evidence dt { color: var(--tos-muted, #58677a); overflow-wrap: anywhere; }
+.evidence dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

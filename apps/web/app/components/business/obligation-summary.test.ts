@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {summarizeListedObligations,validAccountObligationOverview,validSupplierProcurementActivity} from "@tradeos/contracts";
+import {summarizeListedObligations,validAccountObligationOverview,validSupplierProcurementActivity,validCustomerTradingActivity} from "@tradeos/contracts";
 const now=Date.parse("2026-11-30T10:00:00Z");
 const row={id:"one",originalMinor:1000,openMinor:600,dueAt:"2026-11-29T10:00:00Z"};
 describe("Listed account obligations",()=>{
@@ -26,5 +26,14 @@ describe("Supplier procurement evidence",()=>{
  it("checks scope, period, monetary splits and order count bounds",()=>{
   expect(validSupplierProcurementActivity(v,scope)).toBe(true);
   for(const patch of [{supplierId:"other"},{branchId:"other"},{currencyCode:"UGX"},{from:"2026-11-01T10:00:00Z"},{otherReceiptMinor:399},{returnRecoveryMinor:201},{overdueOrderCount:3},{creditPaymentCount:0},{receiptCount:0}])expect(validSupplierProcurementActivity({...v,...patch},scope)).toBe(false);
+ });
+});
+
+describe("Customer trading evidence",()=>{
+ const scope={businessId:"b",branchId:"br",accountId:"c",currencyCode:"GHS"};
+ const v={businessId:"b",branchId:"br",customerId:"c",currencyCode:"GHS",from:"2026-10-31T10:00:00Z",to:"2026-11-30T10:00:00Z",salesCount:1,grossRevenueMinor:1000,returnCount:2,revenueReversalMinor:1200,netRevenueMinor:-200,creditPaymentCount:1,creditPaymentMinor:500};
+ it("accepts negative net revenue when returns relate to earlier periods, and rejects mismatches",()=>{
+  expect(validCustomerTradingActivity(v,scope)).toBe(true);
+  for(const patch of [{customerId:"other"},{branchId:"other"},{currencyCode:"UGX"},{netRevenueMinor:200},{returnCount:0},{creditPaymentCount:0},{grossRevenueMinor:NaN}])expect(validCustomerTradingActivity({...v,...patch},scope)).toBe(false);
  });
 });

@@ -2,6 +2,7 @@ import {validAccountObligationOverview,type AccountObligationOverview,type Accou
 import type {DatabasePool} from "../db.js";
 import {ReportError} from "../reports.js";
 import {loadSupplierProcurementActivity} from "./supplier-procurement-service.js";
+import {loadCustomerTradingActivity} from "./customer-trading-service.js";
 
 /** Single-statement snapshot, complete open obligations for one account/branch.
  * The timestamp is the database clock, not the client device clock. */
@@ -33,5 +34,6 @@ export async function loadAccountObligationOverview(pool:DatabasePool,businessId
  if(Number(r.wrong_currency)!==0||!validAccountObligationOverview(overview,businessId,branchId,kind,accountId,r.currency_code))
    throw new ReportError("Account obligations could not be reconciled","ACCOUNT_OBLIGATION_INTEGRITY",409);
  if(kind==="supplier")overview.supplierActivity=await loadSupplierProcurementActivity(pool,businessId,branchId,accountId);
+ else overview.customerActivity=await loadCustomerTradingActivity(pool,businessId,branchId,accountId);
  return overview;
 }
