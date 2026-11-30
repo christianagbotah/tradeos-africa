@@ -25,6 +25,8 @@ type ActionRow = {
   created_at: Date;
   updated_at: Date;
   completed_at: Date | null;
+  review_count?: number;
+  review_negative?: number;
 };
 const ACTION_COLUMNS = `id,business_id,branch_id,title,reason,state,assigned_user_id,
   due_at,source_attention_id,source_automation_run_id,created_at,updated_at,completed_at`;
@@ -43,10 +45,48 @@ export async function listBusinessActions(
   branchId: string | null,
 ): Promise<BusinessActionListResponse> {
   const result = await pool.query<ActionRow>(
-    `SELECT ${ACTION_COLUMNS} FROM business_action_items
-      WHERE business_id=$1 AND branch_id IS NOT DISTINCT FROM $2::uuid
-      ORDER BY CASE state WHEN 'OPEN' THEN 1 WHEN 'SNOOZED' THEN 2 ELSE 3 END,
-        updated_at DESC,id LIMIT 100`,
+    `WITH candidates AS (
+      SELECT t.*,a.rule_code,a.severity AS source_severity,
+        CASE t.state WHEN 'OPEN' THEN 1 WHEN 'SNOOZED' THEN 2 ELSE 3 END AS state_rank,
+        CASE WHEN t.state IN ('OPEN','SNOOZED') THEN
+          CASE a.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END
+          ELSE 5 END AS severity_rank
+      FROM business_action_items t
+      LEFT JOIN business_attention_items a ON a.id=t.source_attention_id
+        AND a.business_id=t.business_id AND a.branch_id IS NOT DISTINCT FROM t.branch_id
+      WHERE t.business_id=$1 AND t.branch_id IS NOT DISTINCT FROM $2::uuid
+      ORDER BY state_rank,severity_rank,t.updated_at DESC,t.id LIMIT 100
+    ), distinct_reviews AS (
+      SELECT DISTINCT ON(a.id) a.id,a.rule_code,a.severity,t.completed_at,e.outcome
+      FROM business_action_items t
+      JOIN business_attention_items a ON a.id=t.source_attention_id
+        AND a.business_id=t.business_id AND a.branch_id IS NOT DISTINCT FROM t.branch_id
+      JOIN LATERAL (
+        SELECT CASE WHEN count(*)=1 THEN min(evidence->>'reviewOutcome') END AS outcome
+        FROM business_action_events
+        WHERE business_id=t.business_id AND action_id=t.id
+          AND event_type='STATE_CHANGED' AND to_state='DONE' AND occurred_at=t.completed_at
+      ) e ON true
+      WHERE t.business_id=$1 AND t.branch_id IS NOT DISTINCT FROM $2::uuid
+        AND t.state='DONE' AND t.completed_at BETWEEN now()-interval '720 hours' AND now()
+        AND a.severity IN ('MEDIUM','LOW')
+        AND e.outcome IN ('USEFUL','NOT_USEFUL','UNSURE')
+      ORDER BY a.id,t.completed_at DESC,t.id
+    ), recent AS (
+      SELECT * FROM distinct_reviews ORDER BY completed_at DESC,id LIMIT 200
+    ), feedback AS (
+      SELECT rule_code,severity,count(*)::int AS reviewed,
+        count(*) FILTER(WHERE outcome='NOT_USEFUL')::int AS negative
+      FROM recent GROUP BY rule_code,severity
+      HAVING count(*)>=3 AND count(*) FILTER(WHERE outcome='USEFUL')=0
+        AND count(*) FILTER(WHERE outcome='NOT_USEFUL')*4>=count(*)*3
+    )
+    SELECT c.*,f.reviewed AS review_count,f.negative AS review_negative
+    FROM candidates c LEFT JOIN feedback f
+      ON f.rule_code=c.rule_code AND f.severity=c.source_severity
+      AND c.state IN ('OPEN','SNOOZED') AND c.due_at IS NULL
+      AND c.source_severity IN ('MEDIUM','LOW')
+    ORDER BY c.state_rank,c.severity_rank,(f.reviewed IS NOT NULL),c.updated_at DESC,c.id`,
     [businessId, branchId],
   );
   return {
@@ -250,5 +290,8 @@ function mapRow(row: ActionRow): BusinessActionItem {
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     completedAt: row.completed_at?.toISOString() ?? null,
+    ...(row.review_count!=null&&row.review_negative!=null?{
+      reviewPriority:{basis:"RECENT_LOW_USEFULNESS",reviewed:row.review_count,notUseful:row.review_negative}
+    }:{}),
   };
 }

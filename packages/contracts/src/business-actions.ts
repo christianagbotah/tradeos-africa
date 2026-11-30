@@ -14,6 +14,8 @@ export interface BusinessActionItem {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  /** Queue ordering only; never changes source severity, task state or permissions. */
+  reviewPriority?: { basis: "RECENT_LOW_USEFULNESS"; reviewed: number; notUseful: number };
 }
 
 export interface BusinessActionListResponse {

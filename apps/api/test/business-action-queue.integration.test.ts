@@ -177,6 +177,41 @@ describe("Business action queue", () => {
     expect(rows.rows).toEqual([{evidence:{reviewOutcome:"USEFUL"}}]);
   });
 
+  it("uses recent distinct reviewed alerts for a bounded advisory tie-breaker without lowering critical tasks",async()=>{
+    const b=await owner("review-order");
+    const a=await owner("review-foreign");
+    const oldIds=[];
+    for(let i=0;i<3;i++)oldIds.push(await addAlert(b,"MEDIUM"));
+    const generate=()=>app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});
+    const gen=await generate();
+    expect(gen.statusCode).toBe(200);
+    for(const t of gen.json().items){
+      const completed=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+t.id+params(b),headers:b.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt,reviewOutcome:"NOT_USEFUL"}});
+      expect(completed.statusCode).toBe(200);
+    }
+    const other=await addAlert(b,"MEDIUM");
+    await pool.query("UPDATE business_attention_items SET rule_code='PAYABLES_OVERDUE' WHERE id=$1",[other]);
+    const same=await addAlert(b,"MEDIUM");
+    const critical=await addAlert(b,"CRITICAL");
+    const result=await generate();
+    expect(result.statusCode,result.body).toBe(200);
+    const tasks=result.json().items;
+    const open=tasks.filter((t:{state:string})=>t.state==="OPEN");
+    expect(open.map((t:{sourceAttentionId:string})=>t.sourceAttentionId)).toEqual([critical,other,same]);
+    expect(open[2].reviewPriority).toEqual({basis:"RECENT_LOW_USEFULNESS",reviewed:3,notUseful:3});
+    expect(open[0].reviewPriority).toBeUndefined();
+    expect(open[1].reviewPriority).toBeUndefined();
+    const foreign=await addAlert(a,"MEDIUM");
+    const foreignGen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(a),headers:a.headers});
+    expect(foreignGen.json().items[0]).toMatchObject({sourceAttentionId:foreign});
+    expect(foreignGen.json().items[0].reviewPriority).toBeUndefined();
+    const reopened=tasks.find((t:{sourceAttentionId:string})=>t.sourceAttentionId===oldIds[0]);
+    const change=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+reopened.id+params(b),headers:b.headers,payload:{state:"OPEN",expectedState:"DONE",expectedUpdatedAt:reopened.updatedAt}});
+    expect(change.statusCode).toBe(200);
+    const read=await app.inject({method:"GET",url:"/v1/intelligence/actions"+params(b),headers:b.headers});
+    expect(read.json().items.find((t:{sourceAttentionId:string})=>t.sourceAttentionId===same).reviewPriority).toBeUndefined();
+  });
+
   it("rejects a reviewed stale revision even if the task was reopened to its original state",async()=>{
     const b=await owner("revision");await addAlert(b);
     const gen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});

@@ -206,6 +206,7 @@ export function BusinessActionQueue() {
                       <strong>{task.title}</strong>
                     </div>
                     <p>{task.reason}</p>
+                    {task.reviewPriority?.basis==="RECENT_LOW_USEFULNESS"?<small>Review order adjusted: {task.reviewPriority.notUseful} of {task.reviewPriority.reviewed} recent similar reviewed alerts rated not useful. Still requires review.</small>:null}
                     <small>Updated {new Date(task.updatedAt).toLocaleString("en-GH", { dateStyle: "medium", timeStyle: "short" })}</small>
                   </div>
                   <div className={styles.controls}>
