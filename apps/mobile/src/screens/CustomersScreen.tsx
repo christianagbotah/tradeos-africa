@@ -1,3 +1,4 @@
+import {AccountObligationSummary} from "./AccountObligationSummary";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {ActivityIndicator,Pressable,ScrollView,StyleSheet,Text,View} from "react-native";
 import {MobileApiError,type MobileApiClient,type MobileCustomer,type MobileCustomerDetail} from "../api-client";
@@ -158,6 +159,7 @@ export function CustomersScreen({api,businessId,branchId,role,currencyCode,timez
           </>:canEdit?<Button variant="gold" accessibilityLabel="Edit customer contact" onPress={()=>setEdit({name:detail.customer.name,phone:detail.customer.phone??"",email:detail.customer.email??"",expectedUpdatedAt:detail.customer.updatedAt})}>Edit contact</Button>:null}
           <Button variant="secondary" size="compact" disabled={saving} accessibilityLabel="Reload customer details" onPress={()=>void openCustomer(selected)}>Reload details</Button>
           {!edit?<CustomerFinancePanel key={detail.customer.id} api={api} customer={detail.customer} businessId={businessId} branchId={branchId} role={role} currencyCode={currencyCode} online={online} onReceipt={onReceipt} onFeedback={onFeedback} onRefresh={async()=>{await Promise.all([openCustomer(detail.customer.id),reload()]);}}/>:null}
+ <AccountObligationSummary obligations={detail.obligations} currencyCode={currencyCode} role={role} online={online}/>
           <Text style={styles.sectionTitle}>Credit obligations</Text>
           {detail.obligations.length===0?<Text style={styles.muted}>No credit obligations.</Text>:detail.obligations.map(item=><View key={item.id} style={styles.row}><View style={styles.flex}><Text style={styles.rowTitle}>Due {displaySaleDate(item.dueAt,timezone)}</Text><Text style={styles.muted}>Original {formatMoney(item.originalMinor,currencyCode)}</Text></View><Text style={styles.rowTitle}>{formatMoney(item.openMinor,currencyCode)}</Text></View>)}
           <Text style={styles.sectionTitle}>Recent account activity</Text>
