@@ -43,6 +43,10 @@ export interface MerchantBillingPayment {
   provider: string;
   method: string;
   amountMinor: number;
+  /** Completed refund total and net recorded collections for this payment. */
+  refundedMinor: number;
+  netCollectedMinor: number;
+  pendingRefundCount: number;
   currencyCode: string;
   receivedAt: string;
   reconciledAt: string | null;
@@ -81,6 +85,10 @@ export function validMerchantBillingOverview(value:unknown,businessId:string):va
   i.outstandingMinor===(["OPEN","PARTIALLY_PAID"].includes(i.status)?i.totalMinor-i.amountPaidMinor:0)&&
   date(i.issuedAt)&&date(i.dueAt)&&date(i.periodStart)&&date(i.periodEnd)&&Date.parse(i.periodEnd)>Date.parse(i.periodStart)))return false;
  if(!o.payments.every(p=>p&&text(p.id)&&text(p.invoiceNumber)&&text(p.method)&&text(p.provider)&&currency(p.currencyCode)&&amount(p.amountMinor)&&
-  ["PENDING","SUCCEEDED","FAILED","REVERSED","REFUNDED","PARTIALLY_REFUNDED"].includes(p.status)&&date(p.receivedAt)&&optionalDate(p.reconciledAt)))return false;
+  ["PENDING","SUCCEEDED","FAILED","REVERSED","REFUNDED","PARTIALLY_REFUNDED"].includes(p.status)&&date(p.receivedAt)&&optionalDate(p.reconciledAt)&&
+  amount(p.refundedMinor)&&amount(p.netCollectedMinor)&&amount(p.pendingRefundCount)&&p.refundedMinor<=p.amountMinor&&
+  (p.status==="SUCCEEDED"?p.refundedMinor===0&&p.netCollectedMinor===p.amountMinor:
+   p.status==="PARTIALLY_REFUNDED"?p.refundedMinor>0&&p.refundedMinor<p.amountMinor&&p.netCollectedMinor===p.amountMinor-p.refundedMinor:
+   p.status==="REFUNDED"?p.refundedMinor===p.amountMinor&&p.netCollectedMinor===0:p.refundedMinor===0&&p.netCollectedMinor===0)))return false;
  return new Set(o.invoices.map(i=>i.id)).size===o.invoices.length&&new Set(o.payments.map(p=>p.id)).size===o.payments.length;
 }
