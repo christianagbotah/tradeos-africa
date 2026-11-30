@@ -1,6 +1,6 @@
 import {describe,expect,it} from "vitest";
 import {validBriefing,formatBriefingEvidence} from "./business-briefing";
-const fixture={businessId:"business",branchId:"branch",currencyCode:"GHS",range:"today",engine:"DETERMINISTIC_HEALTH_V1",generatedAt:"2026-11-30T10:00:01.000Z",period:{timezone:"Africa/Accra",from:"2026-11-30T00:00:00.000Z",to:"2026-11-30T10:00:00.000Z"},dataQuality:"LIMITED",dataQualityMessage:"Early indications",health:{headline:"Recorded activity",confidence:"LOW"},metrics:{netRevenueMinor:2000,operatingProfitMinor:-100,cashBalanceMinor:1000,receivablesMinor:0,netCashMovementMinor:100,payablesMinor:500,salesCount:2,returnCount:0},actions:[],inventorySnapshotAligned:true};
+const fixture={businessId:"business",branchId:"branch",currencyCode:"GHS",range:"today",engine:"DETERMINISTIC_HEALTH_V1",generatedAt:"2026-11-30T10:00:01.000Z",period:{timezone:"Africa/Accra",from:"2026-11-30T00:00:00.000Z",to:"2026-11-30T10:00:00.000Z"},dataQuality:"LIMITED",dataQualityMessage:"Early indications",health:{headline:"Recorded activity",confidence:"LOW",status:"WATCH",score:45},metrics:{netRevenueMinor:2000,grossProfitMinor:800,expenseMinor:900,operatingProfitMinor:-100,cashBalanceMinor:1000,receivablesMinor:0,netCashMovementMinor:100,payablesMinor:500,salesCount:2,returnCount:0},actions:[],signals:[],inventorySnapshotAt:"2026-11-30T10:00:00.000Z",inventorySnapshotAligned:true};
 const valid=(v:unknown)=>validBriefing(v,"business","branch","GHS","today");
 describe("Native briefing boundary",()=>{
  it("accepts canonical deterministic branch report",()=>expect(valid(fixture)).toBe(true));
@@ -11,16 +11,21 @@ describe("Native briefing boundary",()=>{
 
 describe("Native briefing evidence and activity",()=>{
  const evidence={key:"profit",label:"Operating profit",unit:"MINOR" as const,value:-100};
- const action={code:"loss",title:"Review profit",reason:"Recorded loss",action:"Review prices",priority:"HIGH",evidence:[evidence]};
+ const action={code:"loss",title:"Review profit",reason:"Recorded loss",action:"Review prices",priority:"HIGH",area:"PRICING",href:"/catalog",evidence:[evidence]};
  it("accepts canonical supporting evidence and rejects invalid evidence or duplicate identities",()=>{
   expect(valid({...fixture,actions:[action]})).toBe(true);
-  for(const patch of [{priority:"UNKNOWN"},{evidence:null},{evidence:[{...evidence,value:NaN}]},{evidence:[{...evidence,value:1.2}]},{evidence:[{...evidence,unit:"DOLLARS"}]},{evidence:[evidence,evidence]}])expect(valid({...fixture,actions:[{...action,...patch}]})).toBe(false);
+  for(const patch of [{priority:"UNKNOWN"},{href:"//external.invalid"},{href:"/\\external.invalid"},{href:"/settings"},{area:"UNKNOWN"},{evidence:null},{evidence:[{...evidence,value:NaN}]},{evidence:[{...evidence,value:1.2}]},{evidence:[{...evidence,unit:"DOLLARS"}]},{evidence:[evidence,evidence]}])expect(valid({...fixture,actions:[{...action,...patch}]})).toBe(false);
   expect(valid({...fixture,actions:[action,action]})).toBe(false);
   expect(valid({...fixture,metrics:{...fixture.metrics,salesCount:-1}})).toBe(false);
   expect(valid({...fixture,metrics:{...fixture.metrics,payablesMinor:Infinity}})).toBe(false);
+  expect(valid({...fixture,health:{...fixture.health,score:101}})).toBe(false);
+  expect(valid({...fixture,signals:[{code:"x",severity:"UNKNOWN",title:"x",message:"x",evidence:[]}]})).toBe(false);
+  expect(valid({...fixture,dataQuality:"INSUFFICIENT",health:{...fixture.health,status:"INSUFFICIENT_DATA",score:null},actions:[],signals:[]})).toBe(true);
  });
  it("formats canonical evidence units without converting percentages twice",()=>{
-  expect(formatBriefingEvidence(evidence,"GHS")).toBe("-₵1.00");
+  expect(formatBriefingEvidence(evidence,"GHS")).toBe("₵ -1.00");
+  expect(formatBriefingEvidence({...evidence,value:1234},"UGX")).toBe("USh 1,234");
+  expect(formatBriefingEvidence({...evidence,value:1234},"TND")).toBe("DT 1.234");
   expect(formatBriefingEvidence({...evidence,unit:"PERCENT",value:12.5},"GHS")).toBe("12.5%");
   expect(formatBriefingEvidence({...evidence,unit:"MONTHS",value:2.5},"GHS")).toBe("2.5 months");
   expect(formatBriefingEvidence({...evidence,unit:"RATIO",value:1.25},"GHS")).toBe("1.25×");

@@ -1,11 +1,10 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {ActivityIndicator,StyleSheet,Text,View} from "react-native";
-import type {BusinessBriefing,BusinessBriefingRange} from "@tradeos/contracts";
+import {formatMoney,type BusinessBriefing,type BusinessBriefingRange} from "@tradeos/contracts";
 import type {MobileApiClient} from "../api-client";
 import {Card} from "../components/Card";
 import {Button} from "../components/Button";
 import {Banner} from "../components/Banner";
-import {formatMoney} from "../lib/format";
 import {colors,spacing,typography} from "../theme";
 import {validBriefing,BRIEFING_RANGES,formatBriefingEvidence} from "../business-briefing";
 
