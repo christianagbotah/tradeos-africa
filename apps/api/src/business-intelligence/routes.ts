@@ -140,7 +140,7 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
 
 
 
-  app.get<{ Querystring: Query & { horizonDays?: string } }>(
+  app.get<{ Querystring: Query & { horizonDays?: string;itemId?:string } }>(
     "/v1/intelligence/inventory", async (request, reply) => {
       try {
         const auth = await authenticateAccessToken(pool, request.headers.authorization);
@@ -152,8 +152,9 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
         if (selected !== "7" && selected !== "14" && selected !== "30") {
           throw new InventoryIntelligenceError("horizonDays must be 7, 14 or 30");
         }
-        return await loadInventoryIntelligence(pool, businessId, branchId,
-          Number(selected) as InventoryPlanningHorizon);
+        const itemId=request.query.itemId===undefined?null:validUuid(request.query.itemId,"itemId");
+        return reply.header("Cache-Control","private, no-store, max-age=0").send(await loadInventoryIntelligence(pool, businessId, branchId,
+          Number(selected) as InventoryPlanningHorizon,new Date(),itemId));
       } catch (error) {
         return sendBusinessIntelligenceError(request, reply, error, "INVENTORY_ADVISORY_FAILED");
       }

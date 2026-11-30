@@ -313,7 +313,7 @@ function MobileWorkspace() {
               ) : null}
               {(activeScreen==="catalog"||activeScreen==="inventory")&&ready ? (
                 <CatalogStockScreen key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role+":"+activeScreen}
-                  mode={activeScreen} api={api} businessId={ready.business.id} branchId={ready.branch.id}
+                  mode={activeScreen} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id}
                   currencyCode={ready.business.currencyCode} role={ready.membership.role} online={snapshot.online===true}
                   queueVersion={ready.queue.pending+":"+ready.queue.failed} onBack={()=>setScreen("more")}
                   onFeedback={setFeedback} onAdjustment={recordStockAdjustment} onCatalogChanged={()=>{void refreshCommerce();}}/>

@@ -148,6 +148,20 @@ describe("evidence-based inventory intelligence", () => {
     });
   });
 
+  it("loads only the requested tracked item independently of the catalog scan and refuses foreign items",async()=>{
+    const a=await createOwner("entity-a"),b=await createOwner("entity-b");
+    const selected=await item(a,"Z - Selected");await move(a,selected,"OPENING_BALANCE",20,100);
+    const foreign=await item(b,"Foreign item");
+    await pool.query("INSERT INTO catalog_items(business_id,name,kind,stock_unit_code,track_stock) SELECT $1,'A - '||n,'PRODUCT','piece',true FROM generate_series(1,1001) n",[a.businessId]);
+    const response=await app.inject({method:"GET",url:url(a)+"&itemId="+selected,headers:a.headers});
+    expect(response.statusCode,response.body).toBe(200);
+    expect(response.headers["cache-control"]).toContain("no-store");
+    expect(response.json()).toMatchObject({evaluatedItemCount:1,truncated:false,items:[{itemId:selected,available:20}]});
+    expect((await app.inject({method:"GET",url:url(a)+"&itemId="+foreign,headers:a.headers})).statusCode).toBe(404);
+    expect((await app.inject({method:"GET",url:url(a)+"&itemId=bad",headers:a.headers})).statusCode).toBe(400);
+    await pool.query("UPDATE catalog_items SET is_active=false WHERE id=$1",[selected]);
+    expect((await app.inject({method:"GET",url:url(a)+"&itemId="+selected,headers:a.headers})).statusCode).toBe(404);
+  });
   it("never recommends reorder quantities from too little stock history", async () => {
     const owner = await createOwner("lowdata");
     const id = await item(owner, "Recently stocked");
