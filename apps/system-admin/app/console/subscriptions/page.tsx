@@ -83,7 +83,8 @@ function tone(status:string):"positive"|"warning"|"danger"|"neutral" { if(status
 function formatDate(value:string|null){return value?new Date(value).toLocaleDateString():"—";}
 
 type PeriodEvidence={status:string;invoiceId:string|null;invoiceNumber:string|null;total:string|null;netCollected:string|null};
-type RenewalEvidence={subscriptionId:string;checkedAt:string;currentPeriodStart:string|null;currentPeriodEnd:string|null;nextPeriodEnd:string|null;decision:string;current:PeriodEvidence;next:PeriodEvidence;draftContext?:DraftContext|null};
+type RenewalEvidence={subscriptionId:string;checkedAt:string;currentPeriodStart:string|null;currentPeriodEnd:string|null;nextPeriodEnd:string|null;decision:string;current:PeriodEvidence;next:PeriodEvidence;draftContext?:DraftContext|null;renewalContext?:RenewalContext|null};
+type RenewalContext={subscriptionVersion:string;planVersion:string;currentInvoiceId:string;nextInvoiceId:string;currentInvoiceVersion:string;nextInvoiceVersion:string};
 function RenewalReview({id,close}:{id:string;close:()=>void}){
  const {data,loading,error,reload}=useAdminResource<RenewalEvidence>("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/renewal-review");
  const review=!loading&&!error&&data?.subscriptionId===id?data:null;
@@ -100,7 +101,30 @@ function RenewalReview({id,close}:{id:string;close:()=>void}){
     {p.evidence.total&&<p>Invoice total {p.evidence.total}</p>}{p.evidence.netCollected&&<p>Reconciled net collections {p.evidence.netCollected}</p>}
    </article>)}</div>
    {review.decision==="NEXT_INVOICE_REQUIRED"&&review.draftContext&&(preparing?<DraftPreparation key={review.draftContext.subscriptionVersion+review.draftContext.planVersion} row={review.draftContext} periodKind="NEXT" close={()=>setPreparing(false)} onPrepared={()=>{setPreparing(false);void reload();}}/>:<button className="admin-secondary-button" type="button" onClick={()=>setPreparing(true)}>Prepare next-period draft</button>)}
+   {review.decision==="SETTLED_RENEWAL_REVIEW"&&review.renewalContext&&<RenewalActivation key={JSON.stringify(review.renewalContext)} id={id} context={review.renewalContext} nextEnd={review.nextPeriodEnd} onRenewed={()=>void reload()}/>}
    <small>Evidence checked {new Date(review.checkedAt).toLocaleString()}. Settlement evidence is not authorization to extend access.</small>
   </>}
  </Section>;
+}
+
+function RenewalActivation({id,context,nextEnd,onRenewed}:{id:string;context:RenewalContext;nextEnd:string|null;onRenewed:()=>void}){
+ const {apiFetch}=usePlatformAdminSession();
+ const [reason,setReason]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ async function renew(){
+  if(busy||!confirmed||!reason.trim())return;
+  setBusy(true);setError("");
+  try{
+   const response=await apiFetch("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/renew",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...context,confirmed,reason})});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok||result.subscriptionId!==id||result.status!=="ACTIVE")throw new Error(result.message??"Renewal could not be confirmed.");
+   onRenewed();
+  }catch(e){setError(e instanceof Error?e.message:"Renewal could not be confirmed.");}finally{setBusy(false);}
+ }
+ return <form className="admin-billing-card" onSubmit={e=>{e.preventDefault();void renew();}}>
+  <strong>Confirm settled renewal</strong><p>Both periods have reconciled settlement and the next invoice has independent approval. Renew through {nextEnd?.slice(0,10)} (UTC). This changes the subscription period only, not its plan or payments.</p>
+  <label>Review reason<input className="admin-field__input" required value={reason} maxLength={500} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
+  <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> Confirm the reviewed renewal. Later refunds require a separate standing review.</label>
+  {error&&<Banner tone="danger" title="Renewal not confirmed">{error}</Banner>}
+  <button className="admin-primary-button" type="submit" disabled={busy||!confirmed||!reason.trim()}>{busy?"Renewing…":"Activate settled period"}</button>
+ </form>;
 }

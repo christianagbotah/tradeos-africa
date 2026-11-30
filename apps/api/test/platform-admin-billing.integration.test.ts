@@ -276,12 +276,29 @@ describe("System Admin SaaS billing ledger", () => {
     expect(issued.statusCode,issued.body).toBe(200);
     expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNSETTLED"}});
     const paid=await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:next,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-next",providerTransactionReference:"renewal-next",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
-    expect(await inspect()).toMatchObject({decision:"SETTLED_RENEWAL_REVIEW",current:{status:"SETTLED"},next:{status:"SETTLED"}});
+    const settled=await inspect();
+    expect(settled).toMatchObject({decision:"SETTLED_RENEWAL_REVIEW",current:{status:"SETTLED"},next:{status:"SETTLED"}});
+    const renewalUrl=`/api/admin/billing/subscriptions/${fixture.subscriptionId}/renew`;
+    const renew=(context:Record<string,unknown>,who=cookie,confirmed=true)=>app.inject({method:"POST",url:renewalUrl,headers:jsonHeaders(who),payload:{...context,confirmed,reason:"Activate fully reconciled successor"}});
+    expect(settled.renewalContext).toMatchObject({currentInvoiceId:fixture.invoiceId,nextInvoiceId:next});
+    expect((await renew(settled.renewalContext,cookie,false)).statusCode).toBe(400);
     await recordProviderRefund(pool,{businessId:fixture.businessId,paymentId:paid.id,amountMinor:500,currencyCode:"GHS",provider:"TESTPAY",providerEventReference:"renewal-refund",providerRefundReference:"renewal-refund",status:"SUCCEEDED",completedAt:new Date().toISOString()});
     expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNSETTLED"}});
     const support=await adminCookieFor("renewal-support@tradeos.test","SUPPORT");
     expect((await app.inject({method:"GET",url,headers:cookieHeader(support)})).statusCode).toBe(403);
+    expect((await renew(settled.renewalContext,support)).statusCode).toBe(403);
+    expect((await renew(settled.renewalContext)).statusCode).toBe(409);
     expect((await pool.query("SELECT current_period_ends_at<=now() AS not_renewed FROM business_subscriptions WHERE id=$1",[fixture.subscriptionId])).rows[0].not_renewed).toBe(true);
+    await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:next,amountMinor:500,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-topup",providerTransactionReference:"renewal-topup",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
+    expect((await renew(settled.renewalContext)).statusCode).toBe(409);
+    const fresh=await inspect();
+    expect(fresh.decision).toBe("SETTLED_RENEWAL_REVIEW");
+    const outcomes=await Promise.all([renew(fresh.renewalContext),renew(fresh.renewalContext)]);
+    expect(outcomes.map(r=>r.statusCode),outcomes.map(r=>r.body).join("\n")).toEqual([200,200]);
+    expect(outcomes.map(r=>r.json().applied).sort()).toEqual([false,true]);
+    expect((await pool.query("SELECT s.current_period_starts_at=i.period_start AND s.current_period_ends_at=i.period_end AS exact,s.status FROM business_subscriptions s JOIN subscription_invoices i ON i.subscription_id=s.id WHERE s.id=$1 AND i.id=$2",[fixture.subscriptionId,next])).rows[0]).toEqual({exact:true,status:"ACTIVE"});
+    expect(await count("subscription_payments")).toBe(3);
+    expect((await pool.query("SELECT count(*)::int AS n FROM platform_audit_events WHERE entity_id=$1 AND event_type='SUBSCRIPTION_RENEWED_FROM_SETTLEMENT'",[fixture.subscriptionId])).rows[0].n).toBe(1);
   });
 
   it("rejects divergent provider replays instead of silently changing money", async () => {
