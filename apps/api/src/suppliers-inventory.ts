@@ -1,4 +1,4 @@
-import type { SupplierCreateInput, SupplierUpdateInput } from "@tradeos/contracts";
+import { validPurchaseReturnTotals, type SupplierCreateInput, type SupplierUpdateInput, type PurchaseReturnTotals } from "@tradeos/contracts";
 import { quantityFromUnits, quantityUnits } from "./commerce/valuation.js";
 import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
@@ -276,7 +276,22 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
         COALESCE(r.recovery,0) AS returned_recovery_minor FROM purchase_lines pl
         LEFT JOIN (SELECT purchase_line_id,SUM(purchase_quantity) AS quantity,SUM(supplier_recovery_minor) AS recovery FROM purchase_return_lines GROUP BY purchase_line_id) r ON r.purchase_line_id=pl.id
         WHERE pl.purchase_id=$1 AND pl.business_id=$2 ORDER BY pl.created_at,pl.id`,[purchase.id,businessId]);
-      const returns = await pool.query(`SELECT id,recovery_method,supplier_recovery_minor,inventory_value_removed_minor,purchase_price_variance_minor,occurred_at FROM purchase_return_cases WHERE original_purchase_id=$1 AND business_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 25`,[purchase.id,businessId]);
+      // Window aggregates cover every posted case before the display limit, in the same snapshot as the list.
+      const returns = await pool.query(`SELECT id,recovery_method,supplier_recovery_minor,inventory_value_removed_minor,purchase_price_variance_minor,occurred_at,
+        COUNT(*) OVER () AS complete_count,
+        SUM(supplier_recovery_minor) OVER () AS complete_recovery,
+        SUM(inventory_value_removed_minor) OVER () AS complete_removed,
+        SUM(purchase_price_variance_minor) OVER () AS complete_variance,
+        COUNT(*) FILTER (WHERE branch_id<>$3 OR supplier_id<>$4 OR currency_code<>$5) OVER () AS invalid_scope
+        FROM purchase_return_cases WHERE original_purchase_id=$1 AND business_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 25`,
+        [purchase.id,businessId,purchase.branch_id,purchase.supplier_id,purchase.currency_code]);
+      const r=returns.rows[0];
+      const totals:PurchaseReturnTotals={purchaseId:purchase.id,businessId,branchId:purchase.branch_id,currencyCode:purchase.currency_code,
+        count:Number(r?.complete_count??0),recoveryMinor:Number(r?.complete_recovery??0),inventoryRemovedMinor:Number(r?.complete_removed??0),
+        varianceMinor:Number(r?.complete_variance??0),receiptMinor:Number(purchase.total_minor),
+        receiptLessRecoveryMinor:Number(purchase.total_minor)-Number(r?.complete_recovery??0)};
+      const returnTotals=Number(r?.invalid_scope??0)===0&&validPurchaseReturnTotals(totals,{id:purchase.id,businessId,branchId:purchase.branch_id,currencyCode:purchase.currency_code,totalMinor:Number(purchase.total_minor)})?totals:null;
+      reply.header("Cache-Control","private, no-store, max-age=0");
       return { purchase: { id:purchase.id,businessId,branchId:purchase.branch_id,supplierId:purchase.supplier_id,supplierName:purchase.supplier_name, supplierReference:purchase.supplier_reference,
         purchaseOrderId:purchase.purchase_order_id,
         purchaseOrderNumber:purchase.purchase_order_number,
@@ -284,6 +299,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
         lines:lines.rows.map(row=>({id:row.id,itemId:row.item_id,itemName:row.item_name_snapshot,
         purchaseOrderLineId:row.purchase_order_line_id,
         purchaseUnitCode:row.purchase_unit_code,purchaseQuantity:Number(row.purchase_quantity),stockUnitCode:row.stock_unit_code,stockQuantity:Number(row.stock_quantity),unitCostMinor:Number(row.unit_cost_minor),lineCostMinor:Number(row.line_cost_minor),returnedQuantity:Number(row.returned_quantity),remainingQuantity:quantityFromUnits(quantityUnits(Number(row.purchase_quantity))-quantityUnits(Number(row.returned_quantity))),returnedRecoveryMinor:Number(row.returned_recovery_minor)})),
+        returnTotals,
         returns:returns.rows.map(row=>({id:row.id,recoveryMethod:row.recovery_method,supplierRecoveryMinor:Number(row.supplier_recovery_minor),inventoryValueRemovedMinor:Number(row.inventory_value_removed_minor),purchasePriceVarianceMinor:Number(row.purchase_price_variance_minor),occurredAt:row.occurred_at.toISOString()})) };
     } catch (error) { return sendError(request,reply,error); }
   });

@@ -35,6 +35,7 @@ describe("purchase returns", () => {
   const detail = async()=>app.inject({method:"GET",url:`/v1/purchases/${purchaseId}?businessId=${businessId}`,headers});
   const originalDetail = await detail();
   expect(originalDetail.statusCode).toBe(200);
+  expect(originalDetail.json().returnTotals).toMatchObject({count:0,recoveryMinor:0,receiptMinor:30000,receiptLessRecoveryMinor:30000});
   expect(originalDetail.json().lines[0]).toMatchObject({purchaseQuantity:2,stockQuantity:1500,returnedQuantity:0,remainingQuantity:2});
   const purchaseLineId = originalDetail.json().lines[0].id;
   const spoof = "00000000-0000-4000-8000-000000000000";
@@ -84,6 +85,7 @@ describe("purchase returns", () => {
   const second = await sync("second-return","PURCHASE_RETURN_CREATE",{...payload,lines:[{...payload.lines[0],sourceLocation:"QUARANTINE"}]});
   expect(second.status).toBe("APPLIED");
   expect(second.result).toMatchObject({supplierRecoveryMinor:7500,inventoryValueRemovedMinor:10500,purchasePriceVarianceMinor:-3000});
+  expect((await detail()).json().returnTotals).toMatchObject({count:2,recoveryMinor:15000,inventoryRemovedMinor:18000,varianceMinor:-3000,receiptMinor:30000,receiptLessRecoveryMinor:15000});
   const secondLine=(await pool.query(`SELECT * FROM purchase_return_lines WHERE return_case_id=$1`,[second.result.returnCaseId])).rows[0];
   expect(secondLine).toMatchObject({source_location:"QUARANTINE",stock_quantity:"375.00000000",supplier_recovery_minor:"7500",inventory_value_removed_minor:"10500",purchase_price_variance_minor:"-3000"});
   expect(await valuation("QUARANTINE")).toMatchObject({quantity:"0.00000000",value_minor:"0"});

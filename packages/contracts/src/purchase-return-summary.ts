@@ -15,3 +15,19 @@ export function summarizeListedPurchaseReturns(input:unknown){
  if(recoveryMinor-inventoryRemovedMinor!==varianceMinor)return null;
  return {count:seen.size,recoveryMinor,inventoryRemovedMinor,varianceMinor,possiblyTruncated:input.length===25};
 }
+
+/** Complete posted return totals, separate from the bounded history list. */
+export interface PurchaseReturnTotals {
+ purchaseId:string;businessId:string;branchId:string;currencyCode:string;
+ count:number;recoveryMinor:number;inventoryRemovedMinor:number;varianceMinor:number;
+ receiptMinor:number;receiptLessRecoveryMinor:number;
+}
+export function validPurchaseReturnTotals(input:unknown,scope:{id:string;businessId:string;branchId:string;currencyCode:string;totalMinor:number}):input is PurchaseReturnTotals{
+ if(!input||typeof input!=="object")return false;
+ const t=input as PurchaseReturnTotals;
+ return t.purchaseId===scope.id&&t.businessId===scope.businessId&&t.branchId===scope.branchId&&t.currencyCode===scope.currencyCode&&t.receiptMinor===scope.totalMinor&&
+  [t.count,t.recoveryMinor,t.inventoryRemovedMinor,t.varianceMinor,t.receiptMinor,t.receiptLessRecoveryMinor].every(Number.isSafeInteger)&&
+  t.count>=0&&t.recoveryMinor>=0&&t.inventoryRemovedMinor>=0&&t.receiptMinor>=0&&
+  t.recoveryMinor-t.inventoryRemovedMinor===t.varianceMinor&&t.receiptMinor-t.recoveryMinor===t.receiptLessRecoveryMinor&&
+  (t.count!==0||(t.recoveryMinor===0&&t.inventoryRemovedMinor===0));
+}

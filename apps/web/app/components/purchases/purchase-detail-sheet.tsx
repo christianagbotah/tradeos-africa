@@ -1,5 +1,6 @@
 "use client";
 
+import { validPurchaseReturnTotals, type PurchaseReturnTotals } from "@tradeos/contracts";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -64,6 +65,7 @@ interface PurchaseDetail {
   };
   lines: ReadonlyArray<PurchaseDetailLine>;
   returns: ReadonlyArray<PurchaseReturnCase>;
+  returnTotals?: PurchaseReturnTotals | null;
 }
 
 interface PurchaseDetailSheetProps {
@@ -230,7 +232,8 @@ function PurchaseDetailBody({
 }) {
   const { purchase, lines, returns } = detail;
   const receivedLabel = purchase.receivedAt ? new Date(purchase.receivedAt).toLocaleString() : "—";
-  const totalReturnedMinor = returns.reduce((sum, r) => sum + r.supplierRecoveryMinor, 0);
+  const totals=validPurchaseReturnTotals(detail.returnTotals,purchase)?detail.returnTotals:null;
+  const totalReturnedMinor=totals?.recoveryMinor??null;
 
   return (
     <>
@@ -276,9 +279,9 @@ function PurchaseDetailBody({
         <PurchaseStat
           label="Returned"
           icon={<IconWallet className="tos-stat__icon-tile-svg" />}
-          iconTone={totalReturnedMinor > 0 ? "warning" : "positive"}
+          iconTone={totalReturnedMinor === null ? "neutral" : totalReturnedMinor > 0 ? "warning" : "positive"}
           value={<MoneyValue minor={totalReturnedMinor} currencyCode={currency} className="tos-stat__value" />}
-          hint={returns.length > 0 ? `${returns.length} return case(s)` : "No returns"}
+          hint={totals ? `${totals.count} recorded case(s)` : "Total unverified"}
           hintTone={returns.length > 0 ? "warning" : "positive"}
         />
         <PurchaseStat
@@ -355,7 +358,7 @@ function PurchaseDetailBody({
       <div className="tos-section tos-animate-fade-in-up">
         <div className="tos-section__head">
           <h3 className="tos-section__title">Return history</h3>
-          <span className="tos-section__sub">{returns.length} case(s) · recorded history</span>
+          <span className="tos-section__sub">{returns.length} shown{totals ? ` of ${totals.count}` : ""} · recorded history</span>
         </div>
         <div className="tos-section__body">
           {returns.length === 0 ? (
