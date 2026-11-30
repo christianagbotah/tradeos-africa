@@ -4,6 +4,7 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {getPlanChangePreview} from "./billing-proration.js";
 import {listBillingAttention} from "./billing-attention.js";
 import {getTrialConversionReview,activatePaidTrial} from "./billing-trial-conversion.js";
 import {getPeriodEndReview,finalizePeriodEnd} from "./billing-period-end.js";
@@ -31,6 +32,14 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
       reply.header("Cache-Control","no-store");
       return await listBillingAttention(pool,actor,request.query.after);
     }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_ATTENTION_FAILED","Billing attention queue could not be loaded.");}
+  });
+
+  app.get<{Params:{id:string};Querystring:{targetPlanId?:unknown}}>("/api/admin/billing/subscriptions/:id/plan-change-preview",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getPlanChangePreview(pool,actor,request.params.id,request.query.targetPlanId);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_PRORATION_PREVIEW_FAILED","Plan change preview could not be loaded.");}
   });
 
   app.get("/api/admin/billing/readiness", async (request, reply) => {
