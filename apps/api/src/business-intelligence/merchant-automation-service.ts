@@ -87,8 +87,11 @@ export async function readMerchantAutomation(
     );
     runs.push(...result.rows);
   }
-  const generatedAt=new Date();
-  const windowStart=new Date(generatedAt.getTime()-30*86400000);
+  const bounds=(await tx.query<{window_start:string;window_end:string}>(`SELECT
+     (transaction_timestamp()-interval '720 hours')::text AS window_start,
+     transaction_timestamp()::text AS window_end`)).rows[0]!;
+  const generatedAt=new Date(bounds.window_end);
+  const windowStart=new Date(bounds.window_start);
   // The policy/run/task join requires exact tenant and branch and verified
   // owner approval. Manual tasks never count as automation outcomes.
   const counts=(await tx.query<{
@@ -121,7 +124,7 @@ export async function readMerchantAutomation(
     (SELECT count(*)::int FROM business_action_items WHERE business_id=$1 AND branch_id=$2 AND source_automation_run_id IS NULL AND created_at >= $4 AND created_at <= $5) AS manual,
     (SELECT percentile_cont(0.5) WITHIN GROUP(ORDER BY EXTRACT(EPOCH FROM (completed_at-created_at))/3600.0)
      FROM tasks WHERE state='DONE' AND completed_at>=created_at AND completed_at<=$5) AS median_hours
-  FROM proposal_counts pc`,[businessId,branchId,policy?.id??null,windowStart,generatedAt])).rows[0]!;
+  FROM proposal_counts pc`,[businessId,branchId,policy?.id??null,bounds.window_start,bounds.window_end])).rows[0]!;
   const effectiveness:MerchantAutomationEffectiveness={
     windowDays:30,windowStart:windowStart.toISOString(),windowEnd:generatedAt.toISOString(),
     proposals:counts.proposals,approved:counts.approved,rejected:counts.rejected,pending:counts.pending,canceled:counts.canceled,other:counts.other,
