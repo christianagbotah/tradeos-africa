@@ -25,6 +25,7 @@ import {
   revokeOwnAdminSession,
   updateAdminProfile,
 } from "./profile-service.js";
+import {getTenantSyncDiagnostics} from "./tenant-sync-diagnostics.js";
 import { changeTenantStatus, getTenant360 } from "./tenant-service.js";
 import {
   createPlan,
@@ -229,6 +230,18 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
       return { tenants: await listAdminTenants(pool) };
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_TENANTS_FAILED", "Tenants could not be loaded.");
+    }
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/tenants/:id/sync-diagnostics",async(request,reply)=>{
+    reply.header("Cache-Control","no-store");
+    try{
+      const actor=await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      return await getTenantSyncDiagnostics(pool,actor,request.params.id);
+    }catch(error){
+      if(error instanceof PlatformAdminError)return reply.code(error.statusCode).send({error:error.code,message:error.message});
+      request.log.error({event:"ADMIN_SYNC_DIAGNOSTICS_FAILED"});
+      return reply.code(503).send({error:"ADMIN_SYNC_DIAGNOSTICS_UNAVAILABLE",message:"Tenant sync diagnostics unavailable."});
     }
   });
 

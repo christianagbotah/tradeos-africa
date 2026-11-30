@@ -90,6 +90,35 @@ describe("platform administrator tenant 360 and lifecycle", () => {
     expect(JSON.stringify(tenant)).not.toMatch(/password_hash|session_token|access_token|refresh_token/i);
   });
 
+  it("exposes aggregate scoped sync diagnostics without payloads or replay permissions",async()=>{
+    await seedAdmin("sync-support@tradeos.test","SUPPORT");
+    await seedAdmin("sync-billing@tradeos.test","BILLING");
+    const id=await seedTenant360();
+    const branch=(await pool.query<{id:string}>("SELECT id FROM branches WHERE business_id=$1 AND code='MAIN'",[id])).rows[0]!.id;
+    const other=(await pool.query<{id:string}>(`INSERT INTO businesses(name,business_type,country_code,currency_code,timezone,status)
+      VALUES('Other tenant','RETAIL','GH','GHS','Africa/Accra','ACTIVE') RETURNING id`)).rows[0]!.id;
+    const foreign=(await pool.query<{id:string}>(`INSERT INTO branches(business_id,name,code,timezone,is_active)
+      VALUES($1,'PRIVATE_FOREIGN_BRANCH','OTHER','Africa/Accra',true) RETURNING id`,[other])).rows[0]!.id;
+    await pool.query(`INSERT INTO sync_mutations(business_id,branch_id,client_id,client_mutation_id,mutation_type,request_payload,status,received_at)
+      VALUES($1,$2,'PRIVATE_DEVICE','PRIVATE_ID_A','SALE_CREATE','{"secret":"NEVER_EXPOSE"}','RECEIVED',now()-interval '2 days'),
+       ($1,$2,'PRIVATE_DEVICE','PRIVATE_ID_B','SALE_CREATE','{}','APPLIED',now()-interval '1 hour'),
+       ($1,$2,'PRIVATE_DEVICE','PRIVATE_ID_C','SALE_CREATE','{}','REJECTED',now()-interval '1 hour'),
+       ($1,$4,'PRIVATE_DEVICE','PRIVATE_ID_D','SALE_CREATE','{}','RECEIVED',now()),
+       ($3,$4,'PRIVATE_DEVICE','PRIVATE_ID_E','SALE_CREATE','{}','RECEIVED',now())`,[id,branch,other,foreign]);
+    const cookie=adminCookie((await adminLogin("sync-support@tradeos.test","support-device")).headers);
+    const billing=adminCookie((await adminLogin("sync-billing@tradeos.test","billing-device")).headers);
+    const url=`/api/admin/tenants/${id}/sync-diagnostics`;
+    const before=(await pool.query("SELECT to_jsonb(m) AS data FROM sync_mutations m ORDER BY id")).rows;
+    const result=await app.inject({method:"GET",url,headers:cookieHeader(cookie)});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json()).toMatchObject({businessId:id,canReplay:false,receipts:{receivedAwaitingReview:2,appliedReceiptsLast24h:1,rejectedReceiptsLast24h:1},devices:{active:2,syncedLast24h:2}});
+    expect(result.json().branchGroups).toEqual(expect.arrayContaining([expect.objectContaining({branchId:branch,receivedAwaitingReview:1}),expect.objectContaining({scope:"SCOPE_REVIEW",branchId:null,branchName:null,receivedAwaitingReview:1})]));
+    for(const secret of ["PRIVATE_DEVICE","PRIVATE_ID","NEVER_EXPOSE","PRIVATE_FOREIGN_BRANCH",other,foreign])expect(result.body).not.toContain(secret);
+    expect((await app.inject({method:"GET",url,headers:cookieHeader(billing)})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url})).statusCode).toBe(401);
+    expect((await pool.query("SELECT to_jsonb(m) AS data FROM sync_mutations m ORDER BY id")).rows).toEqual(before);
+  });
+
   it.each(["OPERATIONS", "PLATFORM_ADMIN", "SUPER_ADMIN"] as const)("allows %s to suspend and reactivate with audited before/after state", async (role) => {
     await seedAdmin(`${role.toLowerCase()}@tradeos.test`, role);
     const businessId = await seedTenant360();

@@ -289,6 +289,7 @@ export default function Tenant360Page() {
                     {tenant.devices.length === 0 ? <p className="admin-section__sub">No registered devices.</p> : null}
                   </div>
                 </Section>
+                {adminUser&&["SUPER_ADMIN","PLATFORM_ADMIN","OPERATIONS","SUPPORT"].includes(adminUser.role)&&<TenantSyncDiagnostics key={tenant.id} businessId={tenant.id}/>}
               </section>
 
               <section id="tenant-activity">
@@ -358,4 +359,28 @@ function humanize(value: string): string {
 }
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "Not available";
+}
+
+type ReceiptCounts={receivedAwaitingReview:number;oldestReceivedAt:string|null;appliedReceiptsLast24h:number;rejectedReceiptsLast24h:number;futureTimestampReceipts:number};
+type TenantSyncEvidence={businessId:string;checkedAt:string;receipts:ReceiptCounts;devices:{active:number;seenLast15m:number;syncedLast24h:number;neverSynced:number};branchGroups:(ReceiptCounts&{scope:string;branchId:string|null;branchName:string|null})[];branchGroupsLimited:boolean;canReplay:false;notice:string};
+function TenantSyncDiagnostics({businessId}:{businessId:string}){
+ const {data,loading,error,reload}=useAdminResource<TenantSyncEvidence>("/api/admin/tenants/"+encodeURIComponent(businessId)+"/sync-diagnostics");
+ const review=!loading&&!error&&data?.businessId===businessId&&data.canReplay===false?data:null;
+ return <Section title="Server sync diagnostics" sub="Operational counts only — no transaction details or replay access." padded>
+  <button type="button" className="admin-secondary-button" onClick={()=>void reload()}>Refresh diagnostics</button>
+  {loading?<p role="status">Checking recorded receipt status…</p>:!review?<Banner tone="warning" title="Diagnostics unavailable">{error??"No verified diagnostic evidence."}</Banner>:<>
+   <div className="admin-billing-grid">
+    <article className="admin-billing-card"><strong>{review.receipts.receivedAwaitingReview}</strong><small>Server receipts awaiting review (all time)</small>{review.receipts.oldestReceivedAt&&<p>Oldest {formatDate(review.receipts.oldestReceivedAt)}</p>}</article>
+    <article className="admin-billing-card"><strong>{review.receipts.appliedReceiptsLast24h}</strong><small>Receipts from last 24h, currently applied</small></article>
+    <article className="admin-billing-card"><strong>{review.receipts.rejectedReceiptsLast24h}</strong><small>Receipts from last 24h, currently rejected</small></article>
+    <article className="admin-billing-card"><strong>{review.devices.syncedLast24h} / {review.devices.active}</strong><small>Active registered devices with sync timestamp in last 24h</small><p>{review.devices.neverSynced} never synced · {review.devices.seenLast15m} seen in last 15m</p></article>
+   </div>
+   {review.receipts.futureTimestampReceipts>0&&<Banner tone="warning" title="Timestamp review">{review.receipts.futureTimestampReceipts} receipts have future server timestamps; investigate before relying on time-window counts.</Banner>}
+   <div className="admin-tenant-stack">{review.branchGroups.map(g=><article className="admin-tenant-row" key={g.scope+":"+(g.branchId??"none")}>
+    <div><strong>{g.branchName??(g.scope==="SCOPE_REVIEW"?"Branch scope requires review":"Unassigned branch")}</strong><span>{g.receivedAwaitingReview} awaiting review · {g.appliedReceiptsLast24h} applied · {g.rejectedReceiptsLast24h} rejected (24h)</span>{g.oldestReceivedAt&&<small>Oldest awaiting review {formatDate(g.oldestReceivedAt)}</small>}</div>
+   </article>)}</div>
+   {review.branchGroupsLimited&&<p>Showing 50 branch groups, prioritizing receipts awaiting review. Tenant totals include all groups.</p>}
+   <p className="admin-section__sub">{review.notice} Checked {formatDate(review.checkedAt)}.</p>
+  </>}
+ </Section>;
 }
