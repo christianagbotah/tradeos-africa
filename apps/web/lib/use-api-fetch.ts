@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useWorkspace } from "../app/components/workspace/use-workspace";
 import { getOfflineQueue, MUTATION_INVALIDATION_EVENT } from "./offline-sync";
 import { readApiErrorMessage } from "./auth-fetch";
@@ -26,15 +26,22 @@ export function useApiFetch<T>(
   path: string | null,
   options?: { method?: string; body?: unknown; reconcile?: (incoming: T) => T },
 ): ApiFetchResult<T> {
-  const { session } = useWorkspace();
+  const { session, account, role } = useWorkspace();
   // A mutation can complete while an older GET is in flight. Each successful
   // read passes through the current reconciliation rule before it reaches UI.
   const reconcileRef = useRef(options?.reconcile);
   reconcileRef.current = options?.reconcile;
-  const contextKey = session
-    ? session.businessId + ":" + session.branchId + ":" + (path ?? "")
-    : null;
-  const [sourceKey, setSourceKey] = useState<string | null>(contextKey);
+  // An opaque identity marker, never a serialized credential/cache key.
+  // Same branch + different account, role, device, staff or login is a new
+  // scope. Do not show a previous account's data while identity is loading.
+  const scope = useMemo(() => session && account && path ? {} : null, [
+    account?.id, role, session?.businessId, session?.branchId,
+    session?.clientId, session?.staffId, session?.accessToken, session?.refreshToken,
+    path,
+  ]);
+  const currentScope = useRef(scope);
+  currentScope.current = scope;
+  const [sourceScope, setSourceScope] = useState(scope);
   const [state, setState] = useState<ApiFetchState<T>>({ data: null, loading: true, error: null });
   const [nonce, setNonce] = useState(0);
 
@@ -50,16 +57,16 @@ export function useApiFetch<T>(
   },[session?.businessId,options?.method,refetch]);
 
   useEffect(() => {
-    setSourceKey(contextKey);
-    if (!path || !session) {
+    setSourceScope(scope);
+    if (!path || !session || !scope) {
       setState({ data: null, loading: false, error: null });
       return;
     }
     let cancelled = false;
     const requestGeneration = ++generation.current;
-    const stale = () => cancelled || generation.current !== requestGeneration;
+    const stale = () => cancelled || generation.current !== requestGeneration || currentScope.current !== scope;
     setState((prev) => ({
-      data: sourceKey === contextKey ? prev.data : null,
+      data: sourceScope === scope ? prev.data : null,
       loading: true,
       error: null,
     }));
@@ -95,23 +102,27 @@ export function useApiFetch<T>(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, contextKey, session, nonce, options?.method, JSON.stringify(options?.body)]);
+  }, [path, scope, session, nonce, options?.method, JSON.stringify(options?.body)]);
 
   const setData = useCallback<Dispatch<SetStateAction<T | null>>>((update) => {
-    setState((prev) => ({
-      ...prev,
-      data: typeof update === "function"
-        ? (update as (value: T | null) => T | null)(prev.data)
-        : update,
-      loading: false,
-      error: null,
-    }));
-  }, []);
+    if (!scope || currentScope.current !== scope) return;
+    setState((prev) => {
+      if (currentScope.current !== scope) return prev;
+      return {
+        ...prev,
+        data: typeof update === "function"
+          ? (update as (value: T | null) => T | null)(prev.data)
+          : update,
+        loading: false,
+        error: null,
+      };
+    });
+  }, [scope]);
 
   // Hide a previous tenant/branch's data synchronously on a context switch,
   // before the effect starts the new read.
   return {
-    ...(sourceKey === contextKey
+    ...(scope && sourceScope === scope
       ? state
       : { data: null, loading: Boolean(path && session), error: null }),
     refetch,
