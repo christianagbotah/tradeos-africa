@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { useWorkspace } from "../workspace/use-workspace";
+import { PurchaseReturnInsight } from "./purchase-return-insight";
 import { MoneyValue } from "../business/money-value";
 import { StatePanel } from "../ui/state-panel";
 import { Button } from "../ui/button";
@@ -289,6 +290,7 @@ function PurchaseDetailBody({
         />
       </div>
 
+      <PurchaseReturnInsight detail={detail}/>
       {/* Purchase summary kv */}
       <div className="tos-section tos-animate-fade-in-up">
         <div className="tos-section__head">
