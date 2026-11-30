@@ -1,4 +1,5 @@
 "use client";
+import {formatAdminMoney as minorMoney} from "../../../components/admin-money";
 import { useActionFeedbackMessages } from "../../../components/action-feedback";
 
 import Link from "next/link";
@@ -357,7 +358,4 @@ function humanize(value: string): string {
 }
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "Not available";
-}
-function minorMoney(value: number | null, currency: string): string {
-  return value === null ? "Not available" : `${currency} ${(value / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }

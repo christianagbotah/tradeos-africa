@@ -64,6 +64,12 @@ describe("merchant subscription and billing visibility",()=>{
     const b=await owner("second");
     const aInvoice=await addInvoice(a);
     await addInvoice(b,40000);
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+      SELECT business_id,subscription_id,'INTERNAL-DRAFT','GHS',5000,5000,'DRAFT',period_end,period_end+interval '1 month',period_end+interval '7 days'
+      FROM subscription_invoices WHERE id=$1`,[aInvoice.invoiceId]);
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+      SELECT business_id,subscription_id,'DRAFT-VOID-TEST','GHS',5000,5000,'VOID',period_end,period_end+interval '1 month',period_end+interval '7 days'
+      FROM subscription_invoices WHERE id=$1`,[aInvoice.invoiceId]);
     const before=await pool.query("SELECT COUNT(*)::int AS n FROM subscription_payments");
     const res=await app.inject({method:"GET",url:path(a),headers:a.headers});
     expect(res.statusCode,res.body).toBe(200);
@@ -76,6 +82,7 @@ describe("merchant subscription and billing visibility",()=>{
       payments:[{amountMinor:3000,status:"SUCCEEDED",provider:"TESTPAY",method:"MOMO"}],
       invoiceHistoryLimited:false,paymentHistoryLimited:false,
     });
+    expect(res.json().invoices).toHaveLength(1);
     expect(res.json().notice).toMatch(/not enabled yet/i);
     expect(JSON.stringify(res.json())).not.toContain(b.businessId);
     expect(res.json().payments[0]).not.toHaveProperty("providerTransactionReference");

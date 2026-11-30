@@ -4,6 +4,10 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {activateSettledRenewal} from "./billing-renewal-activate.js";
+import {getRenewalReview} from "./billing-renewal-review.js";
+import {getBillingDraftReview,decideBillingDraft} from "./billing-draft-review.js";
+import {prepareBillingDraft} from "./billing-draft.js";
 import { listBillingReadiness } from "./billing-readiness.js";
 
 const ADMIN_COOKIE = "__Host-tradeos_admin_session";
@@ -26,6 +30,43 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
     } catch (error) {
       return sendBillingError(request, reply, error, "ADMIN_BILLING_REVIEW_FAILED", "Billing readiness could not be loaded.");
     }
+  });
+
+  app.post<{Params:{id:string};Body:Parameters<typeof prepareBillingDraft>[3]}>("/api/admin/billing/subscriptions/:id/draft",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      const result=await prepareBillingDraft(pool,actor,request.params.id,request.body??{});
+      return reply.code(result.created?201:200).send(result);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_DRAFT_FAILED","Invoice draft could not be prepared.");}
+  });
+
+  app.post<{Params:{id:string};Body:Parameters<typeof activateSettledRenewal>[3]}>("/api/admin/billing/subscriptions/:id/renew",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      return await activateSettledRenewal(pool,actor,request.params.id,request.body??{});
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_RENEWAL_FAILED","Renewal could not be confirmed.");}
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/billing/subscriptions/:id/renewal-review",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getRenewalReview(pool,actor,request.params.id);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_RENEWAL_REVIEW_FAILED","Renewal review could not be loaded.");}
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/billing/invoices/:id/draft-review",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getBillingDraftReview(pool,actor,request.params.id);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_DRAFT_REVIEW_FAILED","Draft review could not be loaded.");}
+  });
+  app.post<{Params:{id:string};Body:Parameters<typeof decideBillingDraft>[3]}>("/api/admin/billing/invoices/:id/draft-decision",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      return await decideBillingDraft(pool,actor,request.params.id,request.body??{});
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_DRAFT_DECISION_FAILED","Draft decision could not be completed.");}
   });
 
   app.get("/api/admin/billing/invoices", async (request, reply) => {
