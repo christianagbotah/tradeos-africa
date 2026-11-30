@@ -1,6 +1,6 @@
 "use client";
 
-import type { MerchantBillingOverview } from "@tradeos/contracts";
+import {validMerchantBillingOverview,type MerchantBillingOverview} from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { MoneyValue } from "../business/money-value";
@@ -35,7 +35,7 @@ export function MerchantBillingPanel() {
       </section>
     );
   }
-  const overview = queue.online && !loading && !error && data?.businessId === session.businessId
+  const overview = queue.online && !loading && !error && validMerchantBillingOverview(data,session.businessId)
     ? data : null;
   return (
     <section className={styles.panel} aria-labelledby="merchant-billing-heading">
@@ -72,7 +72,7 @@ export function MerchantBillingPanel() {
               </div>
               <div className={styles.planFacts}>
                 <div>
-                  <span className={styles.label}>Plan price</span>
+                  <span className={styles.label}>Current catalog price</span>
                   <strong><MoneyValue minor={overview.subscription.planAmountMinor}
                     currencyCode={overview.subscription.currencyCode} /></strong>
                 </div>
@@ -106,7 +106,7 @@ export function MerchantBillingPanel() {
                   <thead><tr>
                     <th scope="col">Invoice</th><th scope="col">Issued</th><th scope="col">Due</th>
                     <th scope="col">Status</th><th scope="col">Total</th>
-                    <th scope="col">Paid</th><th scope="col">Outstanding</th>
+                    <th scope="col">Paid</th><th scope="col">Collectible balance</th>
                     {overview.paymentCollectionEnabled?<th scope="col">Online payment</th>:null}
                   </tr></thead>
                   <tbody>{overview.invoices.map((invoice)=>(
@@ -118,7 +118,7 @@ export function MerchantBillingPanel() {
                       <td><MoneyValue minor={invoice.totalMinor} currencyCode={invoice.currencyCode} /></td>
                       <td><MoneyValue minor={invoice.amountPaidMinor} currencyCode={invoice.currencyCode} /></td>
                       <td><MoneyValue minor={invoice.outstandingMinor} currencyCode={invoice.currencyCode} /></td>
-                      {overview.paymentCollectionEnabled?<td>{invoice.outstandingMinor>0 &&
+                      {overview.paymentCollectionEnabled?<td>{invoice.currencyCode==="GHS" && invoice.outstandingMinor>0 &&
                         ["OPEN","PARTIALLY_PAID"].includes(invoice.status)?(
                         <HubtelCheckoutActions businessId={session.businessId} invoiceId={invoice.id}
                           online={queue.online} onReconciled={refetch}/>
@@ -141,7 +141,7 @@ export function MerchantBillingPanel() {
                   <thead><tr>
                     <th scope="col">Invoice</th><th scope="col">Received</th>
                     <th scope="col">Method</th><th scope="col">Provider</th>
-                    <th scope="col">Status</th><th scope="col">Amount</th>
+                    <th scope="col">Status</th><th scope="col">Original payment amount</th>
                   </tr></thead>
                   <tbody>{overview.payments.map((payment)=>(
                     <tr key={payment.id}>
@@ -161,7 +161,7 @@ export function MerchantBillingPanel() {
             ) : null}
           </div>
           <p className={styles.footnote}>
-            Billing history is per business, not per branch. Figures reflect posted TradeOS subscription records;
+            Billing history is per business, not per branch. Catalog price is not an invoice. Payment history shows original amounts and refund status, not net collections. Figures reflect posted TradeOS subscription records;
             payments collected through Hubtel require independent provider verification before posting.
           </p>
         </>

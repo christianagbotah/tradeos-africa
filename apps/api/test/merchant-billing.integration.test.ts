@@ -73,6 +73,7 @@ describe("merchant subscription and billing visibility",()=>{
     const before=await pool.query("SELECT COUNT(*)::int AS n FROM subscription_payments");
     const res=await app.inject({method:"GET",url:path(a),headers:a.headers});
     expect(res.statusCode,res.body).toBe(200);
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(res.json()).toMatchObject({
       businessId:a.businessId,paymentCollectionEnabled:false,
       subscription:{planName:"TradeOS Growth",status:"ACTIVE",planAmountMinor:10000,
@@ -89,6 +90,17 @@ describe("merchant subscription and billing visibility",()=>{
     expect(res.json().payments[0]).not.toHaveProperty("providerEventReference");
     const after=await pool.query("SELECT COUNT(*)::int AS n FROM subscription_payments");
     expect(after.rows[0].n).toBe(before.rows[0].n);
+  });
+
+  it("does not present void, uncollectible or fully refunded invoices as collectible debt",async()=>{
+    const a=await owner("noncollectible"),f=await addInvoice(a);
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+      SELECT i.business_id,i.subscription_id,'LEGACY-'||v.status,'GHS',5000,5000,v.status,i.period_end,i.period_end+interval '1 month',now()+interval '7 days'
+      FROM subscription_invoices i CROSS JOIN (VALUES('VOID'),('UNCOLLECTIBLE'),('REFUNDED')) v(status) WHERE i.id=$1`,[f.invoiceId]);
+    const r=await app.inject({method:"GET",url:path(a),headers:a.headers});
+    expect(r.statusCode,r.body).toBe(200);
+    for(const status of ["VOID","UNCOLLECTIBLE","REFUNDED"])expect(r.json().invoices).toEqual(expect.arrayContaining([expect.objectContaining({status,totalMinor:5000,outstandingMinor:0})]));
+    expect(r.json().invoices).toHaveLength(4);
   });
 
   it("returns honest empty business billing data without creating a subscription",async()=>{

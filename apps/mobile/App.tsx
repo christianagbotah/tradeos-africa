@@ -24,6 +24,7 @@ import { MerchantDeliveryQuoteScreen } from "./src/screens/MerchantDeliveryQuote
 import { MerchantDeliveryOrderScreen } from "./src/screens/MerchantDeliveryOrderScreen";
 import { DeliveryRosterScreen } from "./src/screens/DeliveryRosterScreen";
 import { MarketplaceRequestAlert } from "./src/screens/MarketplaceRequestAlert";
+import { MerchantBillingScreen } from "./src/screens/MerchantBillingScreen";
 import { MoreScreen } from "./src/screens/MoreScreen";
 import { NotificationsScreen } from "./src/screens/NotificationsScreen";
 import { BusinessQuestionsScreen } from "./src/screens/BusinessQuestionsScreen";
@@ -96,7 +97,7 @@ function MobileWorkspace() {
   const [feedback,setFeedback]=useState<MobileActionFeedback|null>(null);
   const [consumerMode,setConsumerMode]=useState(false);
   const checkoutLock=useRef(false);
-  const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "providers" | "workspaceSwitch" | "pickupRequests" | "deliveryRoster" | "deliveryQuotes" | "deliveryOrders">("dashboard");
+  const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "billing" | "providers" | "workspaceSwitch" | "pickupRequests" | "deliveryRoster" | "deliveryQuotes" | "deliveryOrders">("dashboard");
 
   useEffect(() => {
     let mounted = true;
@@ -221,7 +222,7 @@ function MobileWorkspace() {
   const workspaceReady=snapshot.phase==="READY"&&ready!==null;
   const attendantOnly=ready?.membership.role==="POS_ATTENDANT";
   const activeScreen=attendantOnly?"sell":screen;
-  const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",providers:"Payment & SMS integrations",pickupRequests:"Pickup requests",deliveryQuotes:"Delivery quotations",deliveryOrders:"Delivery order requests",deliveryRoster:"Delivery personnel",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
+  const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",billing:"Subscription & billing",providers:"Payment & SMS integrations",pickupRequests:"Pickup requests",deliveryQuotes:"Delivery quotations",deliveryOrders:"Delivery order requests",deliveryRoster:"Delivery personnel",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
   const consumerUserId=snapshot.bootstrap?.status==="READY"||snapshot.bootstrap?.status==="NEEDS_BUSINESS"?snapshot.bootstrap.user.id:null;
   if(consumerMode&&!attendantOnly&&["SIGNED_OUT","NEEDS_BUSINESS","READY"].includes(snapshot.phase))return <SafeAreaView style={[styles.safeArea,styles.workspaceSafeArea]}><StatusBar barStyle="dark-content"/><NearMeScreen key={consumerUserId??"guest"} api={api} userId={consumerUserId} online={snapshot.online===true} onBack={()=>setConsumerMode(false)}/></SafeAreaView>;
   return (
@@ -349,6 +350,9 @@ function MobileWorkspace() {
                 api={api} businessId={ready.business.id} branchId={ready.branch.id} branchName={ready.branch.name}
                 role={ready.membership.role} online={snapshot.online===true} currencyCode={ready.business.currencyCode}
                 onBack={()=>setScreen("more")}/>:null}
+              {activeScreen==="billing"&&ready?<MerchantBillingScreen
+                key={[ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId,snapshot.online===true].join(":")}
+                api={api} userId={ready.user.id} businessId={ready.business.id} role={ready.membership.role} online={snapshot.online===true} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="businessAdmin"&&ready?<BusinessAdminScreen
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
                 api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
@@ -386,6 +390,7 @@ function MobileWorkspace() {
                   onGoToWorkspaceSwitch={()=>setScreen("workspaceSwitch")}
                   onGoToProviders={()=>setScreen("providers")}
                   onGoToBusinessAdmin={()=>setScreen("businessAdmin")}
+                  onGoToBilling={()=>setScreen("billing")}
                   onGoToReports={()=>setScreen("reports")}
                   onGoToOperations={()=>setScreen("operations")}
                   onGoToFinance={()=>setScreen("finance")}
@@ -430,7 +435,7 @@ function MobileWorkspace() {
               ) : null}
             </View>
             <BottomNav
-              active={activeScreen === "notifications" || activeScreen === "questions" || activeScreen==="catalog" || activeScreen==="inventory" || activeScreen==="documents" || activeScreen==="suppliers" || activeScreen==="purchaseOrders" || activeScreen==="finance" || activeScreen==="operations" || activeScreen==="reports" || activeScreen==="businessAdmin" || activeScreen==="providers" || activeScreen==="workspaceSwitch" || activeScreen==="pickupRequests" || activeScreen==="deliveryRoster" || activeScreen==="deliveryQuotes" || activeScreen==="deliveryOrders" ? "more" : activeScreen}
+              active={activeScreen === "notifications" || activeScreen === "questions" || activeScreen==="catalog" || activeScreen==="inventory" || activeScreen==="documents" || activeScreen==="suppliers" || activeScreen==="purchaseOrders" || activeScreen==="finance" || activeScreen==="operations" || activeScreen==="reports" || activeScreen==="businessAdmin" || activeScreen==="billing" || activeScreen==="providers" || activeScreen==="workspaceSwitch" || activeScreen==="pickupRequests" || activeScreen==="deliveryRoster" || activeScreen==="deliveryQuotes" || activeScreen==="deliveryOrders" ? "more" : activeScreen}
               onChange={next=>{if(!checkoutLock.current)setScreen(next);}}
               attendantOnly={attendantOnly}
               onSignOut={()=>{if(!checkoutLock.current)setFeedback(signOutFeedback);}}

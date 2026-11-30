@@ -24,6 +24,7 @@ export type MoreScreenProps = {
   onGoToWorkspaceSwitch:()=>void;
   onGoToProviders:()=>void;
   onGoToBusinessAdmin:()=>void;
+  onGoToBilling?:()=>void;
   onGoToReports:()=>void;
   onGoToOperations:()=>void;
   onGoToFinance:()=>void;
@@ -43,7 +44,7 @@ export function MoreScreen({
   onRefreshCatalog,
   onGoToNotifications,
   onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryOrders,onGoToDeliveryRoster,
-  onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToProviders,onGoToWorkspaceSwitch,
+  onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToBilling,onGoToProviders,onGoToWorkspaceSwitch,
   onLogout,
 }: MoreScreenProps) {
   if (snapshot.bootstrap?.status !== "READY") return null;
@@ -107,6 +108,7 @@ export function MoreScreen({
       <Text accessibilityRole="header" style={styles.groupTitle}>Business settings</Text>
       <Card padding="none" variant="flat">
         <MenuRow icon="shield" label="Business administration" accessibilityLabel="Open business administration" onPress={onGoToBusinessAdmin} first />
+        {onGoToBilling&&["OWNER","ADMIN","ACCOUNTANT"].includes(ready.membership.role)?<MenuRow icon="currency" label="Subscription & billing" accessibilityLabel="Open subscription billing" onPress={onGoToBilling}/>:null}
         {["OWNER","ADMIN"].includes(ready.membership.role)?<MenuRow icon="currency" label="Payment & SMS integrations" accessibilityLabel="Open payment and SMS settings" onPress={onGoToProviders}/>:null}
       </Card>
       <Card padding="default" style={styles.section}>
