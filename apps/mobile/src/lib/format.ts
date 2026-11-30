@@ -1,3 +1,4 @@
+import {formatMoney as formatCanonicalMoney,getCurrencyMeta} from "@tradeos/contracts";
 import type { MobileAppSnapshot } from "../app-model";
 
 /**
@@ -7,23 +8,13 @@ import type { MobileAppSnapshot } from "../app-model";
  */
 
 export function formatMoney(minor: number, currencyCode: string): string {
-  // Ghanaian merchant-facing views use the requested cedi symbol, not GHS/GH₵.
-  if (currencyCode.toUpperCase() === "GHS") {
-    const magnitude = new Intl.NumberFormat("en-GH", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(Math.abs(minor) / 100);
-    return `${minor < 0 ? "-" : ""}₵${magnitude}`;
+  if(!Number.isSafeInteger(minor)||!getCurrencyMeta(currencyCode))return "—";
+  // Preserve the compact Ghanaian presentation without losing a pesewa.
+  if(currencyCode.toUpperCase()==="GHS"){
+    const amount=formatCanonicalMoney(Math.abs(minor),"GHS").slice(2);
+    return (minor<0?"-":"")+"₵"+amount;
   }
-  try {
-    return new Intl.NumberFormat("en-GH", {
-      style: "currency",
-      currency: currencyCode,
-      minimumFractionDigits: 2,
-    }).format(minor / 100);
-  } catch {
-    return `${currencyCode} ${(minor / 100).toFixed(2)}`;
-  }
+  return formatCanonicalMoney(minor,currencyCode);
 }
 
 export function formatQuantity(value: number): string {
