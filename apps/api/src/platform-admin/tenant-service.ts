@@ -84,11 +84,10 @@ export async function getTenant360(
       entity_type: string;
       entity_id: string | null;
       reason: string | null;
-      payload: Record<string, unknown>;
       occurred_at: Date;
     }>(
       `SELECT e.id,e.platform_user_id,u.display_name AS platform_user_display_name,
-              e.event_type,e.entity_type,e.entity_id,e.reason,e.payload,e.occurred_at
+              e.event_type,e.entity_type,e.entity_id,e.reason,e.occurred_at
        FROM platform_audit_events e
        LEFT JOIN platform_users u ON u.id=e.platform_user_id
        WHERE e.business_id=$1
@@ -147,7 +146,7 @@ export async function getTenant360(
     entityType: row.entity_type,
     entityId: row.entity_id,
     reason: row.reason,
-    payload: row.payload ?? {},
+    payload: {},
     occurredAt: row.occurred_at.toISOString(),
   }));
 
