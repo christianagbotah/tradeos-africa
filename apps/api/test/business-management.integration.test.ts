@@ -36,6 +36,13 @@ describe("business and branch lifecycle management", () => {
     expect(results.map(r=>r.statusCode).sort()).toEqual([201,409]);
     expect(results.find(r=>r.statusCode===409)!.json().error).toBe("BRANCH_PLAN_LIMIT_REACHED");
     const added=results.find(r=>r.statusCode===201)!.json().branch.id;
+    const overviewUrl="/v1/businesses/"+id+"/entitlements";
+    const overview=await app.inject({method:"GET",url:overviewUrl,headers});
+    expect(overview.statusCode,overview.body).toBe(200);
+    expect(overview.headers["cache-control"]).toContain("no-store");
+    expect(overview.json()).toMatchObject({businessId:id,branches:{source:"PLAN",activeCount:2,limit:2,canAdd:false},aiInsights:{source:"UNCONFIGURED",allowed:true}});
+    const outsider=await register("limit-outsider@tradeos.test","limit-outsider");
+    expect((await app.inject({method:"GET",url:overviewUrl,headers:bearer(outsider.accessToken)})).statusCode).toBe(403);
     await pool.query("INSERT INTO business_entitlement_overrides(business_id,entitlement_code,entitlement_value,reason,expires_at) VALUES($1,'MAX_BRANCHES','3','Temporary exception',now()+interval '1 day')",[id]);
     expect((await create("Branch C")).statusCode).toBe(201);
     await pool.query("UPDATE business_entitlement_overrides SET expires_at=now()-interval '1 second' WHERE business_id=$1",[id]);
@@ -48,6 +55,9 @@ describe("business and branch lifecycle management", () => {
     expect((await app.inject({method:"POST",url:url+"/"+added+"/reactivate",headers})).statusCode).toBe(200);
     await pool.query("UPDATE plan_entitlements SET entitlement_value='true' WHERE plan_id=$1 AND entitlement_code='MAX_BRANCHES'",[plan]);
     expect((await create("Invalid capacity")).json().error).toBe("ENTITLEMENT_INTEGRITY_REVIEW");
+    const invalid=await app.inject({method:"GET",url:overviewUrl,headers});
+    expect(invalid.statusCode,invalid.body).toBe(200);
+    expect(invalid.json().branches).toMatchObject({source:"INTEGRITY_REVIEW",limit:null,canAdd:null,activeCount:3});
   });
 
   it("creates a second business for the same account with its own MAIN branch and OWNER membership", async () => {

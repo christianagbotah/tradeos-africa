@@ -1,5 +1,6 @@
 import {AuthError} from "./security.js";
-import type {DatabasePool,DatabaseClient} from "../db.js";
+import {withTransaction,type DatabasePool,type DatabaseClient} from "../db.js";
+import type {BusinessEntitlementOverview,EntitlementSource} from "@tradeos/contracts";
 type Queryable=DatabasePool|DatabaseClient;
 type EntitlementCode="AI_INSIGHTS"|"MAX_BRANCHES";
 type Evidence={source:"OVERRIDE"|"PLAN"|"UNCONFIGURED";value:unknown};
@@ -45,4 +46,26 @@ export async function requireActiveBranchCapacity(client:DatabaseClient,business
  const active=Number(count);
  if(!Number.isSafeInteger(active)||active<0)throw new AuthError("Branch capacity could not be verified",409,"ENTITLEMENT_INTEGRITY_REVIEW");
  if(active>=Number(policy.value))throw new AuthError("Active branch limit reached. Deactivate an unused branch or request a plan change.",409,"BRANCH_PLAN_LIMIT_REACHED");
+}
+
+export async function getBusinessEntitlementOverview(pool:DatabasePool,businessId:string,userId:string):Promise<BusinessEntitlementOverview>{
+ return withTransaction(pool,async client=>{
+  await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  const actor=(await client.query<{checked_at:Date}>(`
+   SELECT now() AS checked_at FROM businesses b JOIN business_memberships m ON m.business_id=b.id
+   WHERE b.id=$1 AND b.status='ACTIVE' AND m.user_id=$2 AND m.status='ACTIVE' AND m.role IN ('OWNER','ADMIN')
+  `,[businessId,userId])).rows[0];
+  if(!actor)throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
+  const resolve=async(code:EntitlementCode):Promise<{source:EntitlementSource;value:unknown}>=>{
+   try{return await resolveEntitlement(client,businessId,code);}
+   catch(e){if(e instanceof AuthError&&e.code==="ENTITLEMENT_INTEGRITY_REVIEW")return {source:"INTEGRITY_REVIEW",value:null};throw e;}
+  };
+  const branch=await resolve("MAX_BRANCHES"),ai=await resolve("AI_INSIGHTS");
+  const activeCount=Number((await client.query<{count:string}>("SELECT count(*)::text AS count FROM branches WHERE business_id=$1 AND is_active=true",[businessId])).rows[0]!.count);
+  if(!Number.isSafeInteger(activeCount)||activeCount<0)throw Error("Invalid active branch count");
+  const limit=branch.source==="PLAN"||branch.source==="OVERRIDE"?Number(branch.value):null;
+  return {businessId,checkedAt:actor.checked_at.toISOString(),
+   branches:{source:branch.source,activeCount,limit,canAdd:branch.source==="INTEGRITY_REVIEW"?null:limit===null||activeCount<limit},
+   aiInsights:{source:ai.source,allowed:ai.source==="INTEGRITY_REVIEW"?null:ai.source==="UNCONFIGURED"||ai.value===true}};
+ });
 }
