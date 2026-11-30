@@ -188,6 +188,21 @@ describe("System Admin SaaS billing ledger", () => {
     ]));
   });
 
+  it("reviews overlapping subscription periods without issuing invoices or accepting support access", async () => {
+    const fixture = await seedInvoice(5000);
+    const cookie = await adminCookieFor("review-billing@tradeos.test", "BILLING");
+    const response = await app.inject({method:"GET",url:"/api/admin/billing/readiness",headers:cookieHeader(cookie)});
+    expect(response.statusCode,response.body).toBe(200);
+    expect(response.json().subscriptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({subscriptionId:fixture.subscriptionId,reviewStatus:"OVERLAPPING_INVOICE",currentPlanPrice:{currencyCode:"GHS",minorUnits:"5000"}})
+    ]));
+    const support = await adminCookieFor("review-support@tradeos.test", "SUPPORT");
+    expect((await app.inject({method:"GET",url:"/api/admin/billing/readiness",headers:cookieHeader(support)})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url:"/api/admin/billing/readiness"})).statusCode).toBe(401);
+    expect((await pool.query("SELECT count(*)::int AS count FROM subscription_invoices WHERE subscription_id=$1",[fixture.subscriptionId])).rows[0].count).toBe(1);
+    expect(await count("subscription_payments")).toBe(0);
+  });
+
   it("rejects divergent provider replays instead of silently changing money", async () => {
     const fixture = await seedInvoice(5000);
     await recordProviderPayment(pool, {

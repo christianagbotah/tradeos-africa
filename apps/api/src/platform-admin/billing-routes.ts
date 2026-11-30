@@ -4,6 +4,8 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import { listBillingReadiness } from "./billing-readiness.js";
+
 const ADMIN_COOKIE = "__Host-tradeos_admin_session";
 
 export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: DatabasePool): void {
@@ -13,6 +15,16 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
       return { metrics: await getPlatformMetrics(pool, admin) };
     } catch (error) {
       return sendBillingError(request, reply, error, "ADMIN_METRICS_FAILED", "Platform metrics could not be loaded.");
+    }
+  });
+
+  app.get("/api/admin/billing/readiness", async (request, reply) => {
+    try {
+      const actor = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control", "no-store");
+      return await listBillingReadiness(pool, actor);
+    } catch (error) {
+      return sendBillingError(request, reply, error, "ADMIN_BILLING_REVIEW_FAILED", "Billing readiness could not be loaded.");
     }
   });
 
