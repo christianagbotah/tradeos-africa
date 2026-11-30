@@ -154,6 +154,30 @@ describe("owner-approved merchant action automation", () => {
     expect(records.rows[0].n).toBe(1);
   });
 
+  it("reports a bounded 30-day proposal cohort and excludes manual or foreign tasks",async()=>{
+    const a=await onboard("effectiveness-a"),b=await onboard("effectiveness-b");
+    const empty=(await app.inject({method:"GET",url:url(a),headers:a.headers})).json();
+    expect(empty.effectiveness).toMatchObject({windowDays:30,proposals:0,automatedTasksCreated:0,completionRate:null,medianCompletionHours:null});
+    await configure(a,true);await addAlert(a);
+    const first=(await propose(a)).json().pending[0];
+    expect((await decide(a,first.id,"APPROVE")).statusCode).toBe(200);
+    const task=(await pool.query("SELECT id FROM business_action_items WHERE source_automation_run_id=$1",[first.id])).rows[0].id;
+    const completed=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"DONE",expectedState:"OPEN"}});
+    expect(completed.statusCode).toBe(200);
+    await addAlert(a);const manual=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+qs(a),headers:a.headers});
+    expect(manual.json().createdCount).toBe(1);
+    await addAlert(a);const rejected=(await propose(a)).json().pending[0];
+    expect((await decide(a,rejected.id,"REJECT")).statusCode).toBe(200);
+    await addAlert(a);const old=(await propose(a)).json().pending[0];
+    await pool.query("UPDATE business_automation_runs SET created_at=now()-interval '31 days' WHERE id=$1",[old.id]);
+    await configure(b,true);await addAlert(b);const foreign=(await propose(b)).json().pending[0];
+    expect((await decide(b,foreign.id,"APPROVE")).statusCode).toBe(200);
+    const result=await app.inject({method:"GET",url:url(a),headers:a.headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().effectiveness).toMatchObject({windowDays:30,proposals:2,approved:1,rejected:1,pending:0,canceled:0,other:0,automatedTasksCreated:1,automatedTasksCompleted:1,automatedTasksOpen:0,manualTasksCreated:1,completionRate:1});
+    expect(result.json().effectiveness.medianCompletionHours).toBeGreaterThanOrEqual(0);
+    expect((await app.inject({method:"GET",url:url(b),headers:b.headers})).json().effectiveness).toMatchObject({proposals:1,automatedTasksCreated:1,automatedTasksCompleted:0,completionRate:0,manualTasksCreated:0});
+  });
   it("serializes concurrent policy changes and approvals without a deadlock",async()=>{
     const owner=await onboard("policy-race");await configure(owner,true);await addAlert(owner);
     const proposal=(await propose(owner)).json().pending[0];

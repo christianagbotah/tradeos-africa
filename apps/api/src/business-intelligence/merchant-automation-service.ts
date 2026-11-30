@@ -1,6 +1,6 @@
 import type {
   MerchantAlertThreshold, MerchantAutomationConfigUpdate, MerchantAutomationPolicy,
-  MerchantAutomationRun, MerchantAutomationView,
+  MerchantAutomationRun, MerchantAutomationView, MerchantAutomationEffectiveness,
 } from "@tradeos/contracts";
 import type { DatabasePool } from "../db.js";
 import { withTransaction } from "../db.js";
@@ -68,7 +68,9 @@ async function lockActiveOwner(client:import("../db.js").DatabaseClient,business
 export async function readMerchantAutomation(
   pool: DatabasePool, businessId: string, branchId: string,
 ): Promise<MerchantAutomationView> {
-  const found = await pool.query<PolicyRow>(
+ return withTransaction(pool,async tx=>{
+  await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  const found = await tx.query<PolicyRow>(
     "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
     "WHERE business_id=$1 AND branch_id=$2 AND code=$3 AND execution_class=2 AND action_type='CREATE_ACTION_ITEM'",
     [businessId, branchId, policyCode(branchId)],
@@ -76,7 +78,7 @@ export async function readMerchantAutomation(
   const policy = found.rows[0];
   const runs: RunRow[] = [];
   if (policy) {
-    const result = await pool.query<RunRow>(
+    const result = await tx.query<RunRow>(
       "SELECT id,policy_version,state,structured_input,output_summary,created_at,approved_at,rejected_at " +
       "FROM business_automation_runs " +
       "WHERE business_id=$1 AND branch_id=$2 AND policy_id=$3 " +
@@ -85,13 +87,57 @@ export async function readMerchantAutomation(
     );
     runs.push(...result.rows);
   }
+  const generatedAt=new Date();
+  const windowStart=new Date(generatedAt.getTime()-30*86400000);
+  // The policy/run/task join requires exact tenant and branch and verified
+  // owner approval. Manual tasks never count as automation outcomes.
+  const counts=(await tx.query<{
+    proposals:number;approved:number;rejected:number;pending:number;canceled:number;other:number;
+    created:number;done:number;open:number;snoozed:number;task_canceled:number;manual:number;median_hours:number|string|null;
+  }>(`WITH cohort AS (
+    SELECT id,state,approved_at,approved_by_user_id FROM business_automation_runs
+    WHERE business_id=$1 AND branch_id=$2 AND policy_id=$3::uuid
+      AND created_at >= $4 AND created_at <= $5
+  ), tasks AS (
+    SELECT t.state,t.created_at,t.completed_at
+    FROM business_action_items t JOIN cohort c ON c.id=t.source_automation_run_id
+    WHERE t.business_id=$1 AND t.branch_id=$2
+      AND c.state='SUCCEEDED' AND c.approved_at IS NOT NULL AND c.approved_by_user_id IS NOT NULL
+      AND t.created_at >= c.approved_at - interval '1 millisecond' AND t.created_at <= $5
+  ), proposal_counts AS (
+    SELECT count(*)::int AS proposals,
+      count(*) FILTER(WHERE state='SUCCEEDED' AND approved_at IS NOT NULL AND approved_by_user_id IS NOT NULL)::int AS approved,
+      count(*) FILTER(WHERE state='REJECTED')::int AS rejected,
+      count(*) FILTER(WHERE state='WAITING_APPROVAL')::int AS pending,
+      count(*) FILTER(WHERE state='CANCELED')::int AS canceled
+    FROM cohort
+  )
+  SELECT pc.*, (pc.proposals-pc.approved-pc.rejected-pc.pending-pc.canceled)::int AS other,
+    (SELECT count(*)::int FROM tasks) AS created,
+    (SELECT count(*)::int FROM tasks WHERE state='DONE') AS done,
+    (SELECT count(*)::int FROM tasks WHERE state='OPEN') AS open,
+    (SELECT count(*)::int FROM tasks WHERE state='SNOOZED') AS snoozed,
+    (SELECT count(*)::int FROM tasks WHERE state='CANCELED') AS task_canceled,
+    (SELECT count(*)::int FROM business_action_items WHERE business_id=$1 AND branch_id=$2 AND source_automation_run_id IS NULL AND created_at >= $4 AND created_at <= $5) AS manual,
+    (SELECT percentile_cont(0.5) WITHIN GROUP(ORDER BY EXTRACT(EPOCH FROM (completed_at-created_at))/3600.0)
+     FROM tasks WHERE state='DONE' AND completed_at>=created_at AND completed_at<=$5) AS median_hours
+  FROM proposal_counts pc`,[businessId,branchId,policy?.id??null,windowStart,generatedAt])).rows[0]!;
+  const effectiveness:MerchantAutomationEffectiveness={
+    windowDays:30,windowStart:windowStart.toISOString(),windowEnd:generatedAt.toISOString(),
+    proposals:counts.proposals,approved:counts.approved,rejected:counts.rejected,pending:counts.pending,canceled:counts.canceled,other:counts.other,
+    automatedTasksCreated:counts.created,automatedTasksCompleted:counts.done,automatedTasksOpen:counts.open,
+    automatedTasksSnoozed:counts.snoozed,automatedTasksCanceled:counts.task_canceled,manualTasksCreated:counts.manual,
+    completionRate:counts.created?counts.done/counts.created:null,
+    medianCompletionHours:counts.median_hours===null?null:Number(counts.median_hours),
+  };
   return {
     businessId, branchId, policy: policy ? mapPolicy(policy) : null,
     pending: runs.filter((row) => row.state === "WAITING_APPROVAL" &&
       row.policy_version === policy?.policy_version).slice(0, 50).map(mapRun),
     recent: runs.filter((row) => row.state !== "WAITING_APPROVAL").slice(0, 25).map(mapRun),
-    generatedAt: new Date().toISOString(),
+    generatedAt: generatedAt.toISOString(),effectiveness,
   };
+ });
 }
 
 /** Owner-only configuration; default disabled and always approval required. */
