@@ -206,6 +206,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
           TRADEOS_HUBTEL_POS_ENABLED: 'false'
+          TRADEOS_OUTBOX_INTERNAL_FEED_ENABLED: 'false'
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/tradeos-release-artifact/tradeos-runtime-pilot-$GITHUB_SHA.tar.gz"
@@ -264,7 +265,7 @@ jobs:
             status=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:14036$route")
             test "$status" = 401
           done
-          node "$GITHUB_WORKSPACE/scripts/qa/packaged-merchant-pilot.mjs"
+          node "$GITHUB_WORKSPACE/scripts/qa/packaged-merchant-pilot.mjs" "$root"
           echo 'CI artifact smoke and authenticated merchant rehearsal passed; no VPS deployment or live payment state changed.'
 
       # Sign the exact archive bytes *after* independent checksum, sandbox
