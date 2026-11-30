@@ -85,6 +85,11 @@ describe("System Admin plan and subscription management", () => {
       { code: "MAX_BRANCHES", value: 5 },
     ]);
 
+    for(const invalid of [{code:"AI_INSIGHTS",value:"false"},{code:"MAX_BRANCHES",value:0},{code:"MAX_BRANCHES",value:1.5}]){
+      const denied=await app.inject({method:"PUT",url:`/api/admin/plans/${plan.id}/entitlements`,headers:jsonHeaders(cookie),payload:{entitlements:[invalid],expectedUpdatedAt:entitlements.json().plan.updatedAt,reason:"Invalid configuration"}});
+      expect(denied.statusCode,denied.body).toBe(400);expect(denied.json().error).toBe("ADMIN_ENTITLEMENT_VALUE_INVALID");
+    }
+
     const replaced = await app.inject({
       method: "PUT", url: `/api/admin/plans/${plan.id}/entitlements`, headers: jsonHeaders(cookie),
       payload: {

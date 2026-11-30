@@ -29,6 +29,29 @@ async function ask(owner: Owner, question: string, previousQuestion?: string) {
 }
 
 describe("grounded merchant questions", () => {
+  it("enforces explicit AI entitlement with expiring tenant overrides and preserves basic account access",async()=>{
+    const a=await createOwner("ai-limited"),b=await createOwner("ai-independent");
+    const plan=(await pool.query<{id:string}>(`INSERT INTO subscription_plans(code,name,currency_code,amount_minor,billing_interval)
+      VALUES('AI_LIMIT_TEST','AI limited','GHS',1000,'MONTHLY') RETURNING id`)).rows[0]!.id;
+    await pool.query("INSERT INTO business_subscriptions(business_id,plan_id,status) VALUES($1,$2,'ACTIVE')",[a.businessId,plan]);
+    await pool.query("INSERT INTO plan_entitlements(plan_id,entitlement_code,entitlement_value) VALUES($1,'AI_INSIGHTS','false')",[plan]);
+    const denied=await ask(a,"What sold best this week?");
+    expect(denied.statusCode,denied.body).toBe(403);expect(denied.json().error).toBe("AI_INSIGHTS_NOT_ENTITLED");
+    const query="?businessId="+a.businessId+"&branchId="+a.branchId;
+    for(const [method,path] of [["GET","briefing"],["GET","inventory"],["POST","actions/generate"]] as const){
+      const r=await app.inject({method,url:"/v1/intelligence/"+path+query,headers:a.headers});
+      expect(r.statusCode,r.body).toBe(403);expect(r.json().error).toBe("AI_INSIGHTS_NOT_ENTITLED");
+    }
+    expect((await ask(b,"What sold best this week?")).statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:"/v1/businesses/"+a.businessId+"/context",headers:a.headers})).statusCode).toBe(200);
+    await pool.query("INSERT INTO business_entitlement_overrides(business_id,entitlement_code,entitlement_value,reason,expires_at) VALUES($1,'AI_INSIGHTS','true','Approved pilot',now()+interval '1 day')",[a.businessId]);
+    expect((await ask(a,"What sold best this week?")).statusCode).toBe(200);
+    await pool.query("UPDATE business_entitlement_overrides SET expires_at=now()-interval '1 second' WHERE business_id=$1",[a.businessId]);
+    expect((await ask(a,"What sold best this week?")).statusCode).toBe(403);
+    await pool.query("UPDATE plan_entitlements SET entitlement_value='1' WHERE plan_id=$1",[plan]);
+    expect((await ask(a,"What sold best this week?")).json().error).toBe("ENTITLEMENT_INTEGRITY_REVIEW");
+  });
+
   it("classifies questions conservatively without passing text to SQL", () => {
     expect(classifyBusinessQuestion("What sold best this week?")).toBe("TOP_ITEMS");
     expect(classifyBusinessQuestion("How much did we sell today?")).toBe("SALES");

@@ -1,3 +1,4 @@
+import {validKnownEntitlement} from "../auth/entitlements.js";
 import {isSupportedCurrency} from "@tradeos/contracts";
 import type {
   AdminBillingInterval,
@@ -424,6 +425,7 @@ function parseEntitlements(value: unknown): AdminPlanEntitlement[] {
     if (seen.has(code)) throw new PlatformAdminError("Entitlement codes must be unique", 400, "ADMIN_ENTITLEMENTS_DUPLICATE");
     seen.add(code);
     if (!("value" in raw)) throw new PlatformAdminError("Entitlement value is required", 400, "ADMIN_ENTITLEMENTS_INVALID");
+    if(!validKnownEntitlement(code,raw.value))throw new PlatformAdminError("AI_INSIGHTS requires a boolean; MAX_BRANCHES requires a positive integer.",400,"ADMIN_ENTITLEMENT_VALUE_INVALID");
     return { code, value: raw.value };
   }).sort((a,b) => a.code.localeCompare(b.code));
 }

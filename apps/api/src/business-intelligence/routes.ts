@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { BusinessBriefingRange, BusinessActionTransition, MerchantAutomationConfigUpdate, BusinessQuestionRequest } from "@tradeos/contracts";
 import type { DatabasePool } from "../db.js";
+import {requireAiInsights} from "../auth/entitlements.js";
 import { requireBusinessRole, type BusinessRole } from "../auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "../auth/security.js";
 import { ReportError } from "../reports.js";
@@ -115,6 +116,7 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
       const { businessId, branchId } = await readAuthorizedScope(
         pool, request.headers.authorization, request.body ?? {},
       );
+      await requireAiInsights(pool,businessId);
       const question = request.body?.question;
       const previousQuestion = request.body?.previousQuestion;
       if (typeof question !== "string" || question.trim().length < 4 || question.length > 400) {
@@ -160,6 +162,7 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
         const branchId = validUuid(request.query.branchId, "branchId");
         await requireBusinessRole(pool, auth, businessId,
           ["OWNER","ADMIN","MANAGER","INVENTORY","ACCOUNTANT"]);
+        await requireAiInsights(pool,businessId);
         const selected = request.query.horizonDays ?? "14";
         if (selected !== "7" && selected !== "14" && selected !== "30") {
           throw new InventoryIntelligenceError("horizonDays must be 7, 14 or 30");
@@ -233,6 +236,7 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
       const { businessId, branchId } = await readAuthorizedScope(pool, request.headers.authorization, request.query);
+      await requireAiInsights(pool,businessId);
       return await generateBusinessActions(pool, businessId, branchId, auth.userId);
     } catch (error) {
       return sendBusinessIntelligenceError(request, reply, error, "BUSINESS_ACTION_GENERATION_FAILED");
@@ -307,6 +311,7 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
       // Authorization must be checked before loading any branch-scoped facts.
       // A supplied businessId/branchId can never override the actor's membership.
       await requireBusinessRole(pool, auth, businessId, BRIEFING_ROLES);
+      await requireAiInsights(pool,businessId);
       return await buildBusinessBriefing(pool, businessId, branchId, range);
     } catch (error) {
       if (error instanceof AuthError || error instanceof ReportError) {
