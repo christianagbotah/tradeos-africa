@@ -315,7 +315,11 @@ export interface AdminFeatureFlag {
   businessId: string | null;
   businessName: string | null;
   enabled: boolean;
+  /** Legacy field intentionally empty: arbitrary registry configuration is not safe display data. */
   configuration: Record<string, unknown>;
+  configurationRedacted?:true;
+  configurationShape?:"EMPTY_OBJECT"|"OBJECT"|"NON_OBJECT";
+  configurationFieldCount?:number|null;
   updatedByPlatformUserId: string | null;
   updatedAt: string;
 }

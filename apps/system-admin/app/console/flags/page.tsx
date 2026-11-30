@@ -13,13 +13,15 @@ interface FlagRow {
   businessId: string | null;
   businessName: string | null;
   enabled: boolean;
-  configuration: Record<string, unknown>;
+  configurationRedacted?:true;
+  configurationShape?:"EMPTY_OBJECT"|"OBJECT"|"NON_OBJECT";
+  configurationFieldCount?:number|null;
   updatedByPlatformUserId: string | null;
   updatedAt: string;
 }
 
 export default function FlagsPage() {
-  const { data, loading, error, reload } = useAdminResource<{ flags: FlagRow[] }>("/api/admin/feature-flags");
+  const { data, loading, error, reload } = useAdminResource<{ flags: FlagRow[];limited?:boolean;registryOnly?:true }>("/api/admin/feature-flags");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [scope, setScope] = useState("all");
@@ -35,10 +37,11 @@ export default function FlagsPage() {
 
   return (
     <div className="admin-page">
-      <PageHeader eyebrow="Platform" title="Feature flags" subtitle="Live global and tenant-scoped platform flags and their current configuration." />
+      <PageHeader eyebrow="Platform" title="Feature flags" subtitle="Recorded global and tenant flags. Registry values are not proof of runtime enforcement." />
       <Banner tone="info" icon={IconFlag} title="Feature flags are read-only in this release.">
-        <span className="admin-banner__text">Flag mutation remains unavailable until the privileged write plane is implemented and separately audited.</span>
+        <span className="admin-banner__text">Stored on/off states are registry metadata, not verified effective permissions. Configuration values are withheld; subscription entitlements and deployment environment controls are separate. Flag writes remain unavailable.</span>
       </Banner>
+      {data?.limited&&<Banner tone="warning" title="Partial registry view">Showing the first 500 records. Filters apply to these records only.</Banner>}
       <CommandBar>
         <div className="admin-commandbar__search"><input type="search" className="admin-commandbar__search-input" placeholder="Search flag key or tenant…" aria-label="Search feature flags" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
         <CommandSelect label="Filter by status" value={status} onChange={(event) => setStatus(event.target.value)} options={[{ value: "all", label: "All statuses" }, { value: "on", label: "On" }, { value: "off", label: "Off" }]} />
@@ -56,12 +59,16 @@ export default function FlagsPage() {
 const flagColumns = [
   { key: "code", header: "Flag key", width: "240px", render: (row: FlagRow): ReactNode => <span className="admin-table__mono">{row.code}</span> },
   { key: "scope", header: "Scope", render: (row: FlagRow): ReactNode => <CellMain title={row.businessName ?? "Global"} sub={row.businessId ?? "All tenants"} /> },
-  { key: "status", header: "Status", width: "120px", render: (row: FlagRow): ReactNode => <Badge tone={row.enabled ? "positive" : "neutral"}>{row.enabled ? "on" : "off"}</Badge> },
-  { key: "configuration", header: "Configuration", width: "280px", render: (row: FlagRow): ReactNode => <CellMuted>{compact(row.configuration)}</CellMuted> },
+  { key: "status", header: "Recorded state", width: "140px", render: (row: FlagRow): ReactNode => <Badge tone={row.enabled ? "positive" : "neutral"}>{row.enabled ? "on" : "off"}</Badge> },
+  { key: "configuration", header: "Configuration", width: "280px", render: (row: FlagRow): ReactNode => <CellMuted>{configurationSummary(row)}</CellMuted> },
   { key: "updated", header: "Updated", width: "180px", align: "right" as const, render: (row: FlagRow): ReactNode => <CellMuted>{new Date(row.updatedAt).toLocaleString()}</CellMuted> },
 ];
 
-function compact(configuration: Record<string, unknown>): string {
-  const text = JSON.stringify(configuration ?? {});
-  return text.length > 120 ? `${text.slice(0, 117)}…` : text;
+function configurationSummary(row:FlagRow):string{
+ if(row.configurationRedacted!==true)return "Configuration withheld";
+ if(row.configurationShape==="NON_OBJECT")return "Non-object configuration — review required";
+ if(row.configurationShape==="EMPTY_OBJECT")return "No configuration fields";
+ if(row.configurationShape==="OBJECT"&&typeof row.configurationFieldCount==="number"&&Number.isSafeInteger(row.configurationFieldCount)&&row.configurationFieldCount>=0)
+  return row.configurationFieldCount+" fields · values withheld";
+ return "Configuration unavailable";
 }

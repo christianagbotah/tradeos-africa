@@ -438,7 +438,8 @@ export function registerPlatformAdminRoutes(app: FastifyInstance, pool: Database
   app.get("/api/admin/feature-flags", async (request, reply) => {
     try {
       await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
-      return { flags: await listAdminFeatureFlags(pool) };
+      reply.header("Cache-Control","no-store");
+      return await listAdminFeatureFlags(pool);
     } catch (error) {
       return sendAdminError(request, reply, error, "ADMIN_FLAGS_FAILED", "Feature flags could not be loaded.");
     }

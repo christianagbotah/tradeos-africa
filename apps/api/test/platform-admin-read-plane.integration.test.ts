@@ -298,6 +298,28 @@ describe("platform admin read plane", () => {
     ]));
   });
 
+  it("redacts arbitrary flag configuration values and reports bounded registry metadata",async()=>{
+    await seedAdmin("flags-review@tradeos.test");
+    const headers=cookieHeader(adminCookie((await adminLogin("flags-review@tradeos.test")).headers));
+    await pool.query(`INSERT INTO platform_feature_flags(code,enabled,configuration)
+      VALUES('FLAG_A',true,'{"private_note":"REDACTION_TEST_SENTINEL","nested":{"private_value":"REDACTION_TEST_NESTED"}}'),
+       ('FLAG_B',false,'[]'),('FLAG_C',false,'{}')`);
+    const url="/api/admin/feature-flags";
+    const result=await app.inject({method:"GET",url,headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.headers["cache-control"]).toContain("no-store");
+    expect(result.body).not.toContain("REDACTION_TEST");
+    expect(result.body).not.toContain("private_note");
+    expect(result.json()).toMatchObject({limited:false,registryOnly:true,flags:[
+      {code:"FLAG_A",configuration:{},configurationRedacted:true,configurationShape:"OBJECT",configurationFieldCount:2},
+      {code:"FLAG_B",configuration:{},configurationRedacted:true,configurationShape:"NON_OBJECT",configurationFieldCount:null},
+      {code:"FLAG_C",configuration:{},configurationRedacted:true,configurationShape:"EMPTY_OBJECT",configurationFieldCount:0}]});
+    await pool.query("INSERT INTO platform_feature_flags(code) SELECT 'ZZ_'||g FROM generate_series(1,500) g");
+    const bounded=await app.inject({method:"GET",url,headers});
+    expect(bounded.statusCode,bounded.body).toBe(200);
+    expect(bounded.json().limited).toBe(true);expect(bounded.json().flags).toHaveLength(500);
+  });
+
   it("requires platform authentication for every read endpoint and returns 404 for an unknown tenant", async () => {
     for (const url of ["/api/admin/tenants", "/api/admin/devices", "/api/admin/audit-events", "/api/admin/releases", "/api/admin/feature-flags"]) {
       const response = await app.inject({ method: "GET", url });
