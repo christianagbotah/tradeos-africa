@@ -50,6 +50,7 @@ describe("platform command-center metrics", () => {
     await seedInvoice(activeAnnual, annualSubscription, "INV-GHS-OPEN", "GHS", 70000, 20000, "PARTIALLY_PAID", "+2 days");
     const overdueUsdInvoice = await seedInvoice(activeUsd, usdSubscription, "INV-USD-OVERDUE", "USD", 10000, 0, "OPEN", "-2 days");
     await seedInvoice(activeMonthly, monthlySubscription, "INV-GHS-PAID", "GHS", 30000, 30000, "PAID", "-5 days");
+    await seedInvoice(activeMonthly,monthlySubscription,"DRAFT-INTERNAL","GHS",999999,0,"DRAFT","-3 days");
 
     await seedPayment(activeMonthly, overdueGhsInvoice, "GHS", 40000, "SUCCEEDED", "evt-ghs-ok", "txn-ghs-ok");
     await seedPayment(activeMonthly, overdueGhsInvoice, "GHS", 15000, "FAILED", "evt-ghs-fail", "txn-ghs-fail");

@@ -4,6 +4,7 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {getBillingDraftReview,decideBillingDraft} from "./billing-draft-review.js";
 import {prepareBillingDraft} from "./billing-draft.js";
 import { listBillingReadiness } from "./billing-readiness.js";
 
@@ -35,6 +36,20 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
       const result=await prepareBillingDraft(pool,actor,request.params.id,request.body??{});
       return reply.code(result.created?201:200).send(result);
     }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_DRAFT_FAILED","Invoice draft could not be prepared.");}
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/billing/invoices/:id/draft-review",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getBillingDraftReview(pool,actor,request.params.id);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_DRAFT_REVIEW_FAILED","Draft review could not be loaded.");}
+  });
+  app.post<{Params:{id:string};Body:Parameters<typeof decideBillingDraft>[3]}>("/api/admin/billing/invoices/:id/draft-decision",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      return await decideBillingDraft(pool,actor,request.params.id,request.body??{});
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_DRAFT_DECISION_FAILED","Draft decision could not be completed.");}
   });
 
   app.get("/api/admin/billing/invoices", async (request, reply) => {
