@@ -85,7 +85,7 @@ describe("platform admin authentication", () => {
       const stale=await app.inject({method:"GET",url,headers:scoped(cb,a)});
       expect(stale.statusCode,stale.body).toBe(401);
       expect(stale.json().error).toBe("ADMIN_CONTEXT_CHANGED");
-      expect(stale.headers["cache-control"]).toBe("private, no-store");
+      expect(stale.headers["cache-control"]).toContain("no-store");
     }
     const logout=await app.inject({method:"POST",url:"/api/admin/session/logout",headers:scoped(cb,a)});
     expect(logout.statusCode).toBe(401);

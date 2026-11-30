@@ -67,7 +67,7 @@ const MASTER_DATA_MUTATIONS = new Set(["CUSTOMER_CREATE", "CUSTOMER_UPDATE", "SU
 export function buildApp(pool: DatabasePool) {
   const app = Fastify({ logger: true });
   app.addHook("onSend",async(request,reply,payload)=>{
-    if(request.url.split("?")[0]?.startsWith("/api/admin/"))reply.header("Cache-Control","private, no-store");
+    if(request.url.split("?")[0]?.startsWith("/api/admin/")&&!String(reply.getHeader("Cache-Control")??"").split(",").some(v=>v.trim().toLowerCase()==="no-store"))reply.header("Cache-Control","private, no-store");
     return payload;
   });
 

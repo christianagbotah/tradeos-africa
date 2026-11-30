@@ -124,7 +124,7 @@ export function PlatformAdminProvider({ children }: { children: ReactNode }) {
     const response=await fetch(adminRequestPath(path),{...init,headers,cache:"no-store",redirect:"error",credentials: "include"});
     if(!fence.accepts(snapshot)||transition.current)throw Error("Administrator session changed. Discarded the previous response.");
     if(response.status===401){markSignedOut();throw Error("Administrator session expired or changed. Sign in again.");}
-    if(response.ok&&["POST","PUT","PATCH","DELETE"].includes((init?.method??"GET").toUpperCase()))window.dispatchEvent(new Event(ADMIN_MUTATION_EVENT));
+    if (response.ok && ["POST","PUT","PATCH","DELETE"].includes((init?.method??"GET").toUpperCase()))window.dispatchEvent(new Event(ADMIN_MUTATION_EVENT));
     return response;
   },[contextId,fence,markSignedOut]);
 
