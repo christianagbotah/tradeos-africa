@@ -1,6 +1,7 @@
 import {validAccountObligationOverview,type AccountObligationOverview,type AccountObligationKind} from "@tradeos/contracts";
 import type {DatabasePool} from "../db.js";
 import {ReportError} from "../reports.js";
+import {loadSupplierProcurementActivity} from "./supplier-procurement-service.js";
 
 /** Single-statement snapshot, complete open obligations for one account/branch.
  * The timestamp is the database clock, not the client device clock. */
@@ -31,5 +32,6 @@ export async function loadAccountObligationOverview(pool:DatabasePool,businessId
    openCount:Number(r.open_count),pastDueCount:Number(r.past_due_count),dueWithin7DaysCount:Number(r.due_soon_count),laterCount:Number(r.later_count)};
  if(Number(r.wrong_currency)!==0||!validAccountObligationOverview(overview,businessId,branchId,kind,accountId,r.currency_code))
    throw new ReportError("Account obligations could not be reconciled","ACCOUNT_OBLIGATION_INTEGRITY",409);
+ if(kind==="supplier")overview.supplierActivity=await loadSupplierProcurementActivity(pool,businessId,branchId,accountId);
  return overview;
 }

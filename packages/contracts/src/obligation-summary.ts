@@ -23,6 +23,7 @@ export interface AccountObligationOverview {
   currencyCode:string; asOf:string;
   openMinor:number; pastDueMinor:number; dueWithin7DaysMinor:number; laterMinor:number;
   openCount:number; pastDueCount:number; dueWithin7DaysCount:number; laterCount:number;
+  supplierActivity?:SupplierProcurementActivity | null;
 }
 export function validAccountObligationOverview(input:unknown,businessId:string,branchId:string,kind:AccountObligationKind,accountId:string,currencyCode:string):input is AccountObligationOverview {
   if(!input||typeof input!=="object")return false;
@@ -34,4 +35,26 @@ export function validAccountObligationOverview(input:unknown,businessId:string,b
     v.openMinor===v.pastDueMinor+v.dueWithin7DaysMinor+v.laterMinor&&
     v.openCount===v.pastDueCount+v.dueWithin7DaysCount+v.laterCount&&
     [[v.openMinor,v.openCount],[v.pastDueMinor,v.pastDueCount],[v.dueWithin7DaysMinor,v.dueWithin7DaysCount],[v.laterMinor,v.laterCount]].every(([amount,count])=>(amount===0)===(count===0));
+}
+
+/** Supplier-specific recorded activity, not a rating, forecast or cash balance. */
+export interface SupplierProcurementActivity {
+ businessId:string;branchId:string;supplierId:string;currencyCode:string;
+ from:string;to:string;localDate:string;
+ receiptCount:number;receiptMinor:number;creditReceiptMinor:number;otherReceiptMinor:number;
+ returnCount:number;returnRecoveryMinor:number;creditNoteRecoveryMinor:number;otherRecoveryMinor:number;
+ creditPaymentCount:number;creditPaymentMinor:number;
+ openOrderCount:number;overdueOrderCount:number;undatedOrderCount:number;
+}
+export function validSupplierProcurementActivity(input:unknown,scope:{businessId:string;branchId:string;accountId:string;currencyCode:string}):input is SupplierProcurementActivity{
+ if(!input||typeof input!=="object")return false;
+ const s=input as SupplierProcurementActivity;
+ if(s.businessId!==scope.businessId||s.branchId!==scope.branchId||s.supplierId!==scope.accountId||s.currencyCode!==scope.currencyCode||
+    typeof s.from!=="string"||typeof s.to!=="string"||Date.parse(s.to)-Date.parse(s.from)!==30*86400000||
+    typeof s.localDate!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(s.localDate)||!Number.isFinite(Date.parse(s.localDate)))return false;
+ const values=[s.receiptCount,s.receiptMinor,s.creditReceiptMinor,s.otherReceiptMinor,s.returnCount,s.returnRecoveryMinor,s.creditNoteRecoveryMinor,s.otherRecoveryMinor,s.creditPaymentCount,s.creditPaymentMinor,s.openOrderCount,s.overdueOrderCount,s.undatedOrderCount];
+ return values.every(n=>Number.isSafeInteger(n)&&n>=0)&&
+ s.receiptMinor===s.creditReceiptMinor+s.otherReceiptMinor&&s.returnRecoveryMinor===s.creditNoteRecoveryMinor+s.otherRecoveryMinor&&
+ (s.receiptCount>0||s.receiptMinor===0)&&(s.returnCount>0||s.returnRecoveryMinor===0)&&
+ (s.creditPaymentCount>0)===(s.creditPaymentMinor>0)&&s.overdueOrderCount+s.undatedOrderCount<=s.openOrderCount;
 }

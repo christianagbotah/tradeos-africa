@@ -152,6 +152,7 @@ describe("purchase detail and supplier payment evidence", () => {
     expect(overview.statusCode).toBe(200);
     expect(overview.json()).toMatchObject({kind:"supplier",accountId:supplierId,businessId,branchId,currencyCode:"GHS",openMinor:400,openCount:1});
     expect(overview.json().pastDueMinor+overview.json().dueWithin7DaysMinor+overview.json().laterMinor).toBe(400);
+    expect(overview.json().supplierActivity).toMatchObject({receiptCount:1,receiptMinor:600,creditReceiptMinor:600,creditPaymentCount:1,creditPaymentMinor:200});
     const settled = await sync("supplier-payment-evidence-2", "SUPPLIER_PAYMENT_CREATE", {
       supplierId,moneyAccountId,amountMinor:400,method:"MOMO",providerReference:"MOMO-REF-2026-78",
     });
@@ -159,6 +160,7 @@ describe("purchase detail and supplier payment evidence", () => {
     const after = await app.inject({method:"GET",url:overviewUrl,headers});
     expect(after.statusCode).toBe(200);
     expect(after.json()).toMatchObject({openMinor:0,openCount:0,pastDueMinor:0,dueWithin7DaysMinor:0,laterMinor:0});
+    expect(after.json().supplierActivity).toMatchObject({receiptMinor:600,creditPaymentCount:2,creditPaymentMinor:600});
 
   });
 });
