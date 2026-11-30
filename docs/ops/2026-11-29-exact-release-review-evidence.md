@@ -66,3 +66,11 @@ receipt. Local filesystem verification and process termination still depend on
 the operating system; this is not proof of a strict maximum maintenance window.
 Hosted review CI runs backup evidence tests, including an isolated synthetic
 local encrypted Restic round trip. This does not configure a real remote.
+
+The hosted previous-runtime rehearsal additionally exercises the exact old API
+customer credit, supplier purchase/credit, cashbook and sync integration suites
+at committed prefixes 0060, 0064, 0070, 0075 and 0078, and verifies the ledger
+fingerprint before/after each run. It then applies 0081 and runs the full old
+API suite/build. This covers selected intermediate committed boundaries, not
+every possible interrupted transaction or inconsistent migration-ledger state.
+Hosted results must pass before this evidence can be used.
