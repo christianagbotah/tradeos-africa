@@ -130,5 +130,20 @@ describe("purchase returns", () => {
   expect(concurrent.map(result=>result.status).sort()).toEqual(["APPLIED","REJECTED"]);
   expect(concurrent.find(result=>result.status==="REJECTED").errorCode).toBe("PURCHASE_OVER_RETURN");
 
- }, 15_000);
+  // Actual posted partial returns beyond the 25-row display window.
+  const bulk=await receive("bulk-return-history",30,100);
+  expect(bulk.status).toBe("APPLIED");
+  const bulkId=bulk.result.purchaseId;
+  const bulkLine=(await pool.query("SELECT id FROM purchase_lines WHERE purchase_id=$1",[bulkId])).rows[0].id;
+  for(let i=0;i<26;i++){
+   const posted=await sync("bulk-return-"+i,"PURCHASE_RETURN_CREATE",{...payload,originalPurchaseId:bulkId,recoveryMethod:"CASH",lines:[{purchaseLineId:bulkLine,quantity:1,sourceLocation:"AVAILABLE"}]});
+   expect(posted.status).toBe("APPLIED");
+  }
+  const complete=await app.inject({method:"GET",url:`/v1/purchases/${bulkId}?businessId=${businessId}`,headers});
+  expect(complete.statusCode).toBe(200);
+  expect(complete.headers["cache-control"]).toContain("no-store");
+  expect(complete.json().returns).toHaveLength(25);
+  expect(complete.json().returnTotals).toMatchObject({count:26,receiptMinor:3000,recoveryMinor:2600,receiptLessRecoveryMinor:400});
+  expect(complete.json().returnTotals.recoveryMinor-complete.json().returnTotals.inventoryRemovedMinor).toBe(complete.json().returnTotals.varianceMinor);
+ }, 30_000);
 });
