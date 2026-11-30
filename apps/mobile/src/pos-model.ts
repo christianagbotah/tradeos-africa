@@ -32,6 +32,18 @@ export type MobileSaleMutationInput = {
 
 const immediatePayments = new Set<MobileImmediatePaymentMethod>(["CASH", "MOMO", "CARD", "BANK", "OTHER"]);
 
+/** Inventory availability is a last-known stock-unit hint, not a stock
+ * reservation or an authorization to post a sale. Old API responses without
+ * reservation fields remain compatible; incomplete evidence is unknown. */
+export function lastKnownSellableStock(row:MobileInventoryItem|undefined,stockUnit:string|null):number|null{
+ if(!row||!stockUnit||row.stockUnitCode!==stockUnit||!Number.isFinite(row.available))return null;
+ if(row.reservedForPickup===undefined&&row.sellableAvailable===undefined)return row.available;
+ if(typeof row.reservedForPickup!=="number"||!Number.isFinite(row.reservedForPickup)||row.reservedForPickup<0||
+    typeof row.sellableAvailable!=="number"||!Number.isFinite(row.sellableAvailable)||
+    row.sellableAvailable!==Math.max(0,row.available-row.reservedForPickup))return null;
+ return row.sellableAvailable;
+}
+
 export function projectSellableItems(catalog: readonly MobileCatalogItem[], inventory: readonly MobileInventoryItem[]): MobileSellableItem[] {
   const inventoryByItem = new Map(inventory.map((item) => [item.id, item]));
   return catalog.flatMap((item) => item.units
@@ -47,7 +59,7 @@ export function projectSellableItems(catalog: readonly MobileCatalogItem[], inve
       priceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
-      availableStock: item.trackStock ? inventoryByItem.get(item.id)?.available ?? null : null,
+      availableStock: item.trackStock ? lastKnownSellableStock(inventoryByItem.get(item.id),item.stockUnitCode) : null,
     })));
 }
 
