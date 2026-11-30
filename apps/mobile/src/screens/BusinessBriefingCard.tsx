@@ -1,0 +1,41 @@
+import {useCallback,useEffect,useRef,useState} from "react";
+import {ActivityIndicator,StyleSheet,Text,View} from "react-native";
+import type {BusinessBriefing,BusinessBriefingRange} from "@tradeos/contracts";
+import type {MobileApiClient} from "../api-client";
+import {Card} from "../components/Card";
+import {Button} from "../components/Button";
+import {Banner} from "../components/Banner";
+import {formatMoney} from "../lib/format";
+import {colors,spacing,typography} from "../theme";
+import {validBriefing,BRIEFING_RANGES} from "../business-briefing";
+
+type Props={api:Pick<MobileApiClient,"getBusinessBriefing">;userId:string;businessId:string;branchId:string;currencyCode:string;online:boolean};
+export function BusinessBriefingCard({api,userId,businessId,branchId,currencyCode,online}:Props){
+ const [range,setRange]=useState<BusinessBriefingRange>("today"),[data,setData]=useState<BusinessBriefing|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState(false);
+ const generation=useRef(0);
+ const refresh=useCallback(async()=>{
+  const n=++generation.current;setData(null);setError(false);setLoading(false);
+  if(!online)return;
+  setLoading(true);
+  try{
+   const result=await api.getBusinessBriefing(userId,businessId,branchId,range);
+   if(n!==generation.current)return;
+   if(!validBriefing(result,businessId,branchId,currencyCode,range))throw Error("Unverified briefing");
+   setData(result);
+  }catch{if(n===generation.current)setError(true);}
+  finally{if(n===generation.current)setLoading(false);}
+ },[api,userId,businessId,branchId,currencyCode,range,online]);
+ useEffect(()=>{void refresh();return()=>{++generation.current;}},[refresh]);
+ const current=online&&data&&validBriefing(data,businessId,branchId,currencyCode,range)?data:null;
+ const money=(n:number)=>formatMoney(n,currencyCode);
+ return <Card style={styles.card}>
+  <View style={styles.row}><Text accessibilityRole="header" style={styles.heading}>Business briefing</Text><Button size="compact" variant="secondary" accessibilityLabel="Refresh business briefing" disabled={!online||loading} onPress={()=>void refresh()}>Refresh</Button></View>
+  <View style={styles.row}>{BRIEFING_RANGES.map(r=><Button key={r.value} size="compact" variant={range===r.value?"gold":"secondary"} accessibilityLabel={r.label+" briefing"} disabled={!online||loading} onPress={()=>setRange(r.value)}>{r.label}</Button>)}</View>
+  {!online?<Text style={styles.muted}>Briefing unavailable offline. Continue recording sales as usual.</Text>:loading?<ActivityIndicator accessibilityLabel="Loading recorded business figures" color={colors.midnight}/>:error?<Banner tone="warning" message="Briefing unavailable. Sales and other operations are unaffected."/>:current?<><Text style={styles.heading}>{current.health.headline}</Text><Text style={styles.muted}>Data quality: {current.dataQuality.toLowerCase()} · Confidence: {current.health.confidence.toLowerCase()}</Text><Text style={styles.muted}>{current.dataQualityMessage}</Text><Text style={styles.muted}>Updated {new Date(current.generatedAt).toLocaleString("en-GH",{timeZone:current.period.timezone})}</Text>
+   <View style={styles.row}>{[["Net sales",current.metrics.netRevenueMinor],["Operating profit",current.metrics.operatingProfitMinor],["Cash balance",current.metrics.cashBalanceMinor],["Customers owe",current.metrics.receivablesMinor]].map(([label,value])=><View style={styles.metric} key={label}><Text style={styles.muted}>{label}</Text><Text style={styles.heading}>{money(Number(value))}</Text></View>)}</View>
+   {current.dataQuality!=="INSUFFICIENT"&&current.actions.length>0?<><Text style={styles.heading}>What needs attention</Text>{current.actions.map(a=><View key={a.code} style={styles.action}><Text style={styles.heading}>{a.title}</Text><Text style={styles.muted}>{a.reason}</Text><Text style={styles.muted}>{a.action}</Text></View>)}</>:null}
+   {!current.inventorySnapshotAligned?<Text style={styles.muted}>Inventory is a current snapshot, not necessarily the report period-end position.</Text>:null}
+  </>:<Text style={styles.muted}>No verified briefing yet.</Text>}
+ </Card>;
+}
+const styles=StyleSheet.create({card:{gap:spacing.s2},row:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",justifyContent:"space-between",gap:spacing.s2},heading:{fontSize:typography.supporting,fontWeight:typography.weightBold,color:colors.textStrong},muted:{fontSize:typography.meta,lineHeight:typography.metaLine,color:colors.textMuted},metric:{flexBasis:"45%",flexGrow:1,minWidth:100,padding:spacing.s2,backgroundColor:colors.surfaceSoft},action:{borderTopWidth:1,borderTopColor:colors.border,paddingTop:spacing.s2,gap:spacing.s1}});

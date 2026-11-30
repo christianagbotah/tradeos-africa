@@ -12,6 +12,7 @@ import { saleActionFeedback, signOutFeedback, type MobileActionFeedback } from "
 import { BottomNav, type BottomNavTab } from "./src/components/BottomNav";
 import { createNativeMobilePersistence, createNativeQueueStorage } from "./src/native-storage";
 import { MobileRuntime } from "./src/runtime";
+import {BusinessBriefingCard} from "./src/screens/BusinessBriefingCard";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { NearMeScreen } from "./src/screens/NearMeScreen";
@@ -260,6 +261,7 @@ function MobileWorkspace() {
             <View style={styles.flex}>
               {activeScreen === "dashboard" ? (
                 <DashboardScreen
+                  briefing={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessBriefingCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} currencyCode={ready.business.currencyCode} online={snapshot.online===true}/>:null}
                   marketplaceAlert={ready&&ready.membership.role==="OWNER"&&snapshot.online===true?<MarketplaceRequestAlert key={[ready.user.id,ready.business.id,ready.branch.id].join(":")} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} onOpen={()=>setScreen("pickupRequests")}/>:null}
                   snapshot={snapshot}
                   onGoToSell={() => setScreen("sell")}
