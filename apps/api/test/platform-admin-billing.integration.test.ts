@@ -227,6 +227,24 @@ describe("System Admin SaaS billing ledger", () => {
     expect((await pool.query("SELECT total_minor::text,status,amount_paid_minor::text FROM subscription_invoices WHERE id=$1",[created.invoiceId])).rows[0]).toEqual({total_minor:"5250",status:"DRAFT",amount_paid_minor:"0"});
     expect(await count("subscription_payments")).toBe(0);
     expect((await pool.query("SELECT count(*)::int AS n FROM platform_audit_events WHERE entity_id=$1 AND event_type='SUBSCRIPTION_DRAFT_PREPARED'",[created.invoiceId])).rows[0].n).toBe(1);
+    await expect(recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:created.invoiceId,amountMinor:5250,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"draft-pay",providerTransactionReference:"draft-pay",status:"SUCCEEDED",receivedAt:new Date().toISOString()})).rejects.toMatchObject({code:"ADMIN_INVOICE_NOT_COLLECTIBLE"});
+    const reviewUrl=`/api/admin/billing/invoices/${created.invoiceId}/draft-review`;
+    const review=await app.inject({method:"GET",url:reviewUrl,headers:cookieHeader(cookie)});
+    expect(review.statusCode,review.body).toBe(200);
+    expect(review.json()).toMatchObject({preparedByCurrentUser:true,total:"₵ 52.50",pricingReference:payload.reviewReference});
+    const reviewCookie=await adminCookieFor("draft-reviewer@tradeos.test","BILLING");
+    const decisionUrl=`/api/admin/billing/invoices/${created.invoiceId}/draft-decision`;
+    const decision={decision:"ISSUE",confirmed:true,reason:"Independent approved commercial review",expectedUpdatedAt:review.json().expectedUpdatedAt};
+    const decide=(body:typeof decision,who=reviewCookie)=>app.inject({method:"POST",url:decisionUrl,headers:jsonHeaders(who),payload:body});
+    expect((await decide(decision,cookie)).statusCode).toBe(403);
+    expect((await decide(decision,support)).statusCode).toBe(403);
+    expect((await decide({...decision,confirmed:false})).statusCode).toBe(400);
+    const issued=await decide(decision);
+    expect(issued.statusCode,issued.body).toBe(200);
+    expect(issued.json()).toMatchObject({status:"OPEN",applied:true});
+    expect((await decide(decision)).json()).toMatchObject({status:"OPEN",applied:false});
+    expect(await invoiceState(created.invoiceId)).toMatchObject({status:"OPEN",amount_paid_minor:"0"});
+    expect(await count("subscription_payments")).toBe(0);
   });
 
   it("rejects divergent provider replays instead of silently changing money", async () => {

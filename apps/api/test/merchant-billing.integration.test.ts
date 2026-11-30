@@ -67,6 +67,9 @@ describe("merchant subscription and billing visibility",()=>{
     await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
       SELECT business_id,subscription_id,'INTERNAL-DRAFT','GHS',5000,5000,'DRAFT',period_end,period_end+interval '1 month',period_end+interval '7 days'
       FROM subscription_invoices WHERE id=$1`,[aInvoice.invoiceId]);
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+      SELECT business_id,subscription_id,'DRAFT-VOID-TEST','GHS',5000,5000,'VOID',period_end,period_end+interval '1 month',period_end+interval '7 days'
+      FROM subscription_invoices WHERE id=$1`,[aInvoice.invoiceId]);
     const before=await pool.query("SELECT COUNT(*)::int AS n FROM subscription_payments");
     const res=await app.inject({method:"GET",url:path(a),headers:a.headers});
     expect(res.statusCode,res.body).toBe(200);

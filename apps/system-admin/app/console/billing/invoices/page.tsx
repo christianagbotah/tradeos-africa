@@ -18,7 +18,7 @@ export default function InvoicesPage(){
     {loading?<div className="admin-api-state" role="status">Loading invoices…</div>:null}
     <div className="admin-billing-grid">{filtered.map(invoice=><article className="admin-billing-card" key={invoice.id}><div className="admin-billing-card__head"><div><strong>{invoice.invoiceNumber}</strong><small>{invoice.businessName}</small></div><Badge tone={tone(invoice.status)}>{invoice.status.toLowerCase().replaceAll("_"," ")}</Badge></div><div className="admin-billing-card__amount">{formatMinor(invoice.totalMinor,invoice.currencyCode)}</div><div className="admin-billing-card__facts"><span>Paid {formatMinor(invoice.amountPaidMinor,invoice.currencyCode)}</span><span>Due {new Date(invoice.dueAt).toLocaleDateString()}</span></div><button className="admin-secondary-button" type="button" onClick={()=>void openInvoice(invoice.id)}>{selectedInvoiceId===invoice.id?"Refresh details":"View invoice"}</button></article>)}</div>
     {!loading&&filtered.length===0?<div className="admin-api-state">No invoices match this view.</div>:null}
-    {detail?<Section title={`Invoice ${detail.invoiceNumber}`} sub="Commercial and provider details are shown only when you drill in." padded><div className="admin-billing-detail"><div><span>Tenant</span><strong>{detail.businessName}</strong></div><div><span>Subtotal</span><strong>{formatMinor(detail.subtotalMinor,detail.currencyCode)}</strong></div><div><span>Tax</span><strong>{formatMinor(detail.taxMinor,detail.currencyCode)}</strong></div><div><span>Paid</span><strong>{formatMinor(detail.amountPaidMinor,detail.currencyCode)}</strong></div><div><span>Period</span><strong>{new Date(detail.periodStart).toLocaleDateString()} – {new Date(detail.periodEnd).toLocaleDateString()}</strong></div><div><span>Provider</span><strong>{detail.provider??"Not assigned"}</strong></div></div><details className="admin-billing-details"><summary>Provider reference & identifiers</summary><code>{detail.providerInvoiceReference??"No provider invoice reference"}</code><code>{detail.id}</code></details></Section>:null}
+    {detail?<Section title={`Invoice ${detail.invoiceNumber}`} sub="Commercial and provider details are shown only when you drill in." padded><div className="admin-billing-detail"><div><span>Tenant</span><strong>{detail.businessName}</strong></div><div><span>Subtotal</span><strong>{formatMinor(detail.subtotalMinor,detail.currencyCode)}</strong></div><div><span>Tax</span><strong>{formatMinor(detail.taxMinor,detail.currencyCode)}</strong></div><div><span>Paid</span><strong>{formatMinor(detail.amountPaidMinor,detail.currencyCode)}</strong></div><div><span>Period</span><strong>{new Date(detail.periodStart).toLocaleDateString()} – {new Date(detail.periodEnd).toLocaleDateString()}</strong></div><div><span>Provider</span><strong>{detail.provider??"Not assigned"}</strong></div></div><details className="admin-billing-details"><summary>Provider reference & identifiers</summary><code>{detail.providerInvoiceReference??"No provider invoice reference"}</code><code>{detail.id}</code></details>{detail.status==="DRAFT"&&adminUser&&["SUPER_ADMIN","PLATFORM_ADMIN","BILLING"].includes(adminUser.role)?<DraftReview key={adminUser.id+":"+detail.id+":"+detail.updatedAt} invoiceId={detail.id} onDecided={()=>{void openInvoice(detail.id);void reload();}}/>:null}</Section>:null}
   </div>;
 }
 function formatMinor(amountMinor:number,currencyCode:string){try{return new Intl.NumberFormat("en-GH",{style:"currency",currency:currencyCode}).format(amountMinor/100);}catch{return `${currencyCode} ${(amountMinor/100).toFixed(2)}`;}}
@@ -72,4 +72,36 @@ function DraftPreparation({row,close,onPrepared}:{row:ReadinessRow;close:()=>voi
   <button className="admin-secondary-button" type="submit" disabled={busy}>{busy?"Preparing…":"Save internal draft"}</button>
   <button className="admin-secondary-button" type="button" onClick={close} disabled={busy}>Cancel</button>
  </form>;
+}
+
+type DraftEvidence={invoiceId:string;expectedUpdatedAt:string;preparedByCurrentUser:boolean;pricingReference:string;preparationReason:string;periodStart:string;periodEnd:string;dueAt:string;subtotal:string;tax:string;total:string};
+function DraftReview({invoiceId,onDecided}:{invoiceId:string;onDecided:()=>void}){
+ const {apiFetch}=usePlatformAdminSession();
+ const {data,loading,error}=useAdminResource<DraftEvidence>("/api/admin/billing/invoices/"+encodeURIComponent(invoiceId)+"/draft-review");
+ const [decision,setDecision]=useState("ISSUE"),[reason,setReason]=useState(""),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[failure,setFailure]=useState("");
+ const review=!loading&&!error&&data?.invoiceId===invoiceId?data:null;
+ async function submit(){
+  if(!review||!confirmed||busy||(decision==="ISSUE"&&review.preparedByCurrentUser))return;
+  setBusy(true);setFailure("");
+  try{
+   const response=await apiFetch("/api/admin/billing/invoices/"+encodeURIComponent(invoiceId)+"/draft-decision",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({decision,reason,confirmed,expectedUpdatedAt:review.expectedUpdatedAt})});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok||result.invoiceId!==invoiceId)throw new Error(result.message??"Decision could not be confirmed.");
+   onDecided();
+  }catch(e){setFailure(e instanceof Error?e.message:"Decision could not be confirmed.");}finally{setBusy(false);}
+ }
+ return <section className="admin-billing-card" aria-label="Draft approval">
+  <strong>Review and decide</strong>
+  {loading?<p role="status">Checking recorded preparation…</p>:!review?<Banner tone="danger" title="Draft evidence unavailable">{error??"Refresh and try again."}</Banner>:<form onSubmit={e=>{e.preventDefault();void submit();}}>
+    <p>Subtotal {review.subtotal} · Tax {review.tax} · Total <strong>{review.total}</strong></p>
+    <p>Period {review.periodStart.slice(0,10)} – {review.periodEnd.slice(0,10)} · Due {review.dueAt.slice(0,10)} (UTC)</p>
+    <p>Pricing and tax reference: {review.pricingReference}</p><p>Preparation reason: {review.preparationReason}</p>
+    {review.preparedByCurrentUser&&<p>Another authorized reviewer must approve issuance. You may void this draft instead.</p>}
+    <label>Decision<select className="admin-field__input" value={decision} onChange={e=>{setDecision(e.target.value);setConfirmed(false);}} disabled={busy}><option value="ISSUE" disabled={review.preparedByCurrentUser}>Approve and issue</option><option value="VOID">Void draft</option></select></label>
+    <label>Review reason<input className="admin-field__input" required maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
+    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> {decision==="ISSUE"?"I reviewed the agreed price, tax, period and due date. Issuance makes the invoice visible and collectible; it does not charge the merchant.":"I confirm this draft should be voided without issuing it."}</label>
+    {failure&&<Banner tone="danger" title="Decision not confirmed">{failure}</Banner>}
+    <button className="admin-secondary-button" type="submit" disabled={busy||!confirmed||!reason.trim()||(decision==="ISSUE"&&review.preparedByCurrentUser)}>{busy?"Submitting…":decision==="ISSUE"?"Issue invoice":"Void draft"}</button>
+  </form>}
+ </section>;
 }
