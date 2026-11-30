@@ -138,6 +138,8 @@ try{
   },
   backup:async()=>{
    run('/usr/bin/systemctl',['start','lightworld-tradeos-staging-backup.service'],{timeout:960000});
+   // Root-only replication is authorized by the dedicated offsite configuration.
+   run('/usr/bin/python3',['-B',path.join(scripts,'check-root-backup-evidence.py'),'--replicate'],{timeout:960000});
    const report=backupEvidence();
    if(Date.now()-report.ageSeconds*1000<stoppedAt-1000)fail('Backup not created during maintenance');
    return report;
