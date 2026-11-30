@@ -56,6 +56,18 @@ afterEach(() => {
 });
 
 describe("WebOfflineQueue durable storage boundary", () => {
+  it("preserves unreadable legacy and business queue records rather than overwriting them",async()=>{
+    const storage=new FakeLocalStorage();installWindow(storage);
+    const queue=makeQueue();queue.sessions.save(session("business-a"));
+    storage.setItem(QUEUE_KEY,"{broken");
+    await expect(queue.getSnapshot("business-a")).rejects.toThrow("Offline mutation persistence failed");
+    expect(storage.getItem(QUEUE_KEY)).toBe("{broken");
+    storage.removeItem(QUEUE_KEY);
+    const key="tradeos.web.mutationQueue.v2.business-a";
+    storage.setItem(key,"{bad");
+    await expect(queue.enqueue(queue.build({businessId:"business-a",branchId:"branch-1",mutationType:"CUSTOMER_PAYMENT_CREATE",payload:{customerId:"customer-1",amountMinor:1000,method:"CASH"}}))).rejects.toThrow("Offline mutation persistence failed");
+    expect(storage.getItem(key)).toBe("{bad");
+  });
   it("rejects enqueue when the browser cannot durably persist the mutation", async () => {
     const storage = new FakeLocalStorage();
     installWindow(storage);
