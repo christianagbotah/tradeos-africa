@@ -5,6 +5,8 @@ on:
       - '.github/workflows/previous-runtime-0081-rehearsal.yml'
       - 'packages/db/migrations/**'
       - 'apps/api/src/migrations/**'
+      - 'ops/release/**'
+      - 'test/test_root_backup_evidence.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,8 +59,13 @@ jobs:
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client-18
+          sudo apt-get install -y postgresql-client-18 restic
           echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Test backup evidence and synthetic encrypted repository round trip
+        working-directory: review
+        env:
+          TRADEOS_SYNTHETIC_RESTIC_TEST: '1'
+        run: python3 -B -m unittest discover -s test -p test_root_backup_evidence.py -v
       - name: Install candidate migration runner
         working-directory: candidate
         run: pnpm --filter @tradeos/api... install --frozen-lockfile

@@ -177,7 +177,18 @@ def retrieve_digest(args, env, size, timeout=300):
             process.wait(timeout=5)
         process.stdout.close()
 
+# Leave a two-minute margin below the enclosing activation adapter's
+# 960-second process timeout. Never start another transfer after expiration.
+REPLICATION_BUDGET_SECONDS = 840
+
+def remaining_budget(deadline, cap):
+    remaining=deadline-time.monotonic()
+    if remaining<=0:
+        raise ValueError("Offsite replication deadline exceeded")
+    return min(cap,remaining)
+
 def replicate(root, now):
+    deadline=time.monotonic()+REPLICATION_BUDGET_SECONDS
     env, opts, binding = configuration()
     before, batch = evidence(root, now, True)
     if not before["fresh"]:
@@ -187,7 +198,7 @@ def replicate(root, now):
     # Backup only six explicit root-private files from this exact batch.
     # An exact snapshot ID, never 'latest', is required for each retrieval.
     proc = subprocess.run([RESTIC,*opts,"backup","--json","--quiet","--tag","tradeos-staging",*(str(batch/name) for name in names)],
-                          env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600, check=True)
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining_budget(deadline,600), check=True)
     if len(proc.stdout) > 1024*1024:
         raise ValueError("Oversized restic result")
     summaries = [line for line in map(json.loads,proc.stdout.splitlines()) if line.get("message_type")=="summary"]
@@ -196,13 +207,15 @@ def replicate(root, now):
     snapshot = summaries[0]["snapshot_id"]
     for name in names:
         size=(batch/name).stat().st_size
-        actual=retrieve_digest([RESTIC,*opts,"--no-cache","dump",snapshot,str(batch/name)],env,size)
+        actual=retrieve_digest([RESTIC,*opts,"--no-cache","dump",snapshot,str(batch/name)],env,size,timeout=remaining_budget(deadline,300))
         if actual!=expected[name]:
             raise ValueError("Remote archive checksum mismatch")
+    remaining_budget(deadline,840)
     finished=dt.datetime.now(dt.timezone.utc)
     after, latest=evidence(root,finished,True)
     if latest != batch or not after["fresh"] or configuration()[2] != binding or any(sha256(batch/n)!=expected[n] for n in names):
         raise ValueError("Backup or authorization changed during replication")
+    remaining_budget(deadline,840)
     receipt={"scope":"tradeos-africa/staging","batch":batch.name,"configurationBinding":binding,
              "manifestSha256":expected["SHA256SUMS"],"restoreReportSha256":expected["restore-status.json"],
              "snapshotId":snapshot,"retrievedFiles":names,"verifiedAt":finished.isoformat()}

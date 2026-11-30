@@ -58,3 +58,11 @@ normal no-argument checker is read-only. The cutover adapter repeats this
 procedure after its maintenance backup, before migrations; any failure holds
 the release and restores the prior application if already quiesced. No automatic
 offsite timer, no live change and no approval to run the draft on a real target.
+
+The replication helper now uses a shared 840-second monotonic transfer budget,
+capped at 600 seconds for upload and 300 seconds per retrieval, below the
+960-second adapter timeout. Expiration is fail-closed and cannot produce a new
+receipt. Local filesystem verification and process termination still depend on
+the operating system; this is not proof of a strict maximum maintenance window.
+Hosted review CI runs backup evidence tests, including an isolated synthetic
+local encrypted Restic round trip. This does not configure a real remote.

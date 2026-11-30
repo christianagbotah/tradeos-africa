@@ -131,7 +131,9 @@ class BackupEvidenceTests(unittest.TestCase):
             self.assertIn("backup",args)
             self.assertEqual(args[-6:],[str(self.backup/name) for name in names])
             return subprocess.CompletedProcess(args,0,stdout=json.dumps({"message_type":"summary","snapshot_id":snapshot}).encode()+b"\n")
-        def fake_retrieve(args,env,size):
+        def fake_retrieve(args,env,size,timeout):
+            self.assertGreater(timeout,0)
+            self.assertLessEqual(timeout,300)
             commands.append(args)
             self.assertEqual(args[-2],snapshot)
             self.assertEqual(size,Path(args[-1]).stat().st_size)
@@ -141,6 +143,23 @@ class BackupEvidenceTests(unittest.TestCase):
             self.assertEqual(len(commands),7)
             self.assertTrue(module.evidence(self.root,dt.datetime.now(dt.timezone.utc))["offsiteVerified"])
             self.assertFalse(json.loads((self.backup/"restore-status.json").read_text())["offsiteVerified"])
+
+    def test_shared_deadline_never_starts_another_transfer(self):
+        now=self.fresh_fixture()
+        def fake_run(args,**kwargs):
+            self.assertGreater(kwargs["timeout"],0)
+            self.assertLessEqual(kwargs["timeout"],600)
+            return subprocess.CompletedProcess(args,0,stdout=json.dumps({"message_type":"summary","snapshot_id":"b"*64}).encode())
+        elapsed=[100.0]
+        def retrieve(args,env,size,timeout):
+            self.assertLessEqual(timeout,300)
+            elapsed[0]+=module.REPLICATION_BUDGET_SECONDS
+            return module.sha256(Path(args[-1]))
+        with patch.object(module,"configuration",return_value=({},[],"a"*64)),patch.object(module.time,"monotonic",side_effect=lambda:elapsed[0]),patch.object(module.subprocess,"run",side_effect=fake_run),patch.object(module,"retrieve_digest",side_effect=retrieve) as dump:
+            with self.assertRaisesRegex(ValueError,"deadline exceeded"):
+                module.replicate(self.root,now)
+            self.assertEqual(dump.call_count,1)
+            self.assertFalse((self.backup/"offsite-receipt.json").exists())
 
     def test_failed_retrieval_cannot_create_receipt(self):
         now=self.fresh_fixture()
