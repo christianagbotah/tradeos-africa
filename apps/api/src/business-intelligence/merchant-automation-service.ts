@@ -96,13 +96,18 @@ export async function readMerchantAutomation(
   // owner approval. Manual tasks never count as automation outcomes.
   const counts=(await tx.query<{
     proposals:number;approved:number;rejected:number;pending:number;canceled:number;other:number;
-    created:number;done:number;open:number;snoozed:number;task_canceled:number;manual:number;median_hours:number|string|null;
+    created:number;done:number;open:number;snoozed:number;task_canceled:number;manual:number;median_hours:number|string|null;useful:number;not_useful:number;unsure:number;
   }>(`WITH cohort AS (
     SELECT id,state,approved_at,approved_by_user_id FROM business_automation_runs
     WHERE business_id=$1 AND branch_id=$2 AND policy_id=$3::uuid
       AND created_at >= $4 AND created_at <= $5
   ), tasks AS (
-    SELECT t.state,t.created_at,t.completed_at
+    SELECT t.state,t.created_at,t.completed_at,
+      CASE WHEN t.state='DONE' THEN (
+        SELECT CASE WHEN count(*)=1 THEN min(e.evidence->>'reviewOutcome') END
+        FROM business_action_events e WHERE e.business_id=t.business_id AND e.action_id=t.id
+          AND e.event_type='STATE_CHANGED' AND e.to_state='DONE' AND e.occurred_at=t.completed_at
+      ) END AS review_outcome
     FROM business_action_items t JOIN cohort c ON c.id=t.source_automation_run_id
     WHERE t.business_id=$1 AND t.branch_id=$2
       AND c.state='SUCCEEDED' AND c.approved_at IS NOT NULL AND c.approved_by_user_id IS NOT NULL
@@ -118,6 +123,9 @@ export async function readMerchantAutomation(
   SELECT pc.*, (pc.proposals-pc.approved-pc.rejected-pc.pending-pc.canceled)::int AS other,
     (SELECT count(*)::int FROM tasks) AS created,
     (SELECT count(*)::int FROM tasks WHERE state='DONE') AS done,
+    (SELECT count(*)::int FROM tasks WHERE review_outcome='USEFUL') AS useful,
+    (SELECT count(*)::int FROM tasks WHERE review_outcome='NOT_USEFUL') AS not_useful,
+    (SELECT count(*)::int FROM tasks WHERE review_outcome='UNSURE') AS unsure,
     (SELECT count(*)::int FROM tasks WHERE state='OPEN') AS open,
     (SELECT count(*)::int FROM tasks WHERE state='SNOOZED') AS snoozed,
     (SELECT count(*)::int FROM tasks WHERE state='CANCELED') AS task_canceled,
@@ -131,6 +139,7 @@ export async function readMerchantAutomation(
     automatedTasksCreated:counts.created,automatedTasksCompleted:counts.done,automatedTasksOpen:counts.open,
     automatedTasksSnoozed:counts.snoozed,automatedTasksCanceled:counts.task_canceled,manualTasksCreated:counts.manual,
     completionRate:counts.created?counts.done/counts.created:null,
+    reviewFeedback:{useful:counts.useful,notUseful:counts.not_useful,unsure:counts.unsure,unrated:counts.done-counts.useful-counts.not_useful-counts.unsure},
     medianCompletionHours:counts.median_hours===null?null:Number(counts.median_hours),
   };
   return {

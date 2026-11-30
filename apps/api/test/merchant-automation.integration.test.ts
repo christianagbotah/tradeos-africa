@@ -162,7 +162,8 @@ describe("owner-approved merchant action automation", () => {
     const first=(await propose(a)).json().pending[0];
     expect((await decide(a,first.id,"APPROVE")).statusCode).toBe(200);
     const task=(await pool.query("SELECT id FROM business_action_items WHERE source_automation_run_id=$1",[first.id])).rows[0].id;
-    const completed=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"DONE",expectedState:"OPEN"}});
+    const taskRevision=(await pool.query("SELECT updated_at FROM business_action_items WHERE id=$1",[task])).rows[0].updated_at.toISOString();
+    const completed=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:taskRevision,reviewOutcome:"USEFUL"}});
     expect(completed.statusCode).toBe(200);
     await addAlert(a);const manual=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+qs(a),headers:a.headers});
     expect(manual.json().createdCount).toBe(1);
@@ -176,6 +177,13 @@ describe("owner-approved merchant action automation", () => {
     expect(result.statusCode,result.body).toBe(200);
     expect(result.json().effectiveness).toMatchObject({windowDays:30,proposals:2,approved:1,rejected:1,pending:0,canceled:0,other:0,automatedTasksCreated:1,automatedTasksCompleted:1,automatedTasksOpen:0,manualTasksCreated:1,completionRate:1});
     expect(result.json().effectiveness.medianCompletionHours).toBeGreaterThanOrEqual(0);
+    expect(result.json().effectiveness.reviewFeedback).toEqual({useful:1,notUseful:0,unsure:0,unrated:0});
+    const reopen=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"OPEN",expectedState:"DONE",expectedUpdatedAt:completed.json().updatedAt}});
+    expect(reopen.statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:url(a),headers:a.headers})).json().effectiveness.reviewFeedback).toEqual({useful:0,notUseful:0,unsure:0,unrated:0});
+    const again=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:reopen.json().updatedAt}});
+    expect(again.statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:url(a),headers:a.headers})).json().effectiveness.reviewFeedback).toEqual({useful:0,notUseful:0,unsure:0,unrated:1});
     expect((await app.inject({method:"GET",url:url(b),headers:b.headers})).json().effectiveness).toMatchObject({proposals:1,automatedTasksCreated:1,automatedTasksCompleted:0,completionRate:0,manualTasksCreated:0});
   });
   it("serializes concurrent policy changes and approvals without a deadlock",async()=>{

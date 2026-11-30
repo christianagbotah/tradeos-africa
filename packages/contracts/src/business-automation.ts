@@ -45,6 +45,8 @@ export interface MerchantAutomationEffectiveness {
  manualTasksCreated:number;
  completionRate:number|null;
  medianCompletionHours:number|null;
+ /** Feedback only for the current completion of each approved automated task. */
+ reviewFeedback?:{useful:number;notUseful:number;unsure:number;unrated:number};
 }
 export interface MerchantAutomationView {
   businessId: string;

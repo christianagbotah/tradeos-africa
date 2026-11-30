@@ -174,6 +174,7 @@ export function BusinessAutomationPanel() {
             <strong>Last 30 days — recorded outcomes</strong>
             <p>{view.effectiveness.proposals} proposals · {view.effectiveness.approved} approved · {view.effectiveness.rejected} rejected</p>
             <p>{view.effectiveness.automatedTasksCompleted} of {view.effectiveness.automatedTasksCreated} automated tasks done · {view.effectiveness.completionRate===null?"No completion sample":Math.round(view.effectiveness.completionRate*100)+"% completion"}.</p>
+            {view.effectiveness.reviewFeedback?<p>Completion feedback: {view.effectiveness.reviewFeedback.useful} useful · {view.effectiveness.reviewFeedback.notUseful} not useful · {view.effectiveness.reviewFeedback.unsure} unsure · {view.effectiveness.reviewFeedback.unrated} unrated. Only current completed automated tasks.</p>:null}
             <p>{view.effectiveness.manualTasksCreated} manual tasks (excluded). Task completion is not proof of financial benefit or relevance.</p>
           </div>:null}
           <div className={styles.queueHeading}>
