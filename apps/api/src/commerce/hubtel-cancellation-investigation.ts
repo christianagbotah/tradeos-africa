@@ -1,4 +1,4 @@
-import type { DatabasePool } from "../db.js";
+import type { DatabasePool, DatabaseClient } from "../db.js";
 import { withTransaction } from "../db.js";
 import { posFail } from "./hubtel-pos-config.js";
 
@@ -125,7 +125,7 @@ export async function requestHubtelCancellationInvestigation(
 }
 
 export async function readHubtelCancellationInvestigation(
-  pool: DatabasePool, businessId: string, saleId: string,
+  pool: Pick<DatabaseClient,"query">, businessId: string, saleId: string,
 ) {
   const row=(await pool.query<Row>(
     "SELECT id,sale_id,business_id,branch_id,status,created_at "+

@@ -1,4 +1,5 @@
-import type { DatabasePool } from "../db.js";
+import type { DatabasePool, DatabaseClient } from "../db.js";
+import { withTransaction } from "../db.js";
 import { posFail } from "./hubtel-pos-config.js";
 import { readHubtelCancellationInvestigation } from "./hubtel-cancellation-investigation.js";
 
@@ -63,6 +64,12 @@ export async function getHubtelCancellationPreflight(
   if (!UUID.test(input.businessId) || !UUID.test(input.saleId)) {
     posFail("A valid business and sale are required.", "HUBTEL_CANCEL_ID_INVALID", 400);
   }
+  return withTransaction(pool, async tx=>{
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    return assessCancellationSnapshot(tx,input);
+  });
+}
+async function assessCancellationSnapshot(pool:DatabaseClient,input:{businessId:string;saleId:string}){
   const checkout = (await pool.query<CheckoutRow>(
     `SELECT s.id AS sale_id,s.branch_id,s.status AS sale_status,
             p.status AS payment_status,a.state AS attempt_state,
