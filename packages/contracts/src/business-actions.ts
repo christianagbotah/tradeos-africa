@@ -28,6 +28,8 @@ export interface BusinessActionTransition {
   state: BusinessActionState;
   /** Mandatory optimistic concurrency check. */
   expectedState: BusinessActionState;
+  /** Reviewed server revision; newer clients send it to reject reopened stale tasks. */
+  expectedUpdatedAt?: string;
 }
 
 export interface BusinessActionAuditEvent {
