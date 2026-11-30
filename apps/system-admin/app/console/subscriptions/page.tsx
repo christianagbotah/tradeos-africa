@@ -18,6 +18,7 @@ export default function SubscriptionsPage() {
   const { data, loading, error, reload } = useAdminResource<{ subscriptions: Subscription[] }>("/api/admin/subscriptions");
   const { data: plansData } = useAdminResource<{ plans: Plan[] }>("/api/admin/plans");
   const { data: tenantData } = useAdminResource<{ tenants: Tenant[] }>("/api/admin/tenants");
+  const [renewalId,setRenewalId]=useState<string|null>(null);
   const [statusFilter, setStatusFilter] = useState("ALL"); const [query,setQuery]=useState("");
   const [notice,setNotice]=useState<string|null>(null); const [actionError,setActionError]=useState<string|null>(null); const [saving,setSaving]=useState(false);
   useActionFeedbackMessages(notice,actionError);
@@ -68,12 +69,34 @@ export default function SubscriptionsPage() {
     {loading?<div className="admin-api-state" role="status">Loading subscriptions…</div>:null}
     <div className="admin-billing-grid">{filtered.map(subscription=><article className="admin-billing-card" key={subscription.id}>
       <div className="admin-billing-card__head"><div><strong>{subscription.businessName}</strong><small>{subscription.planName} · {subscription.planCode}</small></div><Badge tone={tone(subscription.status)}>{subscription.status.toLowerCase()}</Badge></div>
-      <div className="admin-billing-card__facts"><span>Period ends {formatDate(subscription.currentPeriodEndsAt)}</span><span>{subscription.cancelAtPeriodEnd?"Cancels at period end":"Renews normally"}</span></div>
+      <div className="admin-billing-card__facts"><span>Period ends {formatDate(subscription.currentPeriodEndsAt)}</span><span>{subscription.cancelAtPeriodEnd?"Cancellation scheduled":"Renewal requires review"}</span></div>
+      {canWrite?<button className="admin-secondary-button" type="button" onClick={()=>setRenewalId(subscription.id)}>Review renewal</button>:null}
       {canWrite?<form className="admin-billing-inline-form" onSubmit={e=>void transition(e,subscription)}><select className="admin-field__input" name="action" aria-label="Subscription action">{ACTIONS.map(a=><option key={a} value={a}>{a.replaceAll("_"," ")}</option>)}</select><select className="admin-field__input" name="planId" aria-label="Replacement plan"><option value="">Replacement plan (when changing)</option>{plans.filter(p=>p.active).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><input className="admin-field__input" name="reason" required placeholder="Reason for change" /><button className="admin-primary-button" type="submit" disabled={saving}>Review & confirm</button></form>:null}
     </article>)}</div>
+    {canWrite&&renewalId&&<RenewalReview key={adminUser?.id+":"+renewalId} id={renewalId} close={()=>setRenewalId(null)}/>}
     {!loading&&filtered.length===0?<div className="admin-api-state">No subscriptions match this view.</div>:null}
     {canWrite?<Section title="Assign a subscription" sub="Choose a tenant without a current plan, then confirm the commercial impact." padded><form className="admin-billing-form" onSubmit={assign}><label className="admin-field"><span className="admin-field__label">Tenant</span><select className="admin-field__input" name="businessId" required><option value="">Select tenant</option>{(tenantData?.tenants??[]).map(t=><option key={t.id} value={t.id}>{t.name}{t.subscriptionStatus?` · ${t.subscriptionStatus}`:""}</option>)}</select></label><label className="admin-field"><span className="admin-field__label">Plan</span><select className="admin-field__input" name="planId" required><option value="">Select plan</option>{plans.filter(p=>p.active).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="admin-field"><span className="admin-field__label">Start mode</span><select className="admin-field__input" name="mode"><option value="ACTIVE">Active now</option><option value="TRIAL">Trial</option></select></label><label className="admin-field"><span className="admin-field__label">Reason</span><input className="admin-field__input" name="reason" required placeholder="Why is this subscription being assigned?" /></label><div className="admin-profile-actions admin-billing-form__wide"><button className="admin-primary-button" disabled={saving} type="submit">Review & confirm assignment</button></div></form></Section>:null}
   </div>;
 }
 function tone(status:string):"positive"|"warning"|"danger"|"neutral" { if(status==="ACTIVE")return"positive"; if(status==="TRIALING"||status==="PAUSED")return"warning"; if(status==="PAST_DUE")return"danger"; return"neutral"; }
 function formatDate(value:string|null){return value?new Date(value).toLocaleDateString():"—";}
+
+type PeriodEvidence={status:string;invoiceId:string|null;invoiceNumber:string|null;total:string|null;netCollected:string|null};
+type RenewalEvidence={subscriptionId:string;checkedAt:string;currentPeriodStart:string|null;currentPeriodEnd:string|null;nextPeriodEnd:string|null;decision:string;current:PeriodEvidence;next:PeriodEvidence};
+function RenewalReview({id,close}:{id:string;close:()=>void}){
+ const {data,loading,error,reload}=useAdminResource<RenewalEvidence>("/api/admin/billing/subscriptions/"+encodeURIComponent(id)+"/renewal-review");
+ const review=!loading&&!error&&data?.subscriptionId===id?data:null;
+ return <Section title="Subscription renewal review" sub="Recorded invoice, payment and refund evidence. No subscription is renewed or charged by this review." padded>
+  <button className="admin-secondary-button" type="button" onClick={()=>void reload()}>Refresh evidence</button>
+  <button className="admin-secondary-button" type="button" onClick={close}>Close review</button>
+  {loading?<p role="status">Reconciling billing periods…</p>:!review?<Banner tone="danger" title="Review unavailable">{error??"No verified renewal evidence."}</Banner>:<>
+   <p><Badge tone="neutral">{review.decision.replaceAll("_"," ").toLowerCase()}</Badge></p>
+   <div className="admin-billing-grid">{[{label:"Current period",start:review.currentPeriodStart,end:review.currentPeriodEnd,evidence:review.current},{label:"Next period",start:review.currentPeriodEnd,end:review.nextPeriodEnd,evidence:review.next}].map(p=><article className="admin-billing-card" key={p.label}>
+    <strong>{p.label}</strong><small>{p.start?.slice(0,10)??"—"} – {p.end?.slice(0,10)??"—"} (UTC)</small>
+    <Badge tone={p.evidence.status==="SETTLED"?"positive":"warning"}>{p.evidence.status.replaceAll("_"," ").toLowerCase()}</Badge>
+    {p.evidence.invoiceNumber&&<p>Invoice {p.evidence.invoiceNumber}</p>}
+    {p.evidence.total&&<p>Invoice total {p.evidence.total}</p>}{p.evidence.netCollected&&<p>Reconciled net collections {p.evidence.netCollected}</p>}
+   </article>)}</div><small>Evidence checked {new Date(review.checkedAt).toLocaleString()}. Settlement evidence is not authorization to extend access.</small>
+  </>}
+ </Section>;
+}

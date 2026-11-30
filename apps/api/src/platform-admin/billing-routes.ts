@@ -4,6 +4,7 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {getRenewalReview} from "./billing-renewal-review.js";
 import {getBillingDraftReview,decideBillingDraft} from "./billing-draft-review.js";
 import {prepareBillingDraft} from "./billing-draft.js";
 import { listBillingReadiness } from "./billing-readiness.js";
@@ -36,6 +37,14 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
       const result=await prepareBillingDraft(pool,actor,request.params.id,request.body??{});
       return reply.code(result.created?201:200).send(result);
     }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_DRAFT_FAILED","Invoice draft could not be prepared.");}
+  });
+
+  app.get<{Params:{id:string}}>("/api/admin/billing/subscriptions/:id/renewal-review",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await getRenewalReview(pool,actor,request.params.id);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_RENEWAL_REVIEW_FAILED","Renewal review could not be loaded.");}
   });
 
   app.get<{Params:{id:string}}>("/api/admin/billing/invoices/:id/draft-review",async(request,reply)=>{
