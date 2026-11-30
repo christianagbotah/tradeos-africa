@@ -47,3 +47,5 @@ export * from "./purchase-return-summary.js";
 export * from "./purchase-order-insight.js";
 
 export * from "./business-pulse.js";
+
+export * from "./business-entitlements.js";

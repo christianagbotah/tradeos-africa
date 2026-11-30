@@ -32,6 +32,7 @@ export default function PlansPage() {
   const { data, loading, error, reload } = useAdminResource<{ plans: Plan[] }>("/api/admin/plans");
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [entitlementPlan,setEntitlementPlan]=useState<Plan|null>(null);
   const [editingRevision,setEditingRevision]=useState<string|null>(null);
   const [draft, setDraft] = useState<PlanDraft>(blankDraft);
   const [saving, setSaving] = useState(false);
@@ -106,10 +107,11 @@ export default function PlansPage() {
             <div className="admin-billing-card__facts"><span>{plan.trialDays} trial days</span><span>{plan.public ? "Public" : "Private"}</span><span>{plan.entitlements.length} entitlements</span></div>
             {plan.description ? <p>{plan.description}</p> : null}
             {plan.entitlements.length ? <details><summary>Entitlements</summary><div className="admin-billing-tags">{plan.entitlements.map((item) => <span key={item.code}>{item.code}: {String(item.value)}</span>)}</div></details> : null}
-            {canWrite ? <button className="admin-secondary-button" type="button" onClick={() => edit(plan)}>Edit plan</button> : null}
+            {canWrite ? <><button className="admin-secondary-button" type="button" onClick={() => edit(plan)}>Edit plan</button><button className="admin-secondary-button" type="button" onClick={()=>setEntitlementPlan(plan)}>Edit plan limits</button></> : null}
           </article>
         ))}
       </div>
+      {canWrite&&entitlementPlan&&<PlanEntitlementEditor key={entitlementPlan.id+":"+entitlementPlan.updatedAt} plan={entitlementPlan} latest={plans.find(p=>p.id===entitlementPlan.id)} onClose={()=>setEntitlementPlan(null)} onSaved={async()=>{setEntitlementPlan(null);await reload();setNotice("Plan limits updated.");}}/>}
       {canWrite ? (
         <section id="plan-editor">
           <Section title={editingId ? "Edit plan" : "Create plan"} sub="Money is stored as integer minor units; this form accepts normal major-unit prices." padded>
@@ -130,4 +132,48 @@ export default function PlansPage() {
       ) : null}
     </div>
   );
+}
+
+function PlanEntitlementEditor({plan,latest,onClose,onSaved}:{plan:Plan;latest:Plan|undefined;onClose:()=>void;onSaved:()=>Promise<void>}){
+ const {apiFetch}=usePlatformAdminSession();
+ const originalAi=plan.entitlements.find(e=>e.code==="AI_INSIGHTS");
+ const originalBranches=plan.entitlements.find(e=>e.code==="MAX_BRANCHES");
+ const [ai,setAi]=useState(originalAi?originalAi.value===true?"enabled":originalAi.value===false?"disabled":"review":"unconfigured");
+ const [mode,setMode]=useState(originalBranches?"limited":"unconfigured");
+ const [limit,setLimit]=useState(typeof originalBranches?.value==="number"?String(originalBranches.value):"");
+ const [reason,setReason]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const stale=latest?.updatedAt!==plan.updatedAt;
+ const n=Number(limit),valid=ai!=="review"&&(mode==="unconfigured"||(/^\d+$/.test(limit)&&Number.isSafeInteger(n)&&n>=1))&&reason.trim().length>0;
+ async function save(e:FormEvent<HTMLFormElement>){
+  e.preventDefault();if(stale||busy||!valid)return;
+  // Unknown extension entitlements are preserved byte-for-value through the
+  // typed replacement API rather than lost when editing known fields.
+  const entries=plan.entitlements.filter(e=>e.code!=="MAX_BRANCHES"&&e.code!=="AI_INSIGHTS");
+  if(ai!=="unconfigured")entries.push({code:"AI_INSIGHTS",value:ai==="enabled"});
+  if(mode==="limited")entries.push({code:"MAX_BRANCHES",value:n});
+  setBusy(true);setError("");
+  try{
+   if(!await confirmAction("Confirm plan entitlement changes? These limits affect existing assigned businesses' new AI requests and branch creation/reactivation. Existing branches and recorded transactions are retained."))return;
+   const response=await apiFetch("/api/admin/plans/"+encodeURIComponent(plan.id)+"/entitlements",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({entitlements:entries,expectedUpdatedAt:plan.updatedAt,reason:reason.trim()})});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok)throw Error(result.message??"Plan limits could not be saved.");
+   if(result.plan?.id!==plan.id)throw Error("Plan change response could not be verified.");
+   await onSaved();
+  }catch(e){setError(e instanceof Error?e.message:"Save not confirmed. Refresh before retrying.");}
+  finally{setBusy(false);}
+ }
+ return <Section title={"Plan limits · "+plan.name} sub="Explicit limits affect new operations. Missing rules preserve existing access; unexpired tenant overrides take precedence." padded>
+  {stale&&<Banner tone="warning" title="Plan changed">Close and reopen this editor to review the latest configuration.</Banner>}
+  {error&&<Banner tone="danger" title="Action needed">{error}</Banner>}
+  <form className="admin-billing-form" onSubmit={save}>
+   <label className="admin-field"><span className="admin-field__label">New AI insights</span><select className="admin-field__input" value={ai} onChange={e=>setAi(e.target.value)} disabled={busy}>
+    {ai==="review"&&<option value="review">Invalid existing policy — choose a replacement</option>}<option value="unconfigured">No configured restriction</option><option value="enabled">Included</option><option value="disabled">Restricted</option>
+   </select></label>
+   <label className="admin-field"><span className="admin-field__label">Active branches</span><select className="admin-field__input" value={mode} onChange={e=>setMode(e.target.value)} disabled={busy}><option value="unconfigured">No configured limit</option><option value="limited">Set active branch limit</option></select></label>
+   {mode==="limited"&&<label className="admin-field"><span className="admin-field__label">Maximum active branches</span><input className="admin-field__input" inputMode="numeric" value={limit} onChange={e=>setLimit(e.target.value)} required disabled={busy}/></label>}
+   <label className="admin-field admin-billing-form__wide"><span className="admin-field__label">Reason</span><input className="admin-field__input" required maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
+   <p className="admin-billing-form__wide">Other entitlement codes are preserved unchanged. Changes do not issue an invoice, automatically close branches, or block offline synchronization.</p>
+   <div className="admin-profile-actions admin-billing-form__wide"><button className="admin-primary-button" type="submit" disabled={!valid||stale||busy}>{busy?"Saving…":"Save reviewed plan limits"}</button><button className="admin-secondary-button" type="button" onClick={onClose} disabled={busy}>Close</button></div>
+  </form>
+ </Section>;
 }

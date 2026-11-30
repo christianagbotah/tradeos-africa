@@ -10,6 +10,8 @@ import {
 } from "@tradeos/contracts";
 import { getOfflineQueue } from "../../../lib/offline-sync";
 import { readApiErrorMessage } from "../../../lib/auth-fetch";
+import {useApiFetch} from "../../../lib/use-api-fetch";
+import {validBusinessEntitlementOverview,branchEntitlementLabel,aiEntitlementLabel,type BusinessEntitlementOverview} from "@tradeos/contracts";
 import { Button } from "../ui/button";
 import { BusinessFields, type BusinessFormState, type BusinessType } from "./business-fields";
 import { BranchFields, type BranchDraft } from "./branch-fields";
@@ -809,6 +811,7 @@ function BranchesSection({
       feedback={feedback}
       actions={canManage ? <Button variant="primary" icon={<IconPlus />} onClick={() => setBranchMode(creating ? { kind: "view" } : { kind: "create" })}>{creating ? "Cancel" : "Add branch"}</Button> : undefined}
     >
+      {canManage&&session&&<BranchPlanSummary key={session.businessId+":"+session.staffId} businessId={session.businessId} online={online}/>}
       <div className="tos-settings__branch-list">
         {branches.map((branch) => (
           <article key={branch.id} className="tos-settings__branch-card" data-active-branch={session?.branchId === branch.id}>
@@ -1130,4 +1133,15 @@ function formatDate(value: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "The request could not be completed.";
+}
+
+function BranchPlanSummary({businessId,online}:{businessId:string;online:boolean}){
+ const {data,loading,error,refetch}=useApiFetch<BusinessEntitlementOverview>(online?"/v1/businesses/"+encodeURIComponent(businessId)+"/entitlements":null);
+ const evidence=online&&!loading&&!error&&validBusinessEntitlementOverview(data,businessId)?data:null;
+ return <div className="tos-settings__subpanel">
+  <strong>Plan capacity</strong>
+  {evidence?<><p className="tos-settings__subtext">{branchEntitlementLabel(evidence.branches)}</p><p className="tos-settings__subtext">{aiEntitlementLabel(evidence.aiInsights)}</p><small>Server checks the latest policy before adding or reactivating branches. Existing branches are not automatically disabled.</small></>:
+    <p className="tos-settings__subtext">{!online?"Connect to review plan limits.":loading?"Checking current plan capacity…":"Plan capacity could not be verified."}</p>}
+  {online&&<Button variant="outline" size="sm" disabled={loading} onClick={refetch}>Refresh plan capacity</Button>}
+ </div>;
 }

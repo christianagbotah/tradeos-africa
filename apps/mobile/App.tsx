@@ -355,7 +355,7 @@ function MobileWorkspace() {
                 api={api} userId={ready.user.id} businessId={ready.business.id} role={ready.membership.role} online={snapshot.online===true} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="businessAdmin"&&ready?<BusinessAdminScreen
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
-                api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
+                api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 staffId={ready.membership.staffId} online={snapshot.online===true}
                 portalOrigin={process.env.EXPO_PUBLIC_TRADEOS_API_BASE??DEFAULT_API_BASE}
                 onChanged={()=>{if(!checkoutLock.current){checkoutLock.current=true;void model.start().then(setSnapshot).finally(()=>{checkoutLock.current=false;});}}}
