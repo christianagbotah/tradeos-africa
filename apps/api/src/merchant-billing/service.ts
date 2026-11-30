@@ -49,7 +49,7 @@ export async function loadMerchantBillingOverview(
       "SELECT i.id,i.invoice_number,i.status,i.total_minor::text, " +
       "i.amount_paid_minor::text,i.currency_code,i.issued_at,i.due_at, " +
       "i.period_start,i.period_end FROM subscription_invoices i " +
-      "WHERE i.business_id=$1 ORDER BY i.issued_at DESC,i.id DESC LIMIT 21",
+      "WHERE i.business_id=$1 AND i.status<>'DRAFT' ORDER BY i.issued_at DESC,i.id DESC LIMIT 21",
       [businessId],
     ),
     pool.query<PaymentRow>(
@@ -57,7 +57,7 @@ export async function loadMerchantBillingOverview(
       "pay.amount_minor::text,pay.currency_code,pay.received_at,pay.reconciled_at " +
       "FROM subscription_payments pay JOIN subscription_invoices inv " +
       "ON inv.id=pay.invoice_id AND inv.business_id=pay.business_id " +
-      "WHERE pay.business_id=$1 ORDER BY pay.received_at DESC,pay.id DESC LIMIT 21",
+      "WHERE pay.business_id=$1 AND inv.status<>'DRAFT' ORDER BY pay.received_at DESC,pay.id DESC LIMIT 21",
       [businessId],
     ),
   ]);

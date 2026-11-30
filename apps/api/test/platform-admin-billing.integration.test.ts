@@ -1,3 +1,4 @@
+import {randomUUID} from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { hashPassword } from "../src/auth/security.js";
@@ -186,6 +187,46 @@ describe("System Admin SaaS billing ledger", () => {
     expect(payments.json<{ payments: any[] }>().payments).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: payment.id, status: "SUCCEEDED", amountMinor: 7500 }),
     ]));
+  });
+
+  it("reviews overlapping subscription periods without issuing invoices or accepting support access", async () => {
+    const fixture = await seedInvoice(5000);
+    const cookie = await adminCookieFor("review-billing@tradeos.test", "BILLING");
+    const response = await app.inject({method:"GET",url:"/api/admin/billing/readiness",headers:cookieHeader(cookie)});
+    expect(response.statusCode,response.body).toBe(200);
+    expect(response.json().subscriptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({subscriptionId:fixture.subscriptionId,reviewStatus:"OVERLAPPING_INVOICE",currentPlanPrice:{currencyCode:"GHS",minorUnits:"5000"}})
+    ]));
+    const support = await adminCookieFor("review-support@tradeos.test", "SUPPORT");
+    expect((await app.inject({method:"GET",url:"/api/admin/billing/readiness",headers:cookieHeader(support)})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url:"/api/admin/billing/readiness"})).statusCode).toBe(401);
+    expect((await pool.query("SELECT count(*)::int AS count FROM subscription_invoices WHERE subscription_id=$1",[fixture.subscriptionId])).rows[0].count).toBe(1);
+    expect(await count("subscription_payments")).toBe(0);
+  });
+
+  it("prepares one internal draft for an explicitly reviewed period, with replay and overlap protection",async()=>{
+    const fixture=await seedInvoice(5000);
+    await pool.query("UPDATE subscription_invoices SET status='VOID' WHERE id=$1",[fixture.invoiceId]);
+    const cookie=await adminCookieFor("draft-billing@tradeos.test","BILLING");
+    const response=await app.inject({method:"GET",url:"/api/admin/billing/readiness",headers:cookieHeader(cookie)});
+    const row=response.json().subscriptions.find((s:{subscriptionId:string})=>s.subscriptionId===fixture.subscriptionId);
+    const payload={requestId:randomUUID(),subscriptionVersion:row.subscriptionVersion,planVersion:row.planVersion,currencyCode:"GHS",subtotal:"50.00",tax:"2.50",dueDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),reviewReference:"Approved test pricing and tax review",reason:"Prepare reviewed invoice"};
+    const url=`/api/admin/billing/subscriptions/${fixture.subscriptionId}/draft`;
+    const submit=(body:typeof payload,who=cookie)=>app.inject({method:"POST",url,headers:jsonHeaders(who),payload:body});
+    const support=await adminCookieFor("draft-support@tradeos.test","SUPPORT");
+    expect((await submit(payload,support)).statusCode).toBe(403);
+    expect((await submit({...payload,tax:"2.501"})).statusCode).toBe(400);
+    expect((await submit({...payload,subscriptionVersion:"stale"})).statusCode).toBe(409);
+    const results=await Promise.all([submit(payload),submit({...payload,requestId:randomUUID()})]);
+    expect(results.map(r=>r.statusCode).sort()).toEqual([201,409]);
+    const created=results.find(r=>r.statusCode===201)!.json();
+    const original={...payload,requestId:created.invoiceId};
+    const replay=await submit(original);expect(replay.statusCode,replay.body).toBe(200);
+    expect(replay.json()).toMatchObject({invoiceId:created.invoiceId,created:false,status:"DRAFT"});
+    expect((await submit({...original,tax:"2.51"})).statusCode).toBe(409);
+    expect((await pool.query("SELECT total_minor::text,status,amount_paid_minor::text FROM subscription_invoices WHERE id=$1",[created.invoiceId])).rows[0]).toEqual({total_minor:"5250",status:"DRAFT",amount_paid_minor:"0"});
+    expect(await count("subscription_payments")).toBe(0);
+    expect((await pool.query("SELECT count(*)::int AS n FROM platform_audit_events WHERE entity_id=$1 AND event_type='SUBSCRIPTION_DRAFT_PREPARED'",[created.invoiceId])).rows[0].n).toBe(1);
   });
 
   it("rejects divergent provider replays instead of silently changing money", async () => {

@@ -4,6 +4,9 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {prepareBillingDraft} from "./billing-draft.js";
+import { listBillingReadiness } from "./billing-readiness.js";
+
 const ADMIN_COOKIE = "__Host-tradeos_admin_session";
 
 export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: DatabasePool): void {
@@ -14,6 +17,24 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
     } catch (error) {
       return sendBillingError(request, reply, error, "ADMIN_METRICS_FAILED", "Platform metrics could not be loaded.");
     }
+  });
+
+  app.get("/api/admin/billing/readiness", async (request, reply) => {
+    try {
+      const actor = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control", "no-store");
+      return await listBillingReadiness(pool, actor);
+    } catch (error) {
+      return sendBillingError(request, reply, error, "ADMIN_BILLING_REVIEW_FAILED", "Billing readiness could not be loaded.");
+    }
+  });
+
+  app.post<{Params:{id:string};Body:Parameters<typeof prepareBillingDraft>[3]}>("/api/admin/billing/subscriptions/:id/draft",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      const result=await prepareBillingDraft(pool,actor,request.params.id,request.body??{});
+      return reply.code(result.created?201:200).send(result);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_DRAFT_FAILED","Invoice draft could not be prepared.");}
   });
 
   app.get("/api/admin/billing/invoices", async (request, reply) => {
