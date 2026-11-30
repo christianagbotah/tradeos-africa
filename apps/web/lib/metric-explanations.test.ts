@@ -1,6 +1,5 @@
 import {describe,expect,it} from "vitest";
-import type {FinancialSummaryReport} from "./reports.js";
-import {explainFinancialMetric} from "./metric-explanations.js";
+import {explainFinancialMetric,type FinancialSummaryReport} from "@tradeos/contracts";
 const flow={grossRevenueMinor:10000,returnsRevenueMinor:1000,netRevenueMinor:9000,netCogsMinor:5000,grossProfitMinor:4000,expenseMinor:2000,purchaseReturnVarianceMinor:-100,operatingProfitMinor:1900,cashInflowMinor:9000,cashOutflowMinor:11000,netCashMovementMinor:-2000};
 const report={flow,previousFlow:{...flow,operatingProfitMinor:1000},position:{cashBalanceMinor:7000,receivablesMinor:1000,payablesMinor:2000,inventoryValueMinor:2500,inventoryAvailableValueMinor:2000,inventoryQuarantineValueMinor:500,inventoryOtherValueMinor:0,inventorySnapshotAt:"2026-11-30T12:00:00Z"},previousPosition:{cashBalanceMinor:9000,receivablesMinor:0,payablesMinor:1000},period:{to:"2026-11-30T00:00:00Z"}} as FinancialSummaryReport;
 describe("Canonical metric explanations",()=>{
