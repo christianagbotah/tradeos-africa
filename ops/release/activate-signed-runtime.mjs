@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {controlledCutover} from './controlled-cutover.mjs';
+import {controlledCutover,finalSchemaReady} from './controlled-cutover.mjs';
 import {assessReleaseRetention} from './release-retention-plan.mjs';
 import {verifyRuntimeTree} from './verify-runtime-tree.mjs';
 const [sha,quarantine,approved,...extra]=process.argv.slice(2);
@@ -45,7 +45,7 @@ function dbQuiet(){
  return run('/usr/sbin/runuser',['-u','postgres','--','/usr/local/apps/pgsql18/bin/psql','-X','-At','-v','ON_ERROR_STOP=1','-h','/home/lightworld/shared/tradeos-staging/pgsocket','-p','56380','-U','postgres','-d','tradeos_staging','-c',"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()"])==='0';
 }
 function snapshot(root){
- const args=['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','/usr/bin/node','--env-file='+envFile,path.join(scripts,'check-signed-release-readiness.mjs'),root,sha];
+ const args=['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','/usr/bin/node','--env-file='+envFile,path.join(scripts,'check-signed-release-readiness.mjs'),root,sha,'--admission=0081'];
  let output;
  try{output=execFileSync('/usr/sbin/runuser',args,{env,encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']});}
  catch(error){if(error.status!==65||!error.stdout)fail('Database readiness check failed');output=error.stdout;}
@@ -53,6 +53,7 @@ function snapshot(root){
  if(report.sourceCommit!==sha||report.readOnly!==true||report.authorizedToDeploy!==false)fail('Invalid readiness report');
  return report;
 }
+function backupEvidence(){return JSON.parse(run('/usr/bin/python3',['-B',path.join(scripts,'check-root-backup-evidence.py')]));}
 function financeClear(report){return report.invalidScopes===0&&Array.isArray(report.finance?.blockers)&&report.finance.blockers.every(x=>x.check==='unpublishedOutboxEvents');}
 function pids(){
  const list=JSON.parse(run('/usr/bin/pm2',['jlist']));
@@ -87,6 +88,9 @@ try{
  if(![previousSha,oldRollback].every(s=>/^[a-f0-9]{40}$/.test(s)))fail('Invalid rollback metadata');
  const previous=path.join(releases,previousSha),rollback=path.join(releases,oldRollback),target=path.join(releases,sha);
  if(!fs.lstatSync(current).isSymbolicLink()||fs.realpathSync(current)!==previous||!fs.lstatSync(previous).isDirectory()||!fs.lstatSync(rollback).isDirectory()||fs.existsSync(target))fail('Release or rollback identity mismatch');
+ // This reviewed installation admits only the exact main source from which
+ // it was installed, never a later main commit or a maintenance proof.
+ if(rootFile(path.join(scripts,'installer-source-commit'))!==sha)fail('Activation requires the exact independently reviewed installed source');
  if(mainIdentity()!==sha)fail('Main advanced');
  const inventory=retention(previousSha,oldRollback);
  if(!inventory.readyForNewRelease)fail('Unmanaged release inventory requires independent recovery review before staging');
@@ -104,7 +108,13 @@ try{
    if(!storageReady) return {storageReady:false};
    if(mainIdentity()!==sha||!healthyAt(previous))fail('Previous runtime or source not verified');
    const report=snapshot(quarantine);
-   return {artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,previousVerified:true};
+   // Hold before staging or stopping processes unless the root checker has
+   // current, schema-matched local and offsite recovery evidence.
+   const backup=backupEvidence();
+   const offsiteRecoveryReady=backup.fresh===true&&backup.checksumsVerified===true&&
+     backup.isolatedRestoresVerified===3&&backup.offsiteVerified===true&&
+     backup.migrationRows===report.migration.ledger.appliedMigrations;
+   return {offsiteRecoveryReady,artifactVerified:true,scope:'tradeos-africa/staging',storageReady,financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,previousVerified:true};
   },
   stage:async()=>{
    if(mainIdentity()!==sha)fail('Main advanced before staging');
@@ -128,27 +138,29 @@ try{
   },
   backup:async()=>{
    run('/usr/bin/systemctl',['start','lightworld-tradeos-staging-backup.service'],{timeout:960000});
-   const report=JSON.parse(run('/usr/bin/python3',['-B',path.join(scripts,'check-root-backup-evidence.py')]));
+   // Root-only replication is authorized by the dedicated offsite configuration.
+   run('/usr/bin/python3',['-B',path.join(scripts,'check-root-backup-evidence.py'),'--replicate'],{timeout:960000});
+   const report=backupEvidence();
    if(Date.now()-report.ageSeconds*1000<stoppedAt-1000)fail('Backup not created during maintenance');
    return report;
   },
   recheck:async()=>{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed');
    const report=snapshot(target);
-   return {quiescent:dbQuiet(),financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,sourceCommit:report.sourceCommit,migrationRows:report.migration.ledger.appliedMigrations,migrationAction:report.migration.migrationAction};
+   return {quiescent:dbQuiet(),financeClear:financeClear(report),migrationEligible:report.migration.expansionEligible,targetMigrationRows:report.migration.targetMigrationRows,sourceCommit:report.sourceCommit,migrationRows:report.migration.ledger.appliedMigrations,migrationAction:report.migration.migrationAction};
   },
   migrate:async()=>{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed before migration');
    run('/usr/sbin/runuser',['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','TRADEOS_RELEASE_SHA='+sha,'PGOPTIONS=-c lock_timeout=5000 -c statement_timeout=60000','/usr/bin/node','--env-file='+envFile,path.join(target,'apps/api/dist/scripts/apply-migrations.js'),path.join(target,'packages/db/migrations')],{timeout:120000});
   },
-  verifySchema:async()=>{if(!dbQuiet())fail('Database not quiescent');const r=snapshot(target);return {appliedMigrations:r.migration.ledger.appliedMigrations,compatible:r.migration.ledger.compatible&&financeClear(r)};},
+  verifySchema:async()=>{if(!dbQuiet())fail('Database not quiescent');const r=snapshot(target);return {appliedMigrations:r.migration.ledger.appliedMigrations,compatible:finalSchemaReady(r,sha,81)&&financeClear(r)};},
   activate:async()=>{if(mainIdentity()!==sha)fail('Main advanced before activation');common('activate_release_target',[target]);},
   restart:async()=>restart(),
   health:async()=>{const ok=healthyAt(target);return {api:ok,web:ok,admin:ok,public:ok,sourceIdentity:ok};},
   commit:async()=>{writeAtomic('previous-release',previousSha+'\n');writeAtomic('last-successful-release',sha+'\n');},
   restore:async()=>{common('activate_release_target',[previous]);restart();if(!healthyAt(previous))fail('Rollback health failed');writeAtomic('last-successful-release',previousSha+'\n');writeAtomic('previous-release',oldRollback+'\n');},
  };
- const result=await controlledCutover(ops,{sha,previousSha,explicitApproval:true});
+ const result=await controlledCutover(ops,{sha,previousSha,explicitApproval:true,targetMigrationRows:81});
  // Report the old rollback for review. A completed cutover is not an
  // authorization to delete historical runtimes. A later activation must
  // not stage another release until the inventory is reconciled.

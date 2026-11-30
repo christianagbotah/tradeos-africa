@@ -14,6 +14,7 @@ mode="$(stat -c %a /var/lock/lightworld-deploy)"; (( (8#$mode & 0022)==0 )) || e
 exec {lock_fd}>"$lock"
 flock -n "$lock_fd" || exit 75
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+[[ "$(cat -- "$script_dir/installer-source-commit")" == "$sha" ]] || { echo 'Intake requires exact independently reviewed installed source' >&2; exit 65; }
 [[ "$(gh api "repos/$repo/branches/main" --jq .commit.sha)" == "$sha" ]] || exit 65
 gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" --arg repo "$repo" '
  .head_sha==$sha and .head_repository.full_name==$repo and
@@ -41,7 +42,7 @@ chgrp lightworld "$q" "$root"
 chmod 0750 "$q" "$root"
 # The database check deliberately reports backup unavailable: only root checks backup files.
 set +e
-report="$(runuser -u lightworld -- /usr/bin/env -i HOME=/home/lightworld PATH=/usr/bin:/bin /usr/bin/node --env-file="$env_file" "$script_dir/check-signed-release-readiness.mjs" "$root" "$sha")"
+report="$(runuser -u lightworld -- /usr/bin/env -i HOME=/home/lightworld PATH=/usr/bin:/bin /usr/bin/node --env-file="$env_file" "$script_dir/check-signed-release-readiness.mjs" "$root" "$sha" --admission=0081)"
 rc=$?
 set -e
 [[ "$rc" == 65 && -n "$report" ]] || exit 65
@@ -54,7 +55,8 @@ result="$(jq -n --argjson report "$report" --argjson backup "$backup" '
   preflightReady:($report.migration.expansionEligible and
     ($report.finance.blockers|all(.check=="unpublishedOutboxEvents")) and
     $report.invalidScopes==0 and $backup.fresh==true and
-    $backup.checksumsVerified==true and
+    $backup.checksumsVerified==true and $backup.isolatedRestoresVerified==3 and
+    $backup.offsiteVerified==true and
     $backup.migrationRows==$report.migration.ledger.appliedMigrations),
   authorizedToDeploy:false, databaseWrites:false, serviceChanges:false}')"
 printf '%s\n' "$result"

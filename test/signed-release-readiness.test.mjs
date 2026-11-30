@@ -10,7 +10,7 @@ const actualFiles=inspectMigrationDirectory(fileURLToPath(new URL('../packages/d
 const files=new Map([...actualFiles].filter(([name])=>Number(name.slice(0,4))<=64));
 const rows=[...files].filter(([name])=>Number(name.slice(0,4))<=60).map(([migration_name,checksum_sha256])=>({migration_name,checksum_sha256,state:'APPLIED'}));
 const counts=Object.fromEntries(FINANCE_QUERIES.map(([key])=>[key,0]));
-const backup={checksumsVerified:true,isolatedRestoresVerified:3,migrationRows:60,ageSeconds:1};
+const backup={checksumsVerified:true,isolatedRestoresVerified:3,migrationRows:60,ageSeconds:1,offsiteVerified:true};
 test('only the rehearsed four-migration expansion is eligible',()=>{
  assert.equal(assessExpansion(files,rows).migrationAction,'APPLY_REHEARSED_EXPANSION');
  const changed=new Map(files);changed.set('0061_business_event_feed.sql','0'.repeat(64));
@@ -30,6 +30,16 @@ test('valid unpublished events are preserved; unresolved finance and invalid sco
  assert.equal(eligible.internalEventsRequireDelivery,5);
  assert.equal(assessCutover(files,rows,{...counts,pendingRefunds:1},0,backup).checksClear,false);
  assert.equal(assessCutover(files,rows,{...counts,unpublishedOutboxEvents:5},1,backup).checksClear,false);
+});
+test('a local-only restore never satisfies offsite recovery readiness',()=>{
+ for(const offsiteVerified of [undefined,false,"true",1]){
+  const report=assessCutover(files,rows,counts,0,{...backup,offsiteVerified});
+  assert.equal(report.backupReady,true);
+  assert.equal(report.offsiteRecoveryReady,false);
+  assert.equal(report.checksClear,false);
+  assert.equal(report.authorizedToDeploy,false);
+  assert.ok(report.blockers.includes('Independent offsite recovery evidence required'));
+ }
 });
 test('stale, absent or mismatched backup evidence cannot authorize deployment',()=>{
  for(const bad of [null,{...backup,ageSeconds:3601},{...backup,migrationRows:64},{...backup,checksumsVerified:false}]){
