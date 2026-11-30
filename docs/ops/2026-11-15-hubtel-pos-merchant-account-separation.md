@@ -65,3 +65,31 @@ production or enable live transactions by setting only the global flag.
 - Customer receipt/QR payment link, notifications with consent, settlement reports,
   charge fee allocation and GST/VAT treatment as legally applicable.
 - Refund event and payout reconciliation scoped to the owning merchant Hubtel order.
+
+## Provider contract review — 2026-11-30
+
+Hubtel's current public reconciliation guide
+(https://developers.hubtel.com/docs/guides/reconciliation) distinguishes paid,
+refunded and unresolved unpaid results; unpaid can include a pending, failed
+or expired payment. Its Online Checkout API reference
+(https://developers.hubtel.com/docs/api/v1/online-checkout) does not establish
+an irreversible cancellation operation. The status endpoint requires approved
+server IPs (https://developers.hubtel.com/docs/api/v1/transaction-status).
+These public descriptions do not authorize release of stock.
+
+Obtain written provider confirmation for the merchant's checkout product:
+- Exact endpoint or terminal state that irrevocably disables payment, including
+  delayed mobile-money/card authorization and race with cancellation.
+- Whether an authenticated finality response includes original reference,
+  account, amount, currency, transaction ID and effective terminal timestamp.
+- Whether a null currency on authenticated status is contractually guaranteed
+  to mean Ghana cedis for the configured account/product.
+- Idempotency, retry, callback and reconciliation rules for cancellation,
+  pending or refunded payments, and approved sandbox scenarios.
+
+Keep merchant collection disabled until contractual and actual sandbox evidence
+is accepted. Do not send real credentials or private merchant records in the
+request for clarification. This review is documentation only, not provider
+approval. The fixed-host checkout/status/refund clients reject HTTP redirects;
+the POS settlement transaction rechecks the verified provider amount and
+scope against locked current sale/payment/attempt rows before posting.
