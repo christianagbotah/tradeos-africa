@@ -141,7 +141,7 @@ export function MerchantBillingPanel() {
                   <thead><tr>
                     <th scope="col">Invoice</th><th scope="col">Received</th>
                     <th scope="col">Method</th><th scope="col">Provider</th>
-                    <th scope="col">Status</th><th scope="col">Original payment amount</th>
+                    <th scope="col">Status</th><th scope="col">Original amount</th><th scope="col">Completed refunds</th><th scope="col">Net collected</th>
                   </tr></thead>
                   <tbody>{overview.payments.map((payment)=>(
                     <tr key={payment.id}>
@@ -151,6 +151,8 @@ export function MerchantBillingPanel() {
                       <td>{payment.provider}</td>
                       <td>{status(payment.status)}</td>
                       <td><MoneyValue minor={payment.amountMinor} currencyCode={payment.currencyCode} /></td>
+                      <td><MoneyValue minor={payment.refundedMinor} currencyCode={payment.currencyCode} />{payment.pendingRefundCount>0&&<small> · {payment.pendingRefundCount} pending</small>}</td>
+                      <td><MoneyValue minor={payment.netCollectedMinor} currencyCode={payment.currencyCode} /></td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -161,7 +163,7 @@ export function MerchantBillingPanel() {
             ) : null}
           </div>
           <p className={styles.footnote}>
-            Billing history is per business, not per branch. Catalog price is not an invoice. Payment history shows original amounts and refund status, not net collections. Figures reflect posted TradeOS subscription records;
+            Billing history is per business, not per branch. Catalog price is not an invoice. Payment history separates original amounts, completed refunds and net recorded collections; pending refunds have not been deducted. Figures reflect posted TradeOS subscription records;
             payments collected through Hubtel require independent provider verification before posting.
           </p>
         </>

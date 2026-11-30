@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
+import {recordProviderRefund} from "../src/platform-admin/billing-service.js";
 
 process.env.DATABASE_URL ??= "postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
 const pool = createPool();
@@ -101,6 +102,19 @@ describe("merchant subscription and billing visibility",()=>{
     expect(r.statusCode,r.body).toBe(200);
     for(const status of ["VOID","UNCOLLECTIBLE","REFUNDED"])expect(r.json().invoices).toEqual(expect.arrayContaining([expect.objectContaining({status,totalMinor:5000,outstandingMinor:0})]));
     expect(r.json().invoices).toHaveLength(4);
+  });
+
+  it("shows completed refunds and net payment collections separately within tenant scope",async()=>{
+    const a=await owner("refund-history"),f=await addInvoice(a);
+    const payment=(await pool.query<{id:string}>("SELECT id FROM subscription_payments WHERE invoice_id=$1",[f.invoiceId])).rows[0]!;
+    await recordProviderRefund(pool,{businessId:a.businessId,paymentId:payment.id,amountMinor:500,currencyCode:"GHS",provider:"TESTPAY",providerEventReference:"merchant-refund-1",providerRefundReference:"merchant-refund-1",status:"SUCCEEDED",completedAt:new Date().toISOString()});
+    await pool.query(`INSERT INTO subscription_payment_refunds(business_id,payment_id,amount_minor,currency_code,provider,provider_event_reference,provider_refund_reference,status)
+      VALUES($1,$2,200,'GHS','TESTPAY','merchant-pending','merchant-pending','REQUESTED')`,[a.businessId,payment.id]);
+    const result=await app.inject({method:"GET",url:path(a),headers:a.headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json()).toMatchObject({invoices:[{id:f.invoiceId,amountPaidMinor:2500,outstandingMinor:7500}],payments:[{id:payment.id,status:"PARTIALLY_REFUNDED",amountMinor:3000,refundedMinor:500,netCollectedMinor:2500,pendingRefundCount:1}]});
+    const b=await owner("refund-other");
+    expect((await app.inject({method:"GET",url:path(a),headers:b.headers})).statusCode).toBe(403);
   });
 
   it("returns honest empty business billing data without creating a subscription",async()=>{

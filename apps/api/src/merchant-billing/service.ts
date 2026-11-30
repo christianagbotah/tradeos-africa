@@ -21,7 +21,7 @@ type InvoiceRow = {
 type PaymentRow = {
   id: string; invoice_number: string; status: MerchantBillingPayment["status"];
   provider: string; method: string; amount_minor: string; currency_code: string;
-  received_at: Date; reconciled_at: Date | null;
+  received_at: Date; reconciled_at: Date | null; refunded_minor:string; pending_refunds:string; invalid_refunds:string; invoice_currency:string;
 };
 
 function safeMinor(value: string): number {
@@ -58,9 +58,14 @@ export async function loadMerchantBillingOverview(
     ),
     client.query<PaymentRow>(
       "SELECT pay.id,inv.invoice_number,pay.status,pay.provider,pay.method, " +
-      "pay.amount_minor::text,pay.currency_code,pay.received_at,pay.reconciled_at " +
+      "pay.amount_minor::text,pay.currency_code,pay.received_at,pay.reconciled_at,inv.currency_code AS invoice_currency, " +
+      "rf.refunded_minor::text,rf.pending_refunds::text,rf.invalid_refunds::text " +
       "FROM subscription_payments pay JOIN subscription_invoices inv " +
       "ON inv.id=pay.invoice_id AND inv.business_id=pay.business_id " +
+      "CROSS JOIN LATERAL (SELECT COALESCE(SUM(r.amount_minor) FILTER(WHERE r.status='SUCCEEDED'),0) AS refunded_minor, " +
+      "COUNT(*) FILTER(WHERE r.status='REQUESTED') AS pending_refunds, " +
+      "COUNT(*) FILTER(WHERE r.business_id<>pay.business_id OR r.currency_code<>pay.currency_code OR r.provider<>pay.provider OR (r.status='SUCCEEDED' AND r.completed_at IS NULL)) AS invalid_refunds " +
+      "FROM subscription_payment_refunds r WHERE r.payment_id=pay.id) rf " +
       "WHERE pay.business_id=$1 AND inv.status<>'DRAFT' AND NOT(inv.status='VOID' AND inv.invoice_number LIKE 'DRAFT-%') ORDER BY pay.received_at DESC,pay.id DESC LIMIT 21",
       [businessId],
     ),
@@ -84,12 +89,17 @@ export async function loadMerchantBillingOverview(
       currencyCode:i.currency_code,issuedAt:i.issued_at.toISOString(),dueAt:i.due_at.toISOString(),
       periodStart:i.period_start.toISOString(),periodEnd:i.period_end.toISOString(),
     })),
-    payments:payments.rows.slice(0,20).map((p)=>({
+    payments:payments.rows.slice(0,20).map((p)=>{
+      if(safeMinor(p.invalid_refunds)!==0||p.invoice_currency!==p.currency_code)throw new Error("Payment/refund scope integrity check failed");
+      const original=safeMinor(p.amount_minor),refundedMinor=safeMinor(p.refunded_minor);
+      return {
       id:p.id,invoiceNumber:p.invoice_number,status:p.status,
-      provider:p.provider,method:p.method,amountMinor:safeMinor(p.amount_minor),
+      provider:p.provider,method:p.method,amountMinor:original,refundedMinor,
+      netCollectedMinor:["SUCCEEDED","PARTIALLY_REFUNDED","REFUNDED"].includes(p.status)?original-refundedMinor:0,
+      pendingRefundCount:safeMinor(p.pending_refunds),
       currencyCode:p.currency_code,receivedAt:p.received_at.toISOString(),
       reconciledAt:iso(p.reconciled_at),
-    })),
+    };}),
     paymentCollectionEnabled:hubtelSubscriptionCollectionEnabled(),
     notice:hubtelSubscriptionCollectionEnabled()
       ? "Hubtel checkout is available for open invoices. Payment is recorded only after independent provider verification."
