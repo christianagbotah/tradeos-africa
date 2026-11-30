@@ -1,4 +1,5 @@
 "use client";
+import {formatAdminMoney as formatMinor} from "../../../components/admin-money";
 
 import { useMemo, useState } from "react";
 import { Badge, Banner, PageHeader, Section } from "../../../components/admin-ui";
@@ -20,5 +21,4 @@ export default function InvoicesPage(){
     {detail?<Section title={`Invoice ${detail.invoiceNumber}`} sub="Commercial and provider details are shown only when you drill in." padded><div className="admin-billing-detail"><div><span>Tenant</span><strong>{detail.businessName}</strong></div><div><span>Subtotal</span><strong>{formatMinor(detail.subtotalMinor,detail.currencyCode)}</strong></div><div><span>Tax</span><strong>{formatMinor(detail.taxMinor,detail.currencyCode)}</strong></div><div><span>Paid</span><strong>{formatMinor(detail.amountPaidMinor,detail.currencyCode)}</strong></div><div><span>Period</span><strong>{new Date(detail.periodStart).toLocaleDateString()} – {new Date(detail.periodEnd).toLocaleDateString()}</strong></div><div><span>Provider</span><strong>{detail.provider??"Not assigned"}</strong></div></div><details className="admin-billing-details"><summary>Provider reference & identifiers</summary><code>{detail.providerInvoiceReference??"No provider invoice reference"}</code><code>{detail.id}</code></details></Section>:null}
   </div>;
 }
-function formatMinor(amountMinor:number,currencyCode:string){try{return new Intl.NumberFormat("en-GH",{style:"currency",currency:currencyCode}).format(amountMinor/100);}catch{return `${currencyCode} ${(amountMinor/100).toFixed(2)}`;}}
 function tone(status:string):"positive"|"warning"|"danger"|"neutral"{if(status==="PAID")return"positive";if(status==="OPEN"||status==="PARTIALLY_PAID")return"warning";if(status==="UNCOLLECTIBLE")return"danger";return"neutral";}

@@ -29,6 +29,11 @@ describe("System Admin plan and subscription management", () => {
     const list = await app.inject({ method: "GET", url: "/api/admin/plans", headers: cookieHeader(cookie) });
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json<{ plans: any[] }>().plans).toEqual(expect.arrayContaining([expect.objectContaining({ id: created.id, code: "GROWTH" })]));
+    for(const currencyCode of ["UGX","TND","XXX"]){
+      const result=await app.inject({method:"POST",url:"/api/admin/plans",headers:jsonHeaders(cookie),payload:{code:"PRICE_"+currencyCode,name:"Currency plan",currencyCode,amountMinor:1234,billingInterval:"MONTHLY",trialDays:0,isPublic:false,isActive:true,reason:"Verify exact supported currency"}});
+      if(currencyCode==="XXX")expect(result.statusCode,result.body).toBe(400);
+      else {expect(result.statusCode,result.body).toBe(201);expect(result.json().plan).toMatchObject({currencyCode,amountMinor:1234});}
+    }
 
     for (const payload of [
       { code: "BADFLOAT", amountMinor: 10.5, billingInterval: "MONTHLY", trialDays: 0 },
