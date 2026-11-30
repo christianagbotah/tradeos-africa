@@ -261,16 +261,44 @@ describe("System Admin SaaS billing ledger", () => {
     await pool.query("UPDATE subscription_invoices SET status='OPEN',amount_paid_minor=0,paid_at=NULL WHERE id=$1",[fixture.invoiceId]);
     await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:fixture.invoiceId,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-current",providerTransactionReference:"renewal-current",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
     expect(await inspect()).toMatchObject({decision:"NEXT_INVOICE_REQUIRED",current:{status:"SETTLED"},next:{status:"MISSING"}});
-    const next=(await pool.query<{id:string}>(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
-      SELECT business_id,id,'RENEWAL-NEXT','GHS',5000,5000,'OPEN',current_period_ends_at,((current_period_ends_at AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC',now()+interval '7 days'
-      FROM business_subscriptions WHERE id=$1 RETURNING id`,[fixture.subscriptionId])).rows[0]!.id;
+    const renewalReview=await inspect();
+    const context=renewalReview.draftContext;
+    expect(context).toMatchObject({subscriptionId:fixture.subscriptionId});
+    const requestId=randomUUID(),draftPayload={periodKind:"NEXT",requestId,subscriptionVersion:context.subscriptionVersion,planVersion:context.planVersion,currencyCode:"GHS",subtotal:"50.00",tax:"0",dueDate:new Date(Date.now()+7*86400000).toISOString().slice(0,10),reviewReference:"Approved next period and explicit tax review",reason:"Prepare renewal invoice"};
+    const created=await app.inject({method:"POST",url:`/api/admin/billing/subscriptions/${fixture.subscriptionId}/draft`,headers:jsonHeaders(cookie),payload:draftPayload});
+    expect(created.statusCode,created.body).toBe(201);
+    const next=created.json().invoiceId;
+    expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNISSUED"}});
+    const reviewer=await adminCookieFor("renewal-invoice-reviewer@tradeos.test","BILLING");
+    const draftReview=await app.inject({method:"GET",url:`/api/admin/billing/invoices/${next}/draft-review`,headers:cookieHeader(reviewer)});
+    expect(draftReview.statusCode,draftReview.body).toBe(200);
+    const issued=await app.inject({method:"POST",url:`/api/admin/billing/invoices/${next}/draft-decision`,headers:jsonHeaders(reviewer),payload:{decision:"ISSUE",expectedUpdatedAt:draftReview.json().expectedUpdatedAt,confirmed:true,reason:"Approve reviewed renewal invoice"}});
+    expect(issued.statusCode,issued.body).toBe(200);
+    expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNSETTLED"}});
     const paid=await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:next,amountMinor:5000,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-next",providerTransactionReference:"renewal-next",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
-    expect(await inspect()).toMatchObject({decision:"SETTLED_RENEWAL_REVIEW",current:{status:"SETTLED"},next:{status:"SETTLED"}});
+    const settled=await inspect();
+    expect(settled).toMatchObject({decision:"SETTLED_RENEWAL_REVIEW",current:{status:"SETTLED"},next:{status:"SETTLED"}});
+    const renewalUrl=`/api/admin/billing/subscriptions/${fixture.subscriptionId}/renew`;
+    const renew=(context:Record<string,unknown>,who=cookie,confirmed=true)=>app.inject({method:"POST",url:renewalUrl,headers:jsonHeaders(who),payload:{...context,confirmed,reason:"Activate fully reconciled successor"}});
+    expect(settled.renewalContext).toMatchObject({currentInvoiceId:fixture.invoiceId,nextInvoiceId:next});
+    expect((await renew(settled.renewalContext,cookie,false)).statusCode).toBe(400);
     await recordProviderRefund(pool,{businessId:fixture.businessId,paymentId:paid.id,amountMinor:500,currencyCode:"GHS",provider:"TESTPAY",providerEventReference:"renewal-refund",providerRefundReference:"renewal-refund",status:"SUCCEEDED",completedAt:new Date().toISOString()});
     expect(await inspect()).toMatchObject({decision:"NEXT_PERIOD_REVIEW",next:{status:"UNSETTLED"}});
     const support=await adminCookieFor("renewal-support@tradeos.test","SUPPORT");
     expect((await app.inject({method:"GET",url,headers:cookieHeader(support)})).statusCode).toBe(403);
+    expect((await renew(settled.renewalContext,support)).statusCode).toBe(403);
+    expect((await renew(settled.renewalContext)).statusCode).toBe(409);
     expect((await pool.query("SELECT current_period_ends_at<=now() AS not_renewed FROM business_subscriptions WHERE id=$1",[fixture.subscriptionId])).rows[0].not_renewed).toBe(true);
+    await recordProviderPayment(pool,{businessId:fixture.businessId,invoiceId:next,amountMinor:500,currencyCode:"GHS",method:"MOMO",provider:"TESTPAY",providerEventReference:"renewal-topup",providerTransactionReference:"renewal-topup",status:"SUCCEEDED",receivedAt:new Date().toISOString()});
+    expect((await renew(settled.renewalContext)).statusCode).toBe(409);
+    const fresh=await inspect();
+    expect(fresh.decision).toBe("SETTLED_RENEWAL_REVIEW");
+    const outcomes=await Promise.all([renew(fresh.renewalContext),renew(fresh.renewalContext)]);
+    expect(outcomes.map(r=>r.statusCode),outcomes.map(r=>r.body).join("\n")).toEqual([200,200]);
+    expect(outcomes.map(r=>r.json().applied).sort()).toEqual([false,true]);
+    expect((await pool.query("SELECT s.current_period_starts_at=i.period_start AND s.current_period_ends_at=i.period_end AS exact,s.status FROM business_subscriptions s JOIN subscription_invoices i ON i.subscription_id=s.id WHERE s.id=$1 AND i.id=$2",[fixture.subscriptionId,next])).rows[0]).toEqual({exact:true,status:"ACTIVE"});
+    expect(await count("subscription_payments")).toBe(3);
+    expect((await pool.query("SELECT count(*)::int AS n FROM platform_audit_events WHERE entity_id=$1 AND event_type='SUBSCRIPTION_RENEWED_FROM_SETTLEMENT'",[fixture.subscriptionId])).rows[0].n).toBe(1);
   });
 
   it("rejects divergent provider replays instead of silently changing money", async () => {
