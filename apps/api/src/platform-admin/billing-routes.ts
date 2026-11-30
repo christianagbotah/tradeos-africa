@@ -4,6 +4,7 @@ import { authenticatePlatformAdmin, PlatformAdminError } from "./security.js";
 import { getInvoice, listInvoices, listSubscriptionPayments, reconcilePayment } from "./billing-service.js";
 import { getPlatformMetrics } from "./metrics-service.js";
 
+import {listBillingAttention} from "./billing-attention.js";
 import {getTrialConversionReview,activatePaidTrial} from "./billing-trial-conversion.js";
 import {getPeriodEndReview,finalizePeriodEnd} from "./billing-period-end.js";
 import {activateSettledRenewal} from "./billing-renewal-activate.js";
@@ -22,6 +23,14 @@ export function registerPlatformAdminBillingRoutes(app: FastifyInstance, pool: D
     } catch (error) {
       return sendBillingError(request, reply, error, "ADMIN_METRICS_FAILED", "Platform metrics could not be loaded.");
     }
+  });
+
+  app.get<{Querystring:{after?:unknown}}>("/api/admin/billing/attention",async(request,reply)=>{
+    try{
+      const actor=await authenticatePlatformAdmin(pool,readAdminCookie(request.headers.cookie));
+      reply.header("Cache-Control","no-store");
+      return await listBillingAttention(pool,actor,request.query.after);
+    }catch(error){return sendBillingError(request,reply,error,"ADMIN_BILLING_ATTENTION_FAILED","Billing attention queue could not be loaded.");}
   });
 
   app.get("/api/admin/billing/readiness", async (request, reply) => {
