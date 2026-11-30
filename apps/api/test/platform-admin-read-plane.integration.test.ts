@@ -69,6 +69,39 @@ describe("platform admin authentication", () => {
     expect(afterLogout.statusCode).toBe(401);
   });
 
+  it("rejects a stale browser context for another cookie or role without changing the new session",async()=>{
+    const id=await seedAdmin("scope@tradeos.test");
+    await seedAdmin("other-scope@tradeos.test");
+    const first=await adminLogin("scope@tradeos.test");
+    const second=await adminLogin("other-scope@tradeos.test");
+    expect(first.statusCode,first.body).toBe(200);
+    expect(second.statusCode,second.body).toBe(200);
+    const a=first.json().session.contextId,b=second.json().session.contextId;
+    expect(a).toMatch(/^[0-9a-f-]+:SUPER_ADMIN$/);
+    expect(a).not.toBe(b);
+    const ca=adminCookie(first.headers),cb=adminCookie(second.headers);
+    const scoped=(cookie:string,context:string)=>({...cookieHeader(cookie),"x-tradeos-admin-context":context});
+    for(const url of ["/api/admin/session/me","/api/admin/billing/invoices","/api/admin/tenants","/api/admin/metrics"]){
+      const stale=await app.inject({method:"GET",url,headers:scoped(cb,a)});
+      expect(stale.statusCode,stale.body).toBe(401);
+      expect(stale.json().error).toBe("ADMIN_CONTEXT_CHANGED");
+      expect(stale.headers["cache-control"]).toBe("private, no-store");
+    }
+    const logout=await app.inject({method:"POST",url:"/api/admin/session/logout",headers:scoped(cb,a)});
+    expect(logout.statusCode).toBe(401);
+    expect(logout.headers["set-cookie"]).toBeUndefined();
+    const valid=await app.inject({method:"GET",url:"/api/admin/session/me",headers:scoped(cb,b)});
+    expect(valid.statusCode,valid.body).toBe(200);
+    expect(valid.json().session.contextId).toBe(b);
+    await pool.query("UPDATE platform_users SET role='SUPPORT' WHERE id=$1",[id]);
+    const changed=await app.inject({method:"GET",url:"/api/admin/session/me",headers:scoped(ca,a)});
+    expect(changed.statusCode,changed.body).toBe(401);
+    expect(changed.json().error).toBe("ADMIN_CONTEXT_CHANGED");
+    const legacy=await app.inject({method:"GET",url:"/api/admin/session/me",headers:cookieHeader(ca)});
+    expect(legacy.statusCode,legacy.body).toBe(200);
+    expect(legacy.json().session.contextId).toMatch(/:SUPPORT$/);
+  });
+
   it("locks after five failed attempts without revealing account existence and resets after a later success", async () => {
     const adminId = await seedAdmin("lockout@tradeos.test");
 

@@ -45,7 +45,7 @@ export class PlatformAdminError extends Error {
 export async function loginPlatformAdmin(
   pool: DatabasePool,
   input: { identifier?: unknown; password?: unknown; platform?: unknown; deviceKey?: unknown },
-): Promise<{ adminUser: PlatformAdminUser; session: PlatformAdminSession; sessionToken: string }> {
+): Promise<{ adminUser: PlatformAdminUser; session: PlatformAdminSession; sessionToken: string; contextId:string }> {
   const identifier = requireString(input.identifier, "Email is required", "ADMIN_IDENTIFIER_REQUIRED").trim().toLowerCase();
   const password = requireString(input.password, "Password is required", "ADMIN_PASSWORD_REQUIRED");
   const platform = parsePlatform(input.platform);
@@ -101,12 +101,16 @@ export async function loginPlatformAdmin(
     adminUser: mapUser(attempt.row),
     session: attempt.issued.session,
     sessionToken: attempt.issued.sessionToken,
+    contextId:adminContextId(attempt.issued.sessionId,attempt.row.role),
   };
 }
+
+export function adminContextId(sessionId:string,role:PlatformAdminRole):string{return sessionId+":"+role;}
 
 export async function authenticatePlatformAdmin(
   pool: DatabasePool,
   sessionToken: string | undefined,
+  expectedContext?: string | string[],
 ): Promise<PlatformAdminContext> {
   if (!sessionToken?.startsWith("tos_admin_session_")) {
     throw new PlatformAdminError("Platform administrator authentication is required", 401, "ADMIN_AUTH_REQUIRED");
@@ -130,7 +134,15 @@ export async function authenticatePlatformAdmin(
     throw new PlatformAdminError("Platform administrator session is expired or revoked", 401, "ADMIN_SESSION_EXPIRED");
   }
 
-  await pool.query(`UPDATE platform_admin_sessions SET last_used_at=now() WHERE id=$1`, [row.session_id]);
+  // Context identity is nonsecret metadata, never an authorization credential.
+  // A stale tab must not apply its reviewed action to a replacement cookie.
+  if(expectedContext!==undefined&&expectedContext!==adminContextId(row.session_id,row.role))
+    throw new PlatformAdminError("Administrator session or role changed. Sign in again.",401,"ADMIN_CONTEXT_CHANGED");
+  const touched=await pool.query(`UPDATE platform_admin_sessions s SET last_used_at=now()
+    FROM platform_users u WHERE s.id=$1 AND u.id=s.platform_user_id AND u.is_active=true
+    AND u.role=$2 AND s.revoked_at IS NULL AND s.expires_at>now()
+    AND s.last_used_at>now()-interval '30 minutes'`,[row.session_id,row.role]);
+  if(touched.rowCount!==1)throw new PlatformAdminError("Administrator session is expired or revoked",401,"ADMIN_SESSION_EXPIRED");
   return {
     ...mapUser(row),
     sessionId: row.session_id,
@@ -158,19 +170,20 @@ export async function logoutPlatformAdmin(
 async function issuePlatformAdminSession(
   client: DatabaseClient,
   input: { platformUserId: string; platform: PlatformClient; deviceKey: string },
-): Promise<{ sessionToken: string; session: PlatformAdminSession }> {
+): Promise<{ sessionToken: string; session: PlatformAdminSession; sessionId:string }> {
   const sessionToken = `tos_admin_session_${randomBytes(40).toString("base64url")}`;
   const now = Date.now();
   const expiresAt = new Date(now + SESSION_TTL_MS);
   const idleExpiresAt = new Date(now + IDLE_TTL_MS);
-  await client.query(
+  const inserted=await client.query<{id:string}>(
     `INSERT INTO platform_admin_sessions(
        platform_user_id,device_key,platform,session_token_hash,expires_at,last_used_at
-     ) VALUES($1,$2,$3,$4,$5,now())`,
+     ) VALUES($1,$2,$3,$4,$5,now()) RETURNING id`,
     [input.platformUserId, input.deviceKey, input.platform, tokenHash(sessionToken), expiresAt],
   );
   return {
     sessionToken,
+    sessionId:inserted.rows[0]!.id,
     session: { expiresAt: expiresAt.toISOString(), idleExpiresAt: idleExpiresAt.toISOString() },
   };
 }
