@@ -69,7 +69,7 @@ export async function activatePaidTrial(pool:DatabasePool,actor:PlatformAdminCon
    if(replay.rowCount===1)return {subscriptionId:id,status:"ACTIVE",applied:false};
   }
   const evidence=await review(client,row,true);
-  if(evidence.decision!=="READY_FOR_ACTIVATION"||!evidence.activationContext||Object.keys(context).some(k=>context[k as keyof typeof context]!==evidence.activationContext![k]))
+  if(evidence.decision!=="READY_FOR_ACTIVATION"||!evidence.activationContext||(["subscriptionVersion","planVersion","invoiceId","invoiceVersion"] as const).some(k=>context[k]!==evidence.activationContext![k]))
    return fail("Trial, approval or settlement changed. Refresh the review.","ADMIN_TRIAL_ACTIVATION_REVIEW_REQUIRED");
   await client.query(`UPDATE business_subscriptions SET status='ACTIVE',current_period_starts_at=$2,current_period_ends_at=$3,
    updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=$1`,[id,row.starts_exact,row.ends_exact]);
