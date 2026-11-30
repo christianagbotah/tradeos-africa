@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { BusinessNotificationItem, BusinessNotificationsResponse } from "@tradeos/contracts";
+import {validatePulse,summarizePulse,filterPulse,PULSE_FILTERS,type PulseFilter,type BusinessNotificationItem,type BusinessNotificationsResponse} from "@tradeos/contracts";
 import type { MobileApiClient } from "../api-client";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
@@ -32,6 +32,10 @@ export function NotificationsScreen({
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sequence = useRef(0);
+  const [filter,setFilter]=useState<PulseFilter>("ALL");
+  const currentInbox=online&&allowed&&!loading&&!error&&validatePulse(inbox,businessId,branchId,role==="OWNER")?inbox:null;
+  const pulse=currentInbox?summarizePulse(currentInbox):null;
+  const filtered=currentInbox?filterPulse(currentInbox.notifications,filter):[];
 
   const reload = useCallback(async () => {
     const current = ++sequence.current;
@@ -46,7 +50,7 @@ export function NotificationsScreen({
     try {
       const fresh = await api.getBusinessNotifications(businessId, branchId);
       if (sequence.current !== current) return;
-      if (!notificationResponseMatchesContext(fresh, businessId, branchId)) {
+      if (!notificationResponseMatchesContext(fresh, businessId, branchId)||!validatePulse(fresh,businessId,branchId,role==="OWNER")) {
         setError("TradeOS returned notifications for a different business context. Nothing was displayed.");
         return;
       }
@@ -58,7 +62,7 @@ export function NotificationsScreen({
     } finally {
       if (sequence.current === current) setLoading(false);
     }
-  }, [api, businessId, branchId, online, allowed]);
+  }, [api, businessId, branchId, online, allowed,role]);
 
   useEffect(() => {
     void reload();
@@ -88,7 +92,7 @@ export function NotificationsScreen({
       <View style={styles.heading}>
         <View style={styles.headingText}>
           <Text style={styles.eyebrow}>Business intelligence</Text>
-          <Text style={styles.title}>Notifications</Text>
+          <Text style={styles.title}>Business Pulse</Text>
           <Text style={styles.subtitle}>Verified branch alerts and pending owner reviews.</Text>
         </View>
         <Button variant="secondary" size="compact" accessibilityLabel="Go back to More"
@@ -105,12 +109,13 @@ export function NotificationsScreen({
         <>
           <View style={styles.toolbar}>
             <Text style={styles.unread}>
-              {inbox ? inbox.unreadCount.toLocaleString("en-GH") + " unread" : "Current branch"}
+              {currentInbox ? currentInbox.unreadCount.toLocaleString("en-GH") + " unread" : "Current branch"}
             </Text>
             <Button variant="secondary" size="compact" accessibilityLabel="Refresh notifications"
               disabled={loading || saving !== null}
               onPress={() => { void reload(); }}>Refresh</Button>
           </View>
+          {pulse?<Card><Text style={styles.support}>{pulse.priority} priority{role==="OWNER"?" · "+pulse.approvals+" awaiting approval":""}{pulse.truncated?" (loaded alerts only)":""}</Text><View style={{flexDirection:"row",flexWrap:"wrap",gap:spacing.s2}}>{PULSE_FILTERS.map(f=><Button key={f} variant={f===filter?"gold":"secondary"} size="compact" accessibilityLabel={"Show "+f.toLowerCase()+" alerts"} onPress={()=>setFilter(f)}>{f==="ALL"?"All":f==="UNREAD"?"Unread":"Priority"}</Button>)}</View></Card>:null}
           {loading ? (
             <Card>
               <View style={styles.loading}>
@@ -120,12 +125,13 @@ export function NotificationsScreen({
             </Card>
           ) : null}
           {error ? <Banner tone="danger" title="Notifications error" message={error} /> : null}
-          {!loading && inbox && inbox.notifications.length === 0 ? (
+          {currentInbox && currentInbox.notifications.length === 0 ? (
             <Card><Text style={styles.support}>
               No active alerts or pending approval notifications for this branch.
             </Text></Card>
           ) : null}
-          {inbox?.notifications.map((item) => (
+          {currentInbox&&currentInbox.notifications.length>0&&filtered.length===0?<Card><Text style={styles.support}>No notifications match this filter.</Text></Card>:null}
+          {filtered.map((item) => (
             <Card key={item.kind + ":" + item.id} style={styles.item}>
               <View style={styles.itemHeading}>
                 <Text style={styles.kind}>{item.kind === "APPROVAL" ? "OWNER APPROVAL" : item.severity}</Text>
@@ -154,7 +160,7 @@ export function NotificationsScreen({
               ) : null}
             </Card>
           ))}
-          {inbox?.truncated ? (
+          {currentInbox?.truncated ? (
             <Banner tone="warning" title="Partial results"
               message="Showing the first 100 active notifications. Review your business web dashboard for more." />
           ) : null}

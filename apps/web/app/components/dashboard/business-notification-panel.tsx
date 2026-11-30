@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import Link from "next/link";
-import type { BusinessNotificationItem, BusinessNotificationsResponse } from "@tradeos/contracts";
+import {validatePulse,summarizePulse,filterPulse,PULSE_FILTERS,type PulseFilter,type BusinessNotificationItem,type BusinessNotificationsResponse} from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { getOfflineQueue } from "../../../lib/offline-sync";
@@ -17,6 +17,7 @@ export function BusinessNotificationPanel() {
   const [working, setWorking] = useState<string | null>(null);
   const [noticeError, setNoticeError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [filter,setFilter]=useState<PulseFilter>("ALL");
   const identity = session ? session.businessId + ":" + session.branchId + ":" + session.staffId : "";
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -30,9 +31,11 @@ export function BusinessNotificationPanel() {
   );
   if (!allowed || !session) return null;
   const valid = data && !loading && !error && queue.online &&
-    data.businessId === session.businessId && data.branchId === session.branchId;
+    validatePulse(data,session.businessId,session.branchId,role==="OWNER");
   const inbox = valid ? data : null;
-  const items = inbox?.notifications.slice(0, expanded ? 100 : 8) ?? [];
+  const filtered=inbox?filterPulse(inbox.notifications,filter):[];
+  const items=filtered.slice(0,expanded?100:8);
+  const pulse=inbox?summarizePulse(inbox):null;
 
   async function markRead(item: BusinessNotificationItem) {
     if (!queue.online || !params || working) return;
@@ -60,7 +63,7 @@ export function BusinessNotificationPanel() {
     <section className={styles.panel} aria-label="Business notifications">
       <details>
         <summary className={styles.summary}>
-          <span className={styles.title}>Notifications</span>
+          <span className={styles.title}>Business Pulse</span>
           <span className={styles.count}>
             {queue.online && inbox
               ? inbox.unreadCount.toLocaleString("en-GH") + " unread"
@@ -71,6 +74,7 @@ export function BusinessNotificationPanel() {
           <p className={styles.intro}>
             Your business alerts and owner approval requests. Read confirmations are private to your account.
           </p>
+          {pulse?<><p className={styles.intro}>{pulse.unread} unread · {pulse.priority} priority{role==="OWNER"?" · "+pulse.approvals+" awaiting approval":""}{pulse.truncated?" (loaded alerts only)":""}</p><div className={styles.actions}>{PULSE_FILTERS.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>{setFilter(f);setExpanded(false);}}>{f==="ALL"?"All":f==="UNREAD"?"Unread":"Priority"}</button>)}</div></>:null}
           {!queue.online ? (
             <p className={styles.notice} role="status">
               Connect to load current notifications. Offline sales are unaffected.
@@ -86,6 +90,7 @@ export function BusinessNotificationPanel() {
           ) : (
             <>
               {noticeError ? <p role="alert" className={styles.notice}>{noticeError}</p> : null}
+              {items.length===0?<p className={styles.notice}>No notifications match this filter.</p>:null}
               <ul className={styles.list}>
                 {items.map((item) => (
                   <li key={item.kind + ":" + item.id} className={styles.item}>
@@ -111,7 +116,7 @@ export function BusinessNotificationPanel() {
                   </li>
                 ))}
               </ul>
-              {inbox.notifications.length > 8 ? (
+              {filtered.length > 8 ? (
                 <button type="button" className={styles.more}
                   onClick={() => setExpanded((wasExpanded) => !wasExpanded)}
                   aria-expanded={expanded}>
