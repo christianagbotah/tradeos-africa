@@ -4,7 +4,7 @@ import {PlatformAdminError,type PlatformAdminContext} from "./security.js";
 
 const ROLES=new Set(["SUPER_ADMIN","PLATFORM_ADMIN","BILLING"]);
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-type PeriodScope={businessId:string;subscriptionId:string;currency:string;start:Date;end:Date};
+type PeriodScope={businessId:string;subscriptionId:string;currency:string;start:string;end:string};
 type PeriodStatus="MISSING"|"OVERLAP_REVIEW"|"UNISSUED"|"PENDING_REVIEW"|"UNSETTLED"|"INTEGRITY_REVIEW"|"SETTLED";
 type PeriodEvidence={status:PeriodStatus;invoiceId:string|null;invoiceNumber:string|null;total:string|null;netCollected:string|null};
 const empty=(status:PeriodStatus):PeriodEvidence=>({status,invoiceId:null,invoiceNumber:null,total:null,netCollected:null});
@@ -36,7 +36,7 @@ export async function inspectPeriodSettlement(client:DatabaseClient,scope:Period
    SELECT SUM(r.amount_minor) FILTER(WHERE r.status='SUCCEEDED') AS completed,
     COUNT(*) FILTER(WHERE r.business_id<>p.business_id OR r.currency_code<>p.currency_code OR r.provider<>p.provider OR
       (r.status='SUCCEEDED' AND (r.completed_at IS NULL OR NOT EXISTS (
-        SELECT 1 FROM platform_audit_events a WHERE a.business_id=r.business_id AND a.entity_id=r.id
+        SELECT 1 FROM platform_audit_events a WHERE a.business_id=r.business_id AND a.entity_id=r.id::text
          AND a.entity_type='SUBSCRIPTION_PAYMENT_REFUND' AND a.event_type='SUBSCRIPTION_REFUND_RECORDED'
          AND a.payload->>'status'='SUCCEEDED' AND a.payload->>'amountMinor'=r.amount_minor::text
       )))) AS invalid,
@@ -55,7 +55,7 @@ export async function inspectPeriodSettlement(client:DatabaseClient,scope:Period
     (p.status='REFUNDED' AND p.refunded<>p.amount_minor) OR
     (p.status NOT IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED') AND p.refunded<>0) OR
     (p.status IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED') AND NOT EXISTS (
-      SELECT 1 FROM platform_audit_events a WHERE a.business_id=p.business_id AND a.entity_id=p.id AND a.entity_type='SUBSCRIPTION_PAYMENT'
+      SELECT 1 FROM platform_audit_events a WHERE a.business_id=p.business_id AND a.entity_id=p.id::text AND a.entity_type='SUBSCRIPTION_PAYMENT'
         AND ((a.event_type='SUBSCRIPTION_PAYMENT_RECORDED' AND a.payload->>'status'='SUCCEEDED' AND a.payload->>'amountMinor'=p.amount_minor::text)
          OR (a.event_type='SUBSCRIPTION_PAYMENT_RECONCILED' AND a.payload->'next'->>'status'='SUCCEEDED'))
     ))
@@ -83,7 +83,10 @@ export async function getRenewalReview(pool:DatabasePool,actor:PlatformAdminCont
   const row=(await client.query(`
    SELECT s.id,s.business_id,s.status,s.cancel_at_period_end,s.current_period_starts_at AS starts,s.current_period_ends_at AS ends,
      p.currency_code,p.billing_interval,p.is_active,b.status AS business_status,now() AS checked_at,
-     ((s.current_period_ends_at AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END) AT TIME ZONE 'UTC' AS next_end
+     ((s.current_period_ends_at AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END) AT TIME ZONE 'UTC' AS next_end,
+     to_char(s.current_period_starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS starts_exact,
+     to_char(s.current_period_ends_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ends_exact,
+     to_char((s.current_period_ends_at AT TIME ZONE 'UTC')+CASE p.billing_interval WHEN 'MONTHLY' THEN interval '1 month' WHEN 'ANNUAL' THEN interval '1 year' ELSE NULL END,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_end_exact
    FROM business_subscriptions s JOIN businesses b ON b.id=s.business_id JOIN subscription_plans p ON p.id=s.plan_id WHERE s.id=$1
   `,[subscriptionId])).rows[0];
   if(!row)throw new PlatformAdminError("Subscription not found.",404,"ADMIN_SUBSCRIPTION_NOT_FOUND");
@@ -91,8 +94,8 @@ export async function getRenewalReview(pool:DatabasePool,actor:PlatformAdminCont
   if(row.cancel_at_period_end)return {...result,decision:"CANCELLATION_REVIEW"};
   if(row.business_status!=="ACTIVE"||!["ACTIVE","PAST_DUE"].includes(row.status)||!row.is_active||!isSupportedCurrency(row.currency_code)||!row.starts||!row.ends||!row.next_end||row.starts>=row.ends||row.ends>=row.next_end)return result;
   const scope={businessId:row.business_id,subscriptionId,currency:row.currency_code};
-  const current=await inspectPeriodSettlement(client,{...scope,start:row.starts,end:row.ends});
-  const next=await inspectPeriodSettlement(client,{...scope,start:row.ends,end:row.next_end});
+  const current=await inspectPeriodSettlement(client,{...scope,start:row.starts_exact,end:row.ends_exact});
+  const next=await inspectPeriodSettlement(client,{...scope,start:row.ends_exact,end:row.next_end_exact});
   let decision="CURRENT_PERIOD_REVIEW";
   if(current.status==="SETTLED"){
    if(row.next_end<=row.checked_at)decision="MISSED_PERIOD_REVIEW";

@@ -220,6 +220,7 @@ describe("System Admin SaaS billing ledger", () => {
     const results=await Promise.all([submit(payload),submit({...payload,requestId:randomUUID()})]);
     expect(results.map(r=>r.statusCode).sort()).toEqual([201,409]);
     const created=results.find(r=>r.statusCode===201)!.json();
+    expect((await pool.query("SELECT i.period_start=s.current_period_starts_at AND i.period_end=s.current_period_ends_at AS exact FROM subscription_invoices i JOIN business_subscriptions s ON s.id=i.subscription_id WHERE i.id=$1",[created.invoiceId])).rows[0].exact).toBe(true);
     const original={...payload,requestId:created.invoiceId};
     const replay=await submit(original);expect(replay.statusCode,replay.body).toBe(200);
     expect(replay.json()).toMatchObject({invoiceId:created.invoiceId,created:false,status:"DRAFT"});
@@ -249,7 +250,7 @@ describe("System Admin SaaS billing ledger", () => {
 
   it("requires exact period and posted settlement evidence for a renewal review",async()=>{
     const fixture=await seedInvoice(5000);
-    await pool.query("UPDATE business_subscriptions SET current_period_starts_at=date_trunc('day',now())-interval '1 month',current_period_ends_at=date_trunc('day',now()) WHERE id=$1",[fixture.subscriptionId]);
+    await pool.query("UPDATE business_subscriptions SET current_period_starts_at=date_trunc('second',now())-interval '1 day 1 month'+interval '123 microseconds',current_period_ends_at=date_trunc('second',now())-interval '1 day'+interval '123 microseconds' WHERE id=$1",[fixture.subscriptionId]);
     await pool.query("UPDATE subscription_invoices i SET period_start=s.current_period_starts_at,period_end=s.current_period_ends_at FROM business_subscriptions s WHERE s.id=i.subscription_id AND i.id=$1",[fixture.invoiceId]);
     const cookie=await adminCookieFor("renewal-billing@tradeos.test","BILLING");
     const url=`/api/admin/billing/subscriptions/${fixture.subscriptionId}/renewal-review`;
