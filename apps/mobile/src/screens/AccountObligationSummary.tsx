@@ -21,7 +21,7 @@ function ScopedOverview({api,userId,businessId,branchId,kind,id,revision,currenc
  const summary=result?.revision===revision&&result?.nonce===nonce?result.data:null;
  return <View style={{gap:spacing.s1}} accessibilityLabel="Branch obligation overview">
   <Text style={{fontWeight:typography.weightBold,color:colors.textStrong}}>Branch obligation overview</Text>
-  <Button size="compact" variant="secondary" disabled={loading} onPress={()=>setNonce(n=>n+1)}>Refresh obligations</Button>
+  <Button size="compact" variant="secondary" accessibilityLabel="Refresh branch obligations" disabled={loading} onPress={()=>setNonce(n=>n+1)}>Refresh obligations</Button>
   {loading?<Text>Loading branch obligations…</Text>:summary?<><Text>Open ({summary.openCount}): {formatMoney(summary.openMinor,currencyCode)}</Text><Text>Past due ({summary.pastDueCount}): {formatMoney(summary.pastDueMinor,currencyCode)}</Text><Text>Due within 7 days ({summary.dueWithin7DaysCount}): {formatMoney(summary.dueWithin7DaysMinor,currencyCode)}</Text><Text>Due later ({summary.laterCount}): {formatMoney(summary.laterMinor,currencyCode)}</Text><Text style={{color:colors.textMuted,fontSize:typography.meta}}>All recorded open obligations for this branch at the last refresh. Not the business-wide balance or a payment instruction.</Text></>:<Text>Branch obligations could not be verified. Refresh to try again.</Text>}
  </View>;
 }
