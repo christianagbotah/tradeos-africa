@@ -1,11 +1,22 @@
 # TradeOS Africa — execution backlog
 
-Updated 2026-11-28. This is a public, source-level tracker; keep credentials, customer data and operational evidence in authorized private systems. Checkboxes are acceptance gates, not estimates. A merged change is not a deployed or UAT-certified feature.
+Updated 2026-11-30. This is a public, source-level tracker; keep credentials, customer data and operational evidence in authorized private systems. Checkboxes are acceptance gates, not estimates. A merged change is not a deployed or UAT-certified feature.
 
 ## Execution rules
 - [ ] For each vertical slice: reconcile requirements; implement schema/API/roles and clients; add synthetic regression tests; review diff; run CI and migration rehearsal; merge; build signed, checksum-verified runtime; promote only through release gates; verify authenticated staging and record evidence.
 - [ ] Keep main and runtime revisions distinct; no compilation or duplicate source workspaces on deployment hosts. Never bypass financial reconciliation, backup, or rollback gates.
 - [ ] Maintain this checkpoint and linked issues; continue with the next unblocked slice.
+
+## Ordered execution queue — 2026-11-30
+This queue supersedes stale ordering in older checkpoints, not their acceptance evidence. Keep source completion separate from real-world release certification. Progress the next unblocked item while external evidence is outstanding.
+1. **P0 financial and authorization correctness:** #218/#134/#109. Verify merged atomic posting; add missing bulk/fractional/return ledger fixtures and review-only provider snapshot correctness, historical receipts and exact client isolation. Do not mark actual reconciliation complete until evidenced.
+2. **P0 release integration and recovery:** #317/#353/#204/#67. Exact current approved source, signed runtime, reviewed migration policy, local and independent offsite recovery, controlled rollback; independent review and offsite recovery remain external dependencies. Live logo acceptance requires an uploaded managed logo and actual deployed print checks.
+3. **P1 unified source candidate:** #145 includes native email, briefing (#354), tasks and owner automation. Exact 1f20f53744eaa6910cf7683d5da09b990bc6ce4a passed all five checks. Latest combined changes require fresh CI, then reviewed integration; do not move pinned main or admit 0082 without release review. Supplier WhatsApp/verified SMTP, retention, outcome investigation and #143 still open.
+4. **P1 commerce/SME:** #226. Food-vendor ledger fixture already merged; hardware fractional fixture added. Complete cement recovery, deposits/reservations, drinking-spot tabs/containers, KDS, appointments/chair/commissions, restricted cashier and branch closing. Separate feature and schema reviews before activation.
+5. **P1 SaaS and programme:** #136, #108/#92, #8. Selectively reconcile older AI branch (entity/metric guidance, effectiveness, pulse), provider setup, role/security, programme consent and native/desktop parity; no arbitrary AI financial writes.
+6. **P1 marketplace:** LCM-01–09, validate existing storefront/pickup/reservation/quote implementation; continue service bookings, final delivery consent/pricing/dispatch, COD/proof, approved provider settlement, privacy and acceptance. Maintain disabled payment/dispatch gates.
+7. **P0 certification:** #109. Combined CI, dependency/security review, browser and device tests, signed production packages, real merchant/provider pilot, authenticated admin/merchant UAT and witnessed deployment. Prior four-platform preview success is not production distribution.
+8. **External dependencies:** offsite destination/escrow, independent privileged-release approval, production signing/distribution credentials, irreversible provider-finality contract and sandbox confirmation, consenting real business and physical-device UAT. No bypass; continue other unblocked engineering.
 
 ## P0 — financial integrity and offline operation (#109, #218, #134)
 - [x] Prevent unsafe failed financial queue retries (#302).
@@ -16,11 +27,13 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [x] Merge atomic new return/refund posting and acknowledgement with malformed-input and replay regression coverage (#306).
 - [x] Merge atomic exchange (#308) and purchase receipts/customer/supplier credit payments (#310 integrated through #308); combined PR CI passed.
 - [x] Merge atomic expense, cashbook adjustment and supplier return posting (#311); corrected CI passed.
-- [ ] Integrate stock/treasury/operating intervals (#312); complete historical RECEIVED reconciliation and cross-client verification.
+- [x] Integrate stock/treasury/operating intervals (#312 merged; see 2026-11-28 checkpoint).
+- [ ] Complete historical RECEIVED reconciliation procedures and cross-client verification; never replay ambiguous receipts.
 - [x] Merge transactional local consumer primitive (#307); existing internal business activity feed is a real durable destination, not a new external notification provider.
 - [x] Merge retry-aware internal feed worker, bounded backoff, poison isolation and on-demand merchant status panel (#309); all PR checks passed.
 - [x] Merge owner-only review/requeue API (#313); all PR checks passed.
-- [ ] Integrate merchant review UI (#315), real activation and reconciliation (#218).
+- [x] Integrate merchant review UI (#315 merged; see 2026-11-28 checkpoint).
+- [ ] Real worker activation and reconciliation (#218), with exact admission and finance gates.
 - [ ] Verify provider reservation expiry and reconciliation, webhook signature/replay checks, settlement consistency and payment exceptions (#134).
 - [ ] Test offline restart, account/branch changes, duplicate IDs, disconnected cashiers, multi-device races and no cross-tenant exposure on web, Android, iOS and desktop.
 
@@ -32,7 +45,8 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [ ] Exercise SME modes: market food, salons/barbers, hardware/cement, bars and restaurant KDS (#226); #318 adds a real synthetic food-vendor cash/stock ledger rehearsal.
 
 ## P1 — merchant interfaces and clients
-- [ ] Review and integrate responsive redesign (#285, #282, #283 and #276–281); resolve conflicts with current synchronization changes; fresh CI and real device UAT.
+- [x] Review and integrate responsive redesign (#285 merged; superseded #276–283 closed; combined CI and preview build evidence recorded).
+- [ ] Real-device acceptance of responsive redesign.
 - [ ] Test forms, one-row filters, loading/empty/error states, keyboard accessibility, currency formatting, CRUD refresh and clear compact native navigation.
 - [ ] Validate mobile and desktop offline storage, secure session lifecycle, camera/scanner/printer/cash drawer, receipt PDF sharing and device trust.
 - [ ] Produce and verify signed Android/iOS and Windows/macOS distribution packages, installation/update/rollback, and physical-device tests.
@@ -45,7 +59,8 @@ Updated 2026-11-28. This is a public, source-level tracker; keep credentials, cu
 - [x] Participant-owned business onboarding/linking and privacy-limited activation reporting (#297; integrated through #305).
 - [x] Aggregate outcomes with small-cell suppression, role controls and withdrawal handling (#298; integrated through #305).
 - [x] Consolidate stacked programme branches, consent and synthetic isolation checks through #305; combined-main CI and signed runtime build passed.
-- [ ] Integrate aggregate privacy correction (#316); obtain separate migration admission and real provisioning/activation approval; complete authenticated staging UAT.
+- [x] Integrate aggregate privacy correction (#316 merged; regression evidence recorded).
+- [ ] Obtain separate migration admission and real provisioning/activation approval; authenticated programme staging UAT.
 - [ ] Verify native/desktop parity, accessibility, data retention/export, consent revocation, provisioning controls and no unauthorized merchant data access before real activation.
 
 ## P1 — SaaS, integrations, AI and administration
@@ -282,3 +297,10 @@ Next: verify #312/#315/#316/#318 current-head CI and integrate; #317 independent
 - Exact combined 23a5584f5ac03f32eaece03fab59b3a5638584d2 passed CI 46343043776, visual 46343043821, upgrade 46343043742, seed 46343043870 and artifact 46343043800. Includes native follow-up tasks and reviewed timestamp concurrency guard.
 - 0727dc16349c44d7e04f8e805eb6f790880d258d adds native owner-only approval settings, versioned configuration review, proposal refresh, explicit individual approve/reject confirmation, account-pinned online requests and no automatic replay. Backend acquires owner/business/branch scope before canonical policy then proposal locks; rejects changed alert content under stale proposals. Regression covers concurrent disable vs approval, modified source and uncertain native response. No economic mutations, migration changes or actual automation enablement. Latest combined CI required.
 - Remaining: verify latest head; close native briefing draft only after combined source integration; selective #92 gap review (entity/metric intelligence, effectiveness and pulse), release admission/recovery, provider finality, physical-device and business UAT. Main identity remains pinned. No production signing or independent reviewer evidence added.
+
+### 2026-11-30 — P0 execution reconciliation
+- Exact 1f20f53744eaa6910cf7683d5da09b990bc6ce4a passed CI 46357550324, visual 46357550500, seed 46357550345, upgrade 46357550378 and artifact 46357550441. Native owner approvals and backend policy/run concurrency tests verified.
+- 4eb07199 adds actual API hardware fixture: separate nail variants, box/lb, coil/yard, fractional cash sale and measured return, replay, insufficient stock, inventory quantity/value, COGS, cash and refund reconciliation. Fresh CI required.
+- fc9228b8 ensures Hubtel cancellation evidence uses one repeatable-read read-only snapshot; missing lines and incomplete cost evidence must not appear complete. Provider finality remains unproven and no stock release is enabled.
+- 3a62c35e isolates shared web reads and caller mutations by verified account, role, branch, client, staff and session credential identity; stale results hidden before effect cleanup. Added source-contract checks; browser account-switch acceptance remains outstanding.
+- Updated obsolete integration checkboxes using documented merged evidence; no source-only claim of live acceptance. Read-only historical receipt check performed; no manual receipt replay or live mutation. Latest combined CI required, then proceed in ordered queue. No main movement, privileged activation or real provider action.

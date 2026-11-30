@@ -203,9 +203,11 @@ async function assessCancellationSnapshot(pool:DatabaseClient,input:{businessId:
     currencyCode: checkout.currency_code,
     checkoutAmountMinor: safeMinor(checkout.amount_minor, "amount"),
     recordedCostBasisMinor,
-    costEvidenceComplete: !blockers.has("HISTORICAL_STOCK_COST_ALLOCATION_MISSING") &&
-      !blockers.has("SOURCE_COST_BASIS_MISMATCH") &&
-      !blockers.has("SOURCE_STOCK_JOURNAL_MISMATCH"),
+    costEvidenceComplete: ![
+      "SALE_LINES_MISSING","HISTORICAL_STOCK_COST_ALLOCATION_MISSING",
+      "SOURCE_COST_BASIS_MISMATCH","SOURCE_STOCK_JOURNAL_MISMATCH",
+      "UNSUPPORTED_SALE_ITEM_KIND","COMPONENT_VALUATION_ALLOCATION_REVIEW",
+    ].some(code=>blockers.has(code)),
     saleStatus: checkout.sale_status,
     paymentStatus: checkout.payment_status,
     checkoutState: checkout.attempt_state,
