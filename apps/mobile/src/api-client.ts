@@ -1,6 +1,6 @@
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
-import type { BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
+import type { BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
 
 export type MobilePlatform = "ANDROID" | "IOS";
@@ -568,6 +568,10 @@ export class MobileApiClient {
       method: "POST",
       body: JSON.stringify({ businessId, branchId, question }),
     });
+  }
+
+  getBusinessBriefing(userId:string,businessId:string,branchId:string,range:BusinessBriefingRange):Promise<BusinessBriefing>{
+    return this.customerScopedJson(userId,"/v1/intelligence/briefing?"+new URLSearchParams({businessId,branchId,range}),{method:"GET",cache:"no-store",redirect:"error"});
   }
 
   getBusinessNotifications(businessId: string, branchId: string): Promise<BusinessNotificationsResponse> {

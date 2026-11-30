@@ -439,3 +439,17 @@ describe("Native commercial email exact session",()=>{
   await expect(session.preview("delivery")).rejects.toBeInstanceOf(SessionExpiredError);
  });
 });
+
+describe("Native business briefing account scope",()=>{
+ it("reads only the pinned account and never replays under a different session",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   seen.push(String(input));expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(String(input).endsWith("/v1/me"))return jsonResponse(mePayload);
+   return jsonResponse({businessId:"business",branchId:"branch",range:"today"});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.getBusinessBriefing("user-1","business","branch","today")).resolves.toMatchObject({range:"today"});
+  await expect(client.getBusinessBriefing("other","business","branch","today")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen.filter(x=>x.includes("/intelligence/briefing"))).toHaveLength(1);
+ });
+});
