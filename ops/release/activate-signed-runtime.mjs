@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {controlledCutover} from './controlled-cutover.mjs';
+import {controlledCutover,finalSchemaReady} from './controlled-cutover.mjs';
 import {assessReleaseRetention} from './release-retention-plan.mjs';
 import {verifyRuntimeTree} from './verify-runtime-tree.mjs';
 const [sha,quarantine,approved,...extra]=process.argv.slice(2);
@@ -144,7 +144,7 @@ try{
    if(mainIdentity()!==sha||!dbQuiet())fail('Source or database state changed before migration');
    run('/usr/sbin/runuser',['-u','lightworld','--','/usr/bin/env','-i','HOME=/home/lightworld','PATH=/usr/bin:/bin','TRADEOS_RELEASE_SHA='+sha,'PGOPTIONS=-c lock_timeout=5000 -c statement_timeout=60000','/usr/bin/node','--env-file='+envFile,path.join(target,'apps/api/dist/scripts/apply-migrations.js'),path.join(target,'packages/db/migrations')],{timeout:120000});
   },
-  verifySchema:async()=>{if(!dbQuiet())fail('Database not quiescent');const r=snapshot(target);return {appliedMigrations:r.migration.ledger.appliedMigrations,compatible:r.migration.ledger.compatible&&financeClear(r)};},
+  verifySchema:async()=>{if(!dbQuiet())fail('Database not quiescent');const r=snapshot(target);return {appliedMigrations:r.migration.ledger.appliedMigrations,compatible:finalSchemaReady(r,sha,81)&&financeClear(r)};},
   activate:async()=>{if(mainIdentity()!==sha)fail('Main advanced before activation');common('activate_release_target',[target]);},
   restart:async()=>restart(),
   health:async()=>{const ok=healthyAt(target);return {api:ok,web:ok,admin:ok,public:ok,sourceIdentity:ok};},

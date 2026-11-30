@@ -86,3 +86,13 @@ export async function controlledCutover(ops, identity) {
     throw error;
   }
 }
+
+/** A row count and compatible prefix are insufficient. Require the exact
+ * reviewed inventory, completed/no-op state and matching release identity. */
+export function finalSchemaReady(report,sha,targetRows){
+ const m=report?.migration;
+ return /^[a-f0-9]{40}$/.test(sha)&&[64,81].includes(targetRows)&&
+  report?.sourceCommit===sha&&m?.targetMigrationRows===targetRows&&
+  m?.expansionEligible===true&&m?.migrationAction==='NONE'&&
+  m?.ledger?.compatible===true&&m.ledger.appliedMigrations===targetRows;
+}

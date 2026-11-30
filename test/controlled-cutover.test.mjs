@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {controlledCutover} from '../ops/release/controlled-cutover.mjs';
+import {controlledCutover,finalSchemaReady} from '../ops/release/controlled-cutover.mjs';
 const id={sha:'b'.repeat(40),previousSha:'a'.repeat(40),explicitApproval:true};
 function fixture(overrides={}){
  const calls=[],state=[];
@@ -81,4 +81,16 @@ test('explicit 0081 no-op cannot rerun migrations and unknown targets fail befor
  const f=fixture({preflight:async()=>preflight,backup:async()=>({checksumsVerified:true,isolatedRestoresVerified:3,fresh:true,migrationRows:81}),recheck:async()=>({quiescent:true,financeClear:true,migrationEligible:true,targetMigrationRows:81,sourceCommit:id.sha,migrationRows:81,migrationAction:'NONE'}),verifySchema:async()=>({appliedMigrations:81,compatible:true})});
  await controlledCutover(f.ops,{...id,targetMigrationRows:81});assert.equal(f.calls.includes('migrate'),false);
  const bad=fixture();await assert.rejects(controlledCutover(bad.ops,{...id,targetMigrationRows:82}));assert.deepEqual(bad.calls,[]);
+});
+
+test('final schema requires exact release identity, full reviewed inventory and no remaining migration action',()=>{
+ const m={targetMigrationRows:81,expansionEligible:true,migrationAction:'NONE',ledger:{compatible:true,appliedMigrations:81}};
+ const report={sourceCommit:id.sha,migration:m};
+ assert.equal(finalSchemaReady(report,id.sha,81),true);
+ for(const patch of [{expansionEligible:false},{migrationAction:'HOLD'},{migrationAction:'APPLY_REHEARSED_EXPANSION'},{targetMigrationRows:64},{ledger:{compatible:true,appliedMigrations:80}},{ledger:{compatible:false,appliedMigrations:81}}]){
+  assert.equal(finalSchemaReady({...report,migration:{...m,...patch}},id.sha,81),false);
+ }
+ assert.equal(finalSchemaReady({...report,sourceCommit:id.previousSha},id.sha,81),false);
+ assert.equal(finalSchemaReady(report,id.sha,82),false);
+ assert.equal(finalSchemaReady(null,id.sha,81),false);
 });
