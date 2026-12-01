@@ -85,6 +85,12 @@ export function isPersistedQueueSnapshot(value:unknown):value is QueueSnapshot{
  return value.failed.every(f=>record(f)&&mutation(f.mutation)&&date(f.failedAt)&&record(f.result)&&f.result.status==="REJECTED"&&f.result.clientMutationId===f.mutation.clientMutationId&&date(f.result.serverReceivedAt));
 }
 
+export function selectHeldDeviceReceiptIds(snapshot:QueueSnapshot,scope:{businessId:string;branchId:string;deviceKey:string;actor:NativeCaptureActor}){
+ const same=(m:QueuedMutation)=>m.businessId===scope.businessId&&m.branchId===scope.branchId&&m.clientId===scope.deviceKey;
+ const candidates=[...snapshot.pending.filter(m=>same(m)&&!matchesNativeCaptureActor(m,scope.actor)),...snapshot.failed.map(f=>f.mutation).filter(same)];
+ const ids=[...new Set(candidates.map(m=>m.clientMutationId).filter(id=>/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(id)))].sort();
+ return {ids:ids.slice(0,20),total:candidates.length,unqueryable:candidates.length-ids.length};
+}
 export interface QueueSnapshotStorage {
   load(): Promise<QueueSnapshot | null>;
   save(snapshot: QueueSnapshot): Promise<void>;

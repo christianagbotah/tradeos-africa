@@ -88,6 +88,7 @@ class FakeApi {
     if (this.commerceError) throw this.commerceError;
     return this.inventory;
   }
+  async lookupDeviceReceiptEvidence():Promise<never>{throw Error("No receipt lookup configured in this fixture");}
   async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string},request:SyncPushRequest):Promise<SyncResponse>{
     if(actor.userId!==this.me.user.id||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Wrong workspace");
     return this.push(request);

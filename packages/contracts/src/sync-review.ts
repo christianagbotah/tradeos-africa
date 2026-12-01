@@ -32,3 +32,14 @@ export interface DeviceReceiptEvidenceResponse{
  canReplay:false;
  canDiscard:false;
 }
+
+export function parseDeviceReceiptEvidence(raw:unknown,businessId:string,branchId:string,ids:readonly string[]):DeviceReceiptEvidenceResponse{
+ const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
+ const date=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+ if(!record(raw)||raw.businessId!==businessId||raw.branchId!==branchId||!date(raw.generatedAt)||raw.canReplay!==false||raw.canDiscard!==false||!Array.isArray(raw.items)||raw.items.length!==ids.length)throw Error("Receipt evidence could not be verified.");
+ if(raw.items.some((v,i)=>!record(v)||v.clientMutationId!==ids[i]||!(v.receiptStatus==="NOT_FOUND_ON_DEVICE"?v.mutationType===null&&v.receivedAt===null:["RECEIVED","APPLIED","REJECTED","REVIEW_REQUIRED"].includes(String(v.receiptStatus))&&typeof v.mutationType==="string"&&/^[A-Z0-9_]{1,80}$/.test(v.mutationType)&&date(v.receivedAt))))throw Error("Receipt evidence references did not match.");
+ // Return only the declared metadata, ignoring any unrecognized fields.
+ return {businessId,branchId,generatedAt:raw.generatedAt as string,canReplay:false,canDiscard:false,items:raw.items.map(v=>{
+  const x=v as DeviceReceiptEvidenceItem;return {clientMutationId:x.clientMutationId,receiptStatus:x.receiptStatus,mutationType:x.mutationType,receivedAt:x.receivedAt};
+ })};
+}

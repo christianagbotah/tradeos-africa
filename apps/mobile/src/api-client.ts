@@ -1,3 +1,4 @@
+import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 import {readVerifiedPdfBytes,validPdfScope} from "./pdf-delivery";
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
@@ -333,6 +334,10 @@ export class MobileApiClient {
   }
   // Pin each consumer operation to the already signed-in identity. Never retry a
   // request using credentials from a changed account or overwrite merchant storage.
+  async lookupDeviceReceiptEvidence(actor:{userId:string;businessId:string},branchId:string,ids:readonly string[]):Promise<DeviceReceiptEvidenceResponse>{
+    const raw=await this.customerScopedJson<unknown>(actor.userId,"/v1/sync/device-receipt-evidence",{method:"POST",body:JSON.stringify({businessId:actor.businessId,branchId,clientMutationIds:ids})});
+    return parseDeviceReceiptEvidence(raw,actor.businessId,branchId,ids);
+  }
   private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{
     const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},session.accessToken);

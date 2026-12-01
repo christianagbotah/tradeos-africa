@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {OfflineMutationQueue,stampNativeMutation,isPersistedQueueSnapshot,type QueueSnapshot,type QueuedMutation} from "./sync-runtime.js";
+import {OfflineMutationQueue,stampNativeMutation,isPersistedQueueSnapshot,selectHeldDeviceReceiptIds,type QueueSnapshot,type QueuedMutation} from "./sync-runtime.js";
 const business="11111111-1111-4111-8111-111111111111",branch="22222222-2222-4222-8222-222222222222";
 const actor={userId:"original-user",staffId:"original-staff",role:"CASHIER"},another={...actor,userId:"other-user",staffId:"other-staff"};
 const mutation=(id:string):QueuedMutation=>({clientId:"original-device",clientMutationId:id,businessId:business,branchId:branch,mutationType:"SALE_CREATE",occurredAt:"2026-12-01T00:00:00Z",payload:{}});
@@ -25,4 +25,9 @@ describe("Native capture actor isolation",()=>{
   expect(isPersistedQueueSnapshot({pending:[{...m,capturedBy:{...actor,staffId:null}}],failed:[]})).toBe(false);
   expect(isPersistedQueueSnapshot({pending:[mutation("legacy")],failed:[]})).toBe(true);
  });
+});
+
+it("looks up only held original references from the current device and branch",()=>{
+ const snapshot:QueueSnapshot={pending:[mutation("legacy"),stampNativeMutation(mutation("own"),actor),stampNativeMutation(mutation("another"),another),{...mutation("foreign-device"),clientId:"other"},{...mutation("foreign-branch"),branchId:"other"}],failed:[]};
+ expect(selectHeldDeviceReceiptIds(snapshot,{businessId:business,branchId:branch,deviceKey:"original-device",actor})).toEqual({ids:["another","legacy"],total:2,unqueryable:0});
 });

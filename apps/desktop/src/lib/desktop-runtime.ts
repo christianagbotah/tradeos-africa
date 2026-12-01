@@ -14,7 +14,7 @@
  */
 
 import {
-  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,isMutationServerReady,
+  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,selectHeldDeviceReceiptIds,isMutationServerReady,
   type QueuedMutation,type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
@@ -54,6 +54,7 @@ type RuntimeApi = Pick<
   | "createCustomerContact"
   | "updateCustomerContact"
   | "updateCustomerCredit"
+  | "lookupDeviceReceiptEvidence"
   | "getReceivingAccounts"
   | "getSales"
   | "getPostedSales"
@@ -439,6 +440,19 @@ export class DesktopRuntime {
 
   getCurrentReadyState(): DesktopReadyState | null {
     return this.current;
+  }
+
+  async getHeldReceiptEvidence(){
+    const ready=this.requireReady();
+    if(!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role))throw Error("An authorized supervisor is required.");
+    const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
+    const snapshot=await this.queue.getSnapshot();
+    const scope={businessId:ready.business.id,branchId:ready.branch.id,deviceKey,actor:this.actor(ready)};
+    const selected=selectHeldDeviceReceiptIds(snapshot,scope);
+    if(!this.sameScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    const evidence=selected.ids.length?await this.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids):null;
+    if(!this.sameScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[]};
   }
 
   async getQueueState(): Promise<QueueState> {
