@@ -1,5 +1,5 @@
 import {
-  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,
+  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,selectHeldDeviceReceiptIds,
   type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
@@ -33,7 +33,7 @@ import { MobilePersistence } from "./storage";
 
 type RuntimeApi = Pick<
   MobileApiClient,
-  "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "pushForWorkspace" | "logout"
+  "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "pushForWorkspace" | "lookupDeviceReceiptEvidence" | "logout"
 >;
 
 export type MobileReadyState = {
@@ -503,6 +503,19 @@ export class MobileRuntime {
     const queue=await this.queue.getSnapshot();
     return this.sameReadyScope(this.current,ready)&&!this.workspaceSwitching&&!this.transactionBusy()&&
       queue.pending.length===0&&queue.failed.length===0;
+  }
+
+  async getHeldReceiptEvidence(){
+    const ready=this.requireReady();
+    if(!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role))throw Error("An authorized supervisor is required.");
+    const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
+    const snapshot=await this.queue.getSnapshot();
+    const scope={businessId:ready.business.id,branchId:ready.branch.id,deviceKey,actor:this.actor(ready)};
+    const selected=selectHeldDeviceReceiptIds(snapshot,scope);
+    if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    const evidence=selected.ids.length?await this.options.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids):null;
+    if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[]};
   }
 
   async getQueueState(): Promise<QueueState> {

@@ -1,4 +1,5 @@
 import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
+import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 /**
  * Real TradeOS API client for the desktop application.
@@ -526,6 +527,11 @@ export class DesktopApiClient {
     const path="/v1/commercial-documents/"+encodeURIComponent(id)+"/pdf?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,paper,...(share?{purpose:"share"}:{})});
     const bytes=await this.readOfficialPdf(await this.fetchAuthorized(path,{method:"GET"},snapshot.tokens.accessToken));
     await this.sessionFence.assert(snapshot);return bytes;
+  }
+
+  async lookupDeviceReceiptEvidence(actor:CustomerActor,branchId:string,ids:readonly string[]):Promise<DeviceReceiptEvidenceResponse>{
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/sync/device-receipt-evidence",{method:"POST",body:JSON.stringify({businessId:actor.businessId,branchId,clientMutationIds:ids})});
+    return parseDeviceReceiptEvidence(raw,actor.businessId,branchId,ids);
   }
   private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
     const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;

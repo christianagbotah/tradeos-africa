@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import type {DesktopRuntime,DesktopReadyState} from "../lib/desktop-runtime.js";
 import {IconRefresh} from "../components/icons.js";
+import {HeldReceiptEvidencePanel} from "./HeldReceiptEvidencePanel.js";
 import {AccessState} from "../components/AccessState.js";
 type Review=Awaited<ReturnType<DesktopRuntime["getQueueReview"]>>;
 export function SyncReview({runtime,ready,online,demoMode,onSignIn}:{runtime:DesktopRuntime|null;ready:DesktopReadyState|null;online:boolean;demoMode:boolean;onSignIn:()=>void}){
@@ -26,6 +27,7 @@ export function SyncReview({runtime,ready,online,demoMode,onSignIn}:{runtime:Des
  {demoMode?<p>Demo mode does not synchronize business transactions.</p>:!runtime||!ready?<AccessState kind="sign-in-required" onSignIn={onSignIn}/>:<>
   <p>Current branch: <strong>{ready.branch.name}</strong>. Synchronization submits only records captured by this operator in this branch. Records without verified original operator attribution are held for reconciliation.</p>
   <div className="dsk-cmdbar"><button type="button" className="dsk-btn dsk-btn--outline" disabled={busy} onClick={()=>void load()}><IconRefresh width={16} height={16}/>Refresh local queue</button><button type="button" className="dsk-btn dsk-btn--gold" disabled={busy||!online||!review?.pending.some(m=>m.ready)} onClick={()=>void sync()}>{busy?"Synchronizing…":"Sync current branch"}</button></div>
+  {["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)&&<HeldReceiptEvidencePanel runtime={runtime} online={online} disabled={busy}/>}
   {notice&&<p role="status">{notice}</p>}
   {!online&&<p>Offline or network paused. Pending records remain on this device.</p>}
   {error?<p role="alert">The local queue could not be verified. Do not reset or delete it.</p>:!review?<p role="status">Reading local queue…</p>:<>
