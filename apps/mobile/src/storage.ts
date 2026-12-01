@@ -46,17 +46,31 @@ export class QueueStorageCorruptError extends Error {
 }
 
 export class MobilePersistence {
+  private deviceKeyFlight:Promise<string>|null=null;
   constructor(
     private readonly plain: StringStorage,
     private readonly secure: SecureStringStorage,
     private readonly createUuid: () => string,
   ) {}
 
-  async getOrCreateDeviceKey(): Promise<string> {
-    const existing = await this.plain.getItem(DEVICE_KEY);
-    if (existing?.trim()) return existing;
-    const created = `mobile-${this.createUuid()}`;
-    await this.plain.setItem(DEVICE_KEY, created);
+  async getOrCreateDeviceKey():Promise<string>{
+    if(this.deviceKeyFlight)return this.deviceKeyFlight;
+    const flight=this.resolveDeviceKey();this.deviceKeyFlight=flight;
+    try{return await flight;}finally{if(this.deviceKeyFlight===flight)this.deviceKeyFlight=null;}
+  }
+  private async resolveDeviceKey():Promise<string>{
+    const existing=await this.plain.getItem(DEVICE_KEY);
+    if(existing!==null){
+      if(!existing.trim()||existing.trim()!==existing)throw Error("Stored mobile installation identity is invalid. Preserve transaction records.");
+      return existing;
+    }
+    const queue=await new AsyncQueueSnapshotStorage(this.plain).load();
+    if(queue&&(queue.pending.length||queue.failed.length))throw Error("Device identity is missing while transaction records exist. Do not generate a replacement.");
+    const id=this.createUuid();
+    if(!id||!id.trim()||id.trim()!==id)throw Error("Installation identity could not be generated.");
+    const created="mobile-"+id;
+    await this.plain.setItem(DEVICE_KEY,created);
+    if(await this.plain.getItem(DEVICE_KEY)!==created)throw Error("Installation identity could not be durably verified.");
     return created;
   }
 

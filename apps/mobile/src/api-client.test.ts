@@ -542,3 +542,30 @@ it("never retries an old 401 with a replacement account or exposes its successfu
   expect(seen).toHaveLength(1);expect(await persistence.loadSession()).toEqual(newSession);
  }
 });
+
+describe("Mobile economic synchronization identity",()=>{
+ const actor={userId:"user-1",businessId:"11111111-1111-4111-8111-111111111111",branchId:"22222222-2222-4222-8222-222222222222",role:"OWNER",staffId:"staff-1"};
+ const request={mutations:[{clientId:"mobile-11111111-1111-4111-8111-111111111111",clientMutationId:"original",businessId:actor.businessId,branchId:actor.branchId,mutationType:"SALE_CREATE",occurredAt:"2026-12-01T00:00:00Z",payload:{}}]};
+ it("retains the original ID and never replays an unauthorized write using refreshed tokens",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness(async(url)=>{
+   const path=String(url);seen.push(path);
+   if(path.endsWith("/v1/me"))return jsonResponse({...mePayload,client:{...mePayload.client,deviceKey:request.mutations[0]!.clientId}});
+   if(path.endsWith("/v1/sync"))return jsonResponse({error:"AUTH_REQUIRED"},401);
+   throw Error("Unexpected request");
+  });
+  await persistence.saveSession(oldSession);await persistence.getOrCreateDeviceKey();
+  await expect(client.pushForWorkspace(actor,request)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(2);expect(seen[1]).toContain("/v1/sync");
+  expect(await persistence.loadSession()).toEqual(oldSession);
+  await expect(client.pushForWorkspace(actor,{mutations:[{...request.mutations[0]!,branchId:"other"}]})).rejects.toThrow(/workspace/i);
+  expect(seen).toHaveLength(2);
+ });
+ it("does not send a transaction when the authenticated device differs",async()=>{
+  let calls=0;
+  const {client,persistence}=harness(async()=>{calls++;return jsonResponse(mePayload);});
+  await persistence.saveSession(oldSession);await persistence.getOrCreateDeviceKey();
+  await expect(client.pushForWorkspace(actor,request)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(calls).toBe(1);
+ });
+});

@@ -144,7 +144,7 @@ function MobileWorkspace() {
     if(!safe())return false;
     try{return await runtime.canPrepareAppUpdate()&&safe();}catch{return false;}
   },[model,runtime]);
-  const getCurrentPending=useCallback(()=>runtime.getCurrentBusinessPendingCount(),[runtime]);
+  const getCurrentPending=useCallback(()=>runtime.getCurrentBranchPendingCount(),[runtime]);
   const getOwnCashShift = useCallback((businessId:string,branchId:string)=>
     api.getOwnCashShift(businessId,branchId),[api]);
   const ownCashShift = async (

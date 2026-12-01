@@ -640,6 +640,28 @@ export class MobileApiClient {
     );
   }
 
+  /** Economic writes retain their original authenticated operator, branch and
+   * installation. A 401 or uncertain response requires reconciliation with
+   * the same mutation ID, not transparent replay under another session. */
+  async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string;role:string;staffId:string|null},request:SyncPushRequest):Promise<SyncResponse>{
+    if(!request.mutations.length||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Mutation workspace differs from the active branch.");
+    const snapshot=await this.sessionFence.capture();
+    const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
+    if(request.mutations.some(m=>m.clientId!==deviceKey))throw Error("Queued device identity differs from this installation. Preserve the original record for review.");
+    await this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},snapshot.tokens.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<MobileMe>(identity);
+    await this.sessionFence.assert(snapshot);
+    if(me.user?.id!==actor.userId||me.client?.deviceKey!==deviceKey||me.client.platform!==this.options.platform||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError("The current operator or installation could not be verified. Sign in again before synchronizing.");
+    const response=await this.fetchAuthorized("/v1/sync",{method:"POST",body:JSON.stringify(request)},snapshot.tokens.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const payload=await readJson<SyncResponse&ApiErrorPayload>(response);
+    await this.sessionFence.assert(snapshot);
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
+  }
+
   push(request: SyncPushRequest): Promise<SyncResponse> {
     return this.authorizedJson<SyncResponse>("/v1/sync", {
       method: "POST",
