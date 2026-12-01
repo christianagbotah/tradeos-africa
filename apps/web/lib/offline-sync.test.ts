@@ -176,7 +176,7 @@ describe("WebOfflineQueue business isolation", () => {
       const body = JSON.parse(String(init?.body)) as { mutations: Array<{ businessId: string; clientMutationId: string }> };
       pushedBusinessIds.push(...body.mutations.map((mutation) => mutation.businessId));
       return new Response(JSON.stringify({
-        mutationResults: body.mutations.map((mutation) => ({ clientMutationId: mutation.clientMutationId, status: "APPLIED" })),
+        mutationResults: body.mutations.map((mutation) => ({ clientMutationId: mutation.clientMutationId, serverReceivedAt: "2026-12-01T00:00:00Z", status: "APPLIED" })),
       }), { status: 200, headers: { "content-type": "application/json" } });
     }));
 
@@ -251,7 +251,7 @@ describe("WebOfflineQueue access-token recovery", () => {
       if (headers.get("authorization") === "Bearer expired-access") {
         return new Response(JSON.stringify({ error: "ACCESS_REJECTED", message: "Access token is expired or revoked" }), { status: 401, headers: { "content-type": "application/json" } });
       }
-      return new Response(JSON.stringify({ mutationResults: [{ clientMutationId: "mutation-1", status: "APPLIED", result: { supplierId: "supplier-1" } }] }), { status: 200, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ mutationResults: [{ clientMutationId: "mutation-1", serverReceivedAt: "2026-12-01T00:00:00Z", status: "APPLIED", result: { supplierId: "supplier-1" } }] }), { status: 200, headers: { "content-type": "application/json" } });
     }));
     await queue.enqueue(queue.build({ businessId, mutationType: "SUPPLIER_CREATE", payload: { name: "UAT Supplier" } }));
 
@@ -326,6 +326,7 @@ describe("WebOfflineQueue UI mutation rejection visibility", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
       mutationResults: [{
         clientMutationId: "mutation-1",
+        serverReceivedAt: "2026-12-01T00:00:00Z",
         status: "REJECTED",
         errorCode: "SUPPLIER_INVALID",
         errorMessage: "Supplier phone number is invalid.",
@@ -371,7 +372,7 @@ describe("cash charge durable recovery",()=>{
         posted.add(m.clientMutationId);
         throw new TypeError("Network response lost after posting");
       }
-      return new Response(JSON.stringify({mutationResults:[{clientMutationId:m.clientMutationId,status:"APPLIED",
+      return new Response(JSON.stringify({mutationResults:[{clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"APPLIED",
         result:{saleId,status:"COMPLETED",totalMinor:1000}}]}),{status:200});
     }));
     expect(await queue.submitDurableCashSale(mutation,true)).toEqual({status:"pending"});
@@ -387,7 +388,7 @@ describe("cash charge durable recovery",()=>{
     const storage=new FakeLocalStorage();installWindow(storage);
     const queue=makeQueue();const mutation=cash(queue);
     vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify({mutationResults:[{
-      clientMutationId:mutation.clientMutationId,status:"REJECTED",errorCode:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"}]}),{status:200})));
+      clientMutationId:mutation.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"REJECTED",errorCode:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"}]}),{status:200})));
     expect(await queue.submitDurableCashSale(mutation,true)).toEqual({status:"rejected",message:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"});
     expect((await queue.getSnapshot()).failed).toHaveLength(1);
   });
