@@ -351,6 +351,10 @@ export class MobileApiClient {
     return this.authorizedJson<MobileBusinessContext>(`/v1/businesses/${encodeURIComponent(businessId)}/context`, { method: "GET" });
   }
 
+  getPosPriceQuote(userId:string,businessId:string,branchId:string,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
+    return this.customerScopedJson(userId,"/v1/pricing/quote",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify({businessId,branchId,customerId:null,lines})});
+  }
+
   getCatalog(businessId: string): Promise<MobileCatalogResponse> {
     const query = new URLSearchParams({ businessId });
     return this.authorizedJson<MobileCatalogResponse>(`/v1/catalog/items?${query.toString()}`, { method: "GET" });

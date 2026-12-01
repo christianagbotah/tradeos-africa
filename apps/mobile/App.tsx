@@ -1,3 +1,4 @@
+import {mobileCheckoutQuoteReady} from "./src/mobile-price-review";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NetInfo from "@react-native-community/netinfo";
 import * as Crypto from "expo-crypto";
@@ -126,8 +127,8 @@ function MobileWorkspace() {
     if(next.error)setFeedback({tone:"danger",title:"Sync needs attention",message:next.error});
     else if(next.phase==="READY"&&next.online===true)void refreshCommerce();
   };
-  const checkout = async (quickServe:boolean) => {
-    if(checkoutLock.current||!canSubmitMobileSale(model.snapshot))return;
+  const checkout = async (quickServe:boolean,reviewKey:string|null,quote:unknown) => {
+    if(checkoutLock.current||!canSubmitMobileSale(model.snapshot)||!mobileCheckoutQuoteReady(model.snapshot,reviewKey,quote))return;
     checkoutLock.current=true;
     try{
       const operation=model.checkout();setSnapshot(model.snapshot);
@@ -281,6 +282,8 @@ function MobileWorkspace() {
               {activeScreen === "sell" ? (
                 <PosScreen
                   receiptApi={api}
+                  pricingApi={api}
+                  onApplyPriceReview={(key,quote)=>setSnapshot(model.applyPosPriceReview(key,quote))}
                   snapshot={snapshot}
                   search={search}
                   onSearch={setSearch}
@@ -289,7 +292,7 @@ function MobileWorkspace() {
                   onQuantity={changeQuantity}
                   onRemove={removeCart}
                   onPayment={selectPayment}
-                  onCheckout={(quickServe) => { void checkout(quickServe); }}
+                  onCheckout={(quickServe,reviewKey,quote) => { void checkout(quickServe,reviewKey,quote); }}
                   getOwnCashShift={getOwnCashShift}
                   onOwnCashShift={ownCashShift}
                 />
