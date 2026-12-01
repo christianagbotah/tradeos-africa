@@ -333,3 +333,16 @@ describe("gated commercial email delivery",()=>{
     expect(r.json().deliveries[0]).toMatchObject({status:"REVIEW_REQUIRED",deliveryConfirmed:false});
   }),30000);
 });
+
+it("recovers only the exact original document request in its authorized branch without mutation",async()=>{
+ const token=await owner("desktop-recover@tradeos.test"),scope=await business(token,"Desktop recovery"),itemId=await service(token,scope.businessId,1000),body=payload(scope,itemId);
+ const lookup="/v1/commercial-documents/by-request/"+body.clientRequestId+"?"+new URLSearchParams(scope);
+ const get=async()=>app.inject({method:"GET",url:lookup,headers:bearer(token)});
+ const empty=await get();expect(empty.statusCode,empty.body).toBe(200);expect(empty.json()).toMatchObject({...scope,clientRequestId:body.clientRequestId,document:null});
+ const created=await app.inject({method:"POST",url:"/v1/commercial-documents",headers:bearer(token),payload:body});expect(created.statusCode).toBe(201);
+ const recovered=await get();expect(recovered.statusCode,recovered.body).toBe(200);expect(recovered.headers["cache-control"]).toContain("no-store");expect(recovered.json().document.id).toBe(created.json().document.id);
+ expect((await app.inject({method:"GET",url:lookup})).statusCode).toBe(401);
+ const foreign=await owner("desktop-foreign-recover@tradeos.test");expect((await app.inject({method:"GET",url:lookup,headers:bearer(foreign)})).statusCode).toBe(403);
+ expect((await app.inject({method:"GET",url:lookup.replace(scope.branchId,randomUUID()),headers:bearer(token)})).statusCode).toBe(404);
+ expect((await pool.query("SELECT count(*)::int AS n FROM commercial_documents WHERE business_id=$1",[scope.businessId])).rows[0].n).toBe(1);
+});

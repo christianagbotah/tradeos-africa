@@ -15,6 +15,7 @@
 import {
   isPersistedQueueSnapshot,type QueueSnapshot,type QueueSnapshotStorage,
 } from "@tradeos/client-core/sync-runtime";
+import {parseDocumentRequestMarker,uuid,type DocumentRequestMarker} from "./commercial-documents.js";
 import type {
   DesktopCatalogItem,
   DesktopInventoryItem,
@@ -90,6 +91,26 @@ export class DesktopPersistence {
     return created;
   }
 
+  private documentRequestKey(businessId:string,branchId:string){
+    if(!uuid(businessId)||!uuid(branchId))throw Error("Invalid request evidence scope.");
+    return "tradeos.desktop.document-request.v1:"+businessId+":"+branchId;
+  }
+  async loadDocumentRequest(businessId:string,branchId:string):Promise<DocumentRequestMarker|null>{
+    const raw=await this.plain.getItem(this.documentRequestKey(businessId,branchId));return raw===null?null:parseDocumentRequestMarker(raw);
+  }
+  async saveDocumentRequest(businessId:string,branchId:string,marker:DocumentRequestMarker){
+    const key=this.documentRequestKey(businessId,branchId),value=JSON.stringify(parseDocumentRequestMarker(JSON.stringify(marker)));
+    const old=await this.plain.getItem(key);
+    if(old!==null&&old!==value)throw Error("An earlier document request requires recovery.");
+    await this.plain.setItem(key,value);
+    if(await this.plain.getItem(key)!==value)throw Error("Original document request could not be durably recorded.");
+  }
+  async clearConfirmedDocumentRequest(businessId:string,branchId:string,requestId:string){
+    const key=this.documentRequestKey(businessId,branchId),old=await this.loadDocumentRequest(businessId,branchId);
+    if(old?.requestId!==requestId)throw Error("Original document reference changed.");
+    await this.plain.removeItem(key);
+    if(await this.plain.getItem(key)!==null)throw Error("Document request evidence could not be finalized.");
+  }
   async loadWorkspaceSelection(): Promise<WorkspaceSelection | null> {
     const raw = await this.plain.getItem(WORKSPACE_KEY);
     if (!raw) return null;

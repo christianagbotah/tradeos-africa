@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {parseCommercialDocument,parseDocumentDirectory,documentShareable,canReadDocuments} from "./commercial-documents.js";
+import {parseCommercialDocument,parseDocumentDirectory,documentShareable,canReadDocuments,buildDocumentCreate,parseDocumentRequestEvidence,parseDocumentRequestMarker} from "./commercial-documents.js";
 const id="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222",branch="33333333-3333-4333-8333-333333333333",scope={businessId:b,branchId:branch,currencyCode:"GHS"};
 const at="2026-12-01T00:00:00Z";
 const row={...scope,id,documentNumber:"QT-00001",kind:"QUOTATION",status:"ISSUED",customerId:null,customerName:"Synthetic",customerPhone:null,customerEmail:null,notes:"",subtotalMinor:1000,taxMinor:150,totalMinor:1150,expiresAt:null,issuedAt:at,createdAt:at,updatedAt:at};
@@ -20,4 +20,14 @@ describe("Desktop commercial document directory",()=>{
   const d=parseCommercialDocument({document:{...row,companyLogoUrl:"https://example.test/unsafe.png",lines:[line]}},scope,id);
   expect(d.companyLogoUrl).toBeNull();expect(documentShareable({...d,status:"DRAFT"})).toBe(false);expect(documentShareable({...d,status:"CANCELLED"})).toBe(false);expect(documentShareable({...d,expiresAt:at},Date.parse(at))).toBe(false);expect(canReadDocuments("POS_ATTENDANT")).toBe(false);
  });
+});
+
+it("builds exact original draft without trusting client prices and verifies lookup scope",()=>{
+ const draft={requestId:id,kind:"PROFORMA" as const,customerName:" Customer ",customerPhone:"",customerEmail:"",notes:"",expiry:"",lines:[{itemId:id,saleUnitCode:"EA",quantity:"2.5"}]};
+ const catalog=[{id,businessId:b,name:"Item",sku:null,active:true,units:[{code:"EA",label:"Each",canSell:true,defaultSalePriceMinor:500}]}];
+ expect(buildDocumentCreate(draft,scope,catalog)).toMatchObject({clientRequestId:id,customerName:"Customer",lines:[{itemId:id,saleUnitCode:"EA",quantity:2.5}]});
+ expect(()=>buildDocumentCreate({...draft,lines:[{...draft.lines[0]!,quantity:"1e4"}]},scope,catalog)).toThrow();
+ const response={...scope,clientRequestId:id,document:null};expect(parseDocumentRequestEvidence(response,scope,id)).toBeNull();
+ expect(()=>parseDocumentRequestEvidence({...response,clientRequestId:b},scope,id)).toThrow();
+ expect(()=>parseDocumentRequestMarker("")).toThrow();
 });

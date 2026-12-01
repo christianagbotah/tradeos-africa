@@ -3,7 +3,7 @@ import {resolveStringStorage,type StringStorage} from "./desktop-persistence.js"
 
 const MIGRATION="tradeos.desktop.native-state-migrated.v1";
 const stateKeys=new Set(["tradeos.desktop.device.v1","tradeos.desktop.workspace.v1","tradeos.desktop.queue.v1"]);
-const allowed=(key:string)=>stateKeys.has(key)||key===MIGRATION||key.startsWith("tradeos.desktop.catalog.v1:")||key.startsWith("tradeos.desktop.inventory.v1:");
+const allowed=(key:string)=>stateKeys.has(key)||key===MIGRATION||key.startsWith("tradeos.desktop.catalog.v1:")||key.startsWith("tradeos.desktop.inventory.v1:")||/^tradeos\.desktop\.document-request\.v1:[0-9a-f-]{36}:[0-9a-f-]{36}$/i.test(key);
 
 type NativeStore={
  get:<T>(key:string)=>Promise<T|undefined>;
