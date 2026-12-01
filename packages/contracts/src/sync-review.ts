@@ -15,3 +15,20 @@ export interface SyncReviewResponse {
  truncated:boolean;
  canReplay:false;
 }
+
+/** Receipt metadata is not proof that the local payload matched the original
+ * posting. Absence is scoped to this authenticated device and branch only. */
+export interface DeviceReceiptEvidenceItem{
+ clientMutationId:string;
+ receiptStatus:"RECEIVED"|"APPLIED"|"REJECTED"|"NOT_FOUND_ON_DEVICE"|"REVIEW_REQUIRED";
+ mutationType:string|null;
+ receivedAt:string|null;
+}
+export interface DeviceReceiptEvidenceResponse{
+ businessId:string;
+ branchId:string;
+ generatedAt:string;
+ items:DeviceReceiptEvidenceItem[];
+ canReplay:false;
+ canDiscard:false;
+}
