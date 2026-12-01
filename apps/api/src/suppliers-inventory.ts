@@ -94,7 +94,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const access = await requireBusinessRole(pool, auth, businessId, SUPPLIER_WRITE_ROLES);
       const { businessId: _businessId, ...input } = request.body;
       const supplier = await createSupplier(pool, access, input);
-      return reply.code(201).send({ supplier });
+      return reply.code(201).send({ businessId,supplier });
     } catch (error) {
       return sendError(request, reply, error);
     }
@@ -106,7 +106,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const businessId = required(request.body.businessId, "businessId");
       const access = await requireBusinessRole(pool, auth, businessId, SUPPLIER_WRITE_ROLES);
       const { businessId: _businessId, ...input } = request.body;
-      return { supplier: await updateSupplier(pool, access, request.params.supplierId, input) };
+      return { businessId,supplier: await updateSupplier(pool, access, request.params.supplierId, input) };
     } catch (error) {
       return sendError(request, reply, error);
     }

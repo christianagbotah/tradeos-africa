@@ -1,4 +1,4 @@
-import {parseSupplierDirectory,parseSupplierDetail,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
+import {parseSupplierDirectory,parseSupplierDetail,parseSupplierSaved,canManageSupplierContact,canManageSupplierTerms,type SupplierContactInput,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
 import {parsePurchaseOrders,parsePurchaseOrder,type OrderSummary,type PurchaseOrder} from "./purchase-order-directory.js";
 import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
 import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
@@ -504,6 +504,11 @@ export class DesktopApiClient {
   }
   getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
     return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
+  }
+  async saveSupplierContact(actor:CustomerActor,input:SupplierContactInput,revision?:{id:string;expectedUpdatedAt:string}):Promise<SupplierContact>{
+    if(!canManageSupplierContact(actor.role)||(input.paymentTermsDays!==undefined&&!canManageSupplierTerms(actor.role))||(revision&&!uuid(revision.id)))throw Error("Supplier editing is not authorized.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({businessId:actor.businessId,...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
+    return parseSupplierSaved(raw,actor.businessId,input,revision?.id);
   }
   async getSupplierDirectory(actor:CustomerActor):Promise<SupplierContact[]>{
     return parseSupplierDirectory(await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers?"+new URLSearchParams({businessId:actor.businessId,limit:"200"}),{method:"GET"}),actor.businessId);

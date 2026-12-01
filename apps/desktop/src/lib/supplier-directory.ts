@@ -44,3 +44,26 @@ export function parseSupplierDetail(raw:unknown,businessId:string,id:string):Sup
  }
  return {supplier,currencyTotals,obligations,ledger};
 }
+
+export const canManageSupplierContact=(role:string)=>["OWNER","ADMIN","MANAGER","INVENTORY","ACCOUNTANT"].includes(role);
+export const canManageSupplierTerms=(role:string)=>["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(role);
+export type SupplierForm={name:string;phone:string;email:string;address:string;terms:string;active:boolean;revision?:{id:string;expectedUpdatedAt:string}};
+export type SupplierContactInput={name:string;phone:string|null;email:string|null;address:string|null;paymentTermsDays?:number;active?:boolean};
+export function supplierForm(current?:SupplierContact):SupplierForm{
+ return {name:current?.name??"",phone:current?.phone??"",email:current?.email??"",address:current?.address??"",terms:String(current?.paymentTermsDays??0),active:current?.active??true,...(current?{revision:{id:current.id,expectedUpdatedAt:current.updatedAt}}:{})};
+}
+export function normalizeSupplierForm(d:SupplierForm,role:string):SupplierContactInput{
+ if(!canManageSupplierContact(role))throw Error("Supplier editing is unavailable for this role.");
+ const name=d.name.trim(),phone=d.phone.trim(),email=d.email.trim().toLowerCase(),address=d.address.trim();
+ if(!name||name.length>180||phone.length>40||email.length>254||address.length>500||(email&&!email.includes("@")))throw Error("Check supplier name and contact details.");
+ const terms=d.terms.trim();
+ if(canManageSupplierTerms(role)&&(!/^\d+$/.test(terms)||terms.length>4||Number(terms)>3650))throw Error("Payment terms must be 0–3650 whole days.");
+ if(d.revision&&(!uuid(d.revision.id)||!date(d.revision.expectedUpdatedAt)))throw Error("Reload the supplier before revising it.");
+ return {name,phone:phone||null,email:email||null,address:address||null,...(canManageSupplierTerms(role)?{paymentTermsDays:Number(terms)}:{}),...(d.revision?{active:d.active}:{})};
+}
+export function parseSupplierSaved(raw:unknown,businessId:string,input:SupplierContactInput,id?:string):SupplierContact{
+ if(!object(raw)||raw.businessId!==businessId)throw Error("Supplier save scope could not be verified.");
+ const row=contact(raw.supplier);
+ if((id&&row.id!==id)||row.name!==input.name||row.phone!==input.phone||row.email!==input.email||row.address!==input.address||(input.paymentTermsDays!==undefined&&row.paymentTermsDays!==input.paymentTermsDays)||(input.active!==undefined&&row.active!==input.active))throw Error("Supplier save result did not match the reviewed contact.");
+ return row;
+}
