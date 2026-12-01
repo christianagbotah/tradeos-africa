@@ -60,7 +60,7 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
         } catch (e) {
           if (!cancelled) {
             setError(e instanceof Error ? e.message : String(e));
-            setState({ status: "SIGNED_OUT", queue: { pending: 0, blocked: 0, failed: 0 } });
+            setState(null);
           }
         } finally {
           if (!cancelled) setLoading(false);
@@ -87,7 +87,7 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
       setState(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      setState({ status: "SIGNED_OUT", queue: { pending: 0, blocked: 0, failed: 0 } });
+      setState(runtime.getCurrentReadyState());
     } finally {
       setLoading(false);
     }
@@ -103,6 +103,7 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
       setState(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      setState(runtime.getCurrentReadyState());
       throw e;
     } finally {
       setLoading(false);
@@ -116,10 +117,10 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
     setError(null);
     try {
       await runtime.logout();
-      const next = await runtime.bootstrap();
-      setState(next);
+      setState({status:"SIGNED_OUT",queue:await runtime.getQueueState()});
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      setState(runtime.getCurrentReadyState());
     } finally {
       setLoading(false);
     }
@@ -130,6 +131,22 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
   }, [bootstrap]);
 
   const ready = runtimeReady && state?.status === "READY" ? state : null;
+  const scope=ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):null;
+  useEffect(()=>{
+    const runtime=runtimeRef.current;if(!runtime||!scope)return;
+    let active=true;
+    const read=async()=>{
+      try{
+        const current=runtime.getCurrentReadyState();
+        if(!current||JSON.stringify([current.user.id,current.business.id,current.branch.id,current.membership.role,current.membership.staffId])!==scope)return;
+        const queue=await runtime.getQueueState();
+        if(!active)return;
+        setState(old=>old?.status==="READY"&&JSON.stringify([old.user.id,old.business.id,old.branch.id,old.membership.role,old.membership.staffId])===scope?(old.queue.pending===queue.pending&&old.queue.blocked===queue.blocked&&old.queue.failed===queue.failed?old:{...old,queue}):old);
+      }catch{if(active)setError("Local queue counts could not be verified. Open Sync & review.");}
+    };
+    void read();const timer=window.setInterval(()=>void read(),3000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[scope]);
 
   return {
     demoMode,

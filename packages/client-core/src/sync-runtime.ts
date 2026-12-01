@@ -79,6 +79,8 @@ export interface SyncTransport {
 
 export type FlushOptions = {
   activeBusinessId: string | null;
+  /** Optional current-branch restriction. Omit for existing business-wide clients. */
+  activeBranchId?:string;
   online: boolean;
   transport: SyncTransport;
 };
@@ -123,8 +125,8 @@ export class OfflineMutationQueue {
     return this.readSnapshot();
   }
 
-  async getState(activeBusinessId: string | null): Promise<QueueState> {
-    return queueStateFromSnapshot(await this.readSnapshot(), activeBusinessId);
+  async getState(activeBusinessId: string | null,activeBranchId?:string): Promise<QueueState> {
+    return queueStateFromSnapshot(await this.readSnapshot(), activeBusinessId,activeBranchId);
   }
 
   retryFailed(clientMutationId: string): Promise<boolean> {
@@ -166,14 +168,14 @@ export class OfflineMutationQueue {
     return inFlight;
   }
 
-  private async performFlush({ activeBusinessId, online, transport }: FlushOptions): Promise<FlushSummary> {
+  private async performFlush({ activeBusinessId, activeBranchId,online, transport }: FlushOptions): Promise<FlushSummary> {
     const snapshot = await this.readSnapshot();
-    if (!online || !activeBusinessId) return emptyFlushSummary(snapshot, activeBusinessId);
+    if (!online || !activeBusinessId) return emptyFlushSummary(snapshot, activeBusinessId,activeBranchId);
 
     const batch = snapshot.pending
-      .filter((mutation) => mutation.businessId === activeBusinessId && isMutationServerReady(mutation))
+      .filter((mutation) => mutation.businessId === activeBusinessId && (activeBranchId===undefined||mutation.branchId===activeBranchId) && isMutationServerReady(mutation))
       .slice(0, MAX_SYNC_BATCH_SIZE);
-    if (batch.length === 0) return emptyFlushSummary(snapshot, activeBusinessId);
+    if (batch.length === 0) return emptyFlushSummary(snapshot, activeBusinessId,activeBranchId);
 
     const response = await transport.push({ mutations: batch });
     return this.withStorageMutation(async () => {
@@ -228,7 +230,7 @@ export class OfflineMutationQueue {
       }
       while(this.acknowledged.size>1000){const oldest=this.acknowledged.keys().next().value;if(oldest===undefined)break;this.acknowledged.delete(oldest);}
       return {
-        ...queueStateFromSnapshot(nextSnapshot, activeBusinessId),
+        ...queueStateFromSnapshot(nextSnapshot, activeBusinessId,activeBranchId),
         applied,
         received,
         rejected,
@@ -253,21 +255,22 @@ export class OfflineMutationQueue {
   }
 }
 
-function queueStateFromSnapshot(snapshot: QueueSnapshot, activeBusinessId: string | null): QueueState {
+function queueStateFromSnapshot(snapshot: QueueSnapshot, activeBusinessId: string | null,activeBranchId?:string): QueueState {
   return {
     pending: snapshot.pending.length,
     blocked: snapshot.pending.filter((mutation) => (
       !activeBusinessId
       || mutation.businessId !== activeBusinessId
+      || (activeBranchId!==undefined&&mutation.branchId!==activeBranchId)
       || !isMutationServerReady(mutation)
     )).length,
     failed: snapshot.failed.length,
   };
 }
 
-function emptyFlushSummary(snapshot: QueueSnapshot, activeBusinessId: string | null): FlushSummary {
+function emptyFlushSummary(snapshot: QueueSnapshot, activeBusinessId: string | null,activeBranchId?:string): FlushSummary {
   return {
-    ...queueStateFromSnapshot(snapshot, activeBusinessId),
+    ...queueStateFromSnapshot(snapshot, activeBusinessId,activeBranchId),
     applied: 0,
     received: 0,
     rejected: 0,
