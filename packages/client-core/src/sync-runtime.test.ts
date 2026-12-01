@@ -462,3 +462,38 @@ it("requires exact scoped customer payment identity, amount and balance evidence
   }
  }
 });
+
+
+describe("offline acknowledgement and retry identity integrity",()=>{
+ const failed=(id:string)=>({mutation:mutation({clientMutationId:id}),result:{clientMutationId:id,status:"REJECTED" as const,serverReceivedAt:"2026-12-01T00:00:00Z",errorCode:"VALIDATION"},failedAt:"2026-12-01T00:00:00Z"});
+ it("does not replace a failed mutation with an existing or blank ID",async()=>{
+  for(const id of ["pending","failed","other-failed",""]){
+   const initial={pending:[mutation({clientMutationId:"pending"})],failed:[failed("failed"),failed("other-failed")]};
+   const queue=new OfflineMutationQueue(new TestSnapshotStorage(initial),{now:()=>"2026-12-01T00:00:00Z",createMutationId:()=>id});
+   expect(await queue.retryFailed("failed")).toBe(false);expect(await queue.getSnapshot()).toEqual(initial);
+  }
+ });
+ it("does not reuse an already acknowledged ID or persist an invalid timestamp",async()=>{
+  const initial={pending:[mutation()],failed:[failed("failed")]};
+  let id="mutation-1",time="2026-12-01T00:00:00Z";
+  const queue=new OfflineMutationQueue(new TestSnapshotStorage(initial),{now:()=>time,createMutationId:()=>id});
+  await queue.flush({activeBusinessId:businessId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{clientMutationId:id,status:"APPLIED",serverReceivedAt:time}]})});
+  expect(await queue.retryFailed("failed")).toBe(false);
+  id="new";time="invalid";expect(await queue.retryFailed("failed")).toBe(false);
+  expect((await queue.getSnapshot()).failed).toEqual(initial.failed);
+ });
+ it("keeps original pending identities for invalid or ambiguous acknowledgements",async()=>{
+  const good={clientMutationId:"mutation-1",status:"APPLIED" as const,serverReceivedAt:"2026-12-01T00:00:00Z"};
+  for(const results of [[{...good,serverReceivedAt:"invalid"}],[good,{...good,serverReceivedAt:"invalid"}],[{...good,status:"REJECTED",serverReceivedAt:null}],[null]]){
+   const queue=new OfflineMutationQueue(new TestSnapshotStorage({pending:[mutation()],failed:[]}),{now:()=>good.serverReceivedAt,createMutationId:()=>"new"});
+   const response={events:[],mutationResults:results} as unknown as import("@tradeos/contracts").SyncResponse;
+   expect(await queue.flush({activeBusinessId:businessId,online:true,transport:new RecordingTransport(response)})).toMatchObject({pending:1,applied:0,rejected:0});
+   expect((await queue.getSnapshot()).pending).toEqual([mutation()]);
+   expect(queue.hasAppliedAcknowledgement("mutation-1",businessId,branchId)).toBe(false);
+  }
+ });
+ it("rejects malformed explicit branch even on branch-optional master data",()=>{
+  expect(isMutationServerReady({businessId,branchId:"invalid",mutationType:"CUSTOMER_CREATE"})).toBe(false);
+  expect(isMutationServerReady({businessId,mutationType:"CUSTOMER_CREATE"})).toBe(true);
+ });
+});

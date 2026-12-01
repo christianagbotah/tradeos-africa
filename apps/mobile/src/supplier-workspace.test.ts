@@ -43,3 +43,10 @@ it("does not use a mixed-currency legacy balance for a supplier payment",()=>{
  expect(verifiedSupplierPayable({...detail,ledger:detail.ledger.slice(1)},"b","GHS")).toBeNull();
  expect(verifiedSupplierPayable({...detail,currencyTotals:[{...detail.currencyTotals![0]!,balanceMinor:501},detail.currencyTotals![1]!]},"b","GHS")).toBeNull();
 });
+
+
+it("rejects unknown supplier payable amounts and inactive suppliers",()=>{
+ for(const balanceMinor of [NaN,Infinity,-1,100.5,Number.MAX_SAFE_INTEGER+1])expect(()=>supplierPayment({...supplier,balanceMinor},"1","CASH","a","")).toThrow();
+ expect(()=>supplierPayment({...supplier,active:false},"1","CASH","a","")).toThrow();
+ expect(()=>supplierPayment(supplier,"1","CASH"," ","")).toThrow();
+});
