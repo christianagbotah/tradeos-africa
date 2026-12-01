@@ -1,0 +1,17 @@
+name: Storage maintenance guard tests
+on:
+  pull_request:
+    paths:
+      - 'ops/maintenance/**'
+      - '.github/workflows/storage-maintenance-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run isolated synthetic tests without root or live paths
+        run: python3 -m unittest discover -s ops/maintenance -p 'test_storage_maintenance.py' -v
