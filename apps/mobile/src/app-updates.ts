@@ -1,9 +1,10 @@
 export const updateRepository="christianagbotah/tradeos-africa";
 export const updateFeed="https://api.github.com/repos/"+updateRepository+"/releases?per_page=100";
 const apkName="TradeOS-Africa-Update.apk";
-export type AndroidUpdate={build:number;commit:string;url:string;size:number;tag:string};
+const validDigest=(v:unknown):v is string=>typeof v==="string"&&/^sha256:[a-f0-9]{64}$/.test(v);
+export type AndroidUpdate={build:number;commit:string;url:string;size:number;tag:string;digest:string;checksumDigest:string};
 export function sameAndroidUpdate(a:AndroidUpdate|null,b:AndroidUpdate|null):boolean{
- return a!==null&&b!==null&&a.build===b.build&&a.commit===b.commit&&a.tag===b.tag&&a.url===b.url&&a.size===b.size;
+ return a!==null&&b!==null&&a.build===b.build&&a.commit===b.commit&&a.tag===b.tag&&a.url===b.url&&a.size===b.size&&a.digest===b.digest&&a.checksumDigest===b.checksumDigest;
 }
 type Release={tag_name?:unknown;draft?:unknown;prerelease?:unknown;target_commitish?:unknown;assets?:unknown};
 export function installedUpdateBuild(raw:string|undefined):number|null{
@@ -11,7 +12,7 @@ export function installedUpdateBuild(raw:string|undefined):number|null{
  const n=Number(raw);return Number.isSafeInteger(n)&&n>=10000&&n<2100000000?n:null;
 }
 export function selectAndroidUpdate(input:unknown,installed:number):AndroidUpdate|null{
- if(!Array.isArray(input))throw new Error("Invalid release feed.");
+ if(!Array.isArray(input)||input.length>100||installedUpdateBuild(String(installed))===null)throw new Error("Invalid release feed or installed build.");
  const matches:AndroidUpdate[]=[];
  for(const raw of input){
   if(!raw||typeof raw!=="object")continue;
@@ -26,8 +27,12 @@ export function selectAndroidUpdate(input:unknown,installed:number):AndroidUpdat
   if(assets.length!==1)continue;
   const asset=assets[0];
   if(!asset||asset.browser_download_url!==url||asset.state!=="uploaded"||typeof asset.size!=="number"||!Number.isSafeInteger(asset.size)||asset.size<1_000_000||asset.size>500_000_000)continue;
-  if(!r.assets.some((a:unknown)=>a&&typeof a==="object"&&(a as Record<string,unknown>).name==="SHA256SUMS.txt"&&(a as Record<string,unknown>).state==="uploaded"))continue;
-  matches.push({build,commit:r.target_commitish,url,size:asset.size,tag:r.tag_name});
+  if(!validDigest(asset.digest))continue;
+  const checksums=r.assets.filter((a:unknown)=>a&&typeof a==="object"&&(a as Record<string,unknown>).name==="SHA256SUMS.txt") as Record<string,unknown>[];
+  const checksumUrl="https://github.com/"+updateRepository+"/releases/download/"+r.tag_name+"/SHA256SUMS.txt";
+  const checksum=checksums[0];
+  if(checksums.length!==1||!checksum||checksum.state!=="uploaded"||checksum.browser_download_url!==checksumUrl||!validDigest(checksum.digest)||typeof checksum.size!=="number"||!Number.isSafeInteger(checksum.size)||checksum.size<64||checksum.size>4096)continue;
+  matches.push({build,commit:r.target_commitish,url,size:asset.size,tag:r.tag_name,digest:asset.digest,checksumDigest:checksum.digest});
  }
  const latest=matches.sort((a,b)=>b.build-a.build)[0];
  // A build number must identify one unambiguous package. Never choose an

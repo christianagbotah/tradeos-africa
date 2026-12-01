@@ -81,7 +81,9 @@ jobs:
           cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$apk"
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
-          cert=$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          verification=$("$signer" verify --print-certs "$apk")
+          test "$(printf '%s\n' "$verification" | grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest: ')" -eq 1
+          cert=$(printf '%s\n' "$verification" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           test "${cert,,}" = "${CERT_SHA256,,}"
           metadata=$("$aapt" dump badging "$apk" | head -1)
           [[ "$metadata" == *"name='com.lightworldtech.tradeos.preview'"* ]]
@@ -115,4 +117,19 @@ jobs:
           build=$(cat signed-preview/BUILD.txt)
           [[ "$build" =~ ^[0-9]+$ ]]
           tag="android-update-preview-${build}-${SHA:0:12}"
-          gh release create "$tag" --repo "$REPO" --target "$SHA" --prerelease --title "TradeOS signed Android preview build $build" --notes "Update-channel testing APK. Persistent signing identity verified in CI. Android must confirm installation. Older disposable previews may need a one-time migration; never uninstall with pending local transactions. Not a production release." signed-preview/TradeOS-Africa-Update.apk signed-preview/SHA256SUMS.txt
+          gh release create "$tag" --repo "$REPO" --target "$SHA" --draft --prerelease --title "TradeOS signed Android preview build $build" --notes "Update-channel testing APK. Persistent signing identity verified in CI. Android must confirm installation. Older disposable previews may need a one-time migration; never uninstall with pending local transactions. Not a production release." signed-preview/TradeOS-Africa-Update.apk signed-preview/SHA256SUMS.txt
+
+          # Compare GitHub's uploaded asset digest and byte count against the
+          # exact locally verified artifact before making the release discoverable.
+          apk=signed-preview/TradeOS-Africa-Update.apk
+          sums=signed-preview/SHA256SUMS.txt
+          expected_apk="sha256:$(sha256sum "$apk" | cut -d' ' -f1)"
+          expected_sums="sha256:$(sha256sum "$sums" | cut -d' ' -f1)"
+          release=$(gh api "repos/$REPO/releases/tags/$tag")
+          jq -e --arg tag "$tag" --arg sha "$SHA" --arg apk "$expected_apk" --arg sums "$expected_sums" --argjson bytes "$(stat -c%s "$apk")" --argjson sumbytes "$(stat -c%s "$sums")" '
+            .draft == true and .prerelease == true and .tag_name == $tag and .target_commitish == $sha and
+            (.assets|length)==2 and
+            ([.assets[]|select(.name=="TradeOS-Africa-Update.apk" and .state=="uploaded" and .digest==$apk and .size==$bytes)]|length)==1 and
+            ([.assets[]|select(.name=="SHA256SUMS.txt" and .state=="uploaded" and .digest==$sums and .size==$sumbytes)]|length)==1
+          ' <<< "$release" >/dev/null
+          gh release edit "$tag" --repo "$REPO" --draft=false
