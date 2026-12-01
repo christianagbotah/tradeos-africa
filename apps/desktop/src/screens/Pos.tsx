@@ -87,6 +87,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [toast, setToast] = useState<string | null>(null);
   const [captureOutcome, setCaptureOutcome] = useState<CheckoutCaptureOutcome | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const captureLock=useRef(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Load commerce (live or cached) when ready. Demo mode skips this.
@@ -167,6 +168,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     setCustomerOpen(true);
   }
   function openCheckout() {
+    if(checkoutOpen||captureLock.current)return;
     if (lines.length === 0) {
       flash("Add items to the cart before charging.");
       return;
@@ -176,7 +178,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   }
   function closeTop() {
     if (checkoutOpen) {
-      setCheckoutOpen(false);
+      handleCheckoutClose();
       return;
     }
     if (customerOpen) {
@@ -218,21 +220,23 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [checkoutOpen, customerOpen, helpOpen, query, lines.length],
+    [checkoutOpen, customerOpen, helpOpen, query, lines.length,captureOutcome],
   );
   useKeyboardShortcuts(shortcutMap, { enabled: true });
 
   async function handleCapture(method: DesktopPaymentMethod) {
+    if(captureLock.current||captureOutcome!==null||!checkoutOpen)return;
     if (demoMode) {
       // Demo mode: fake the sale with a random receipt no.
       const no = `RCP-DEMO-${String(Math.floor(Math.random() * 90000) + 10000)}`;
-      setCaptureOutcome({ kind: "SYNCED", receiptNo: no });
+      setCaptureOutcome({ kind: "DEMO", receiptNo: no });
       if (method === "CASH") {
         // No cash drawer in demo mode.
       }
       return;
     }
     if (!runtime || !ready) return;
+    captureLock.current=true;
     setCapturing(true);
     try {
       const result: DesktopSaleCaptureResult = await runtime.captureSale({
@@ -241,8 +245,8 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         ...(customerId ? { customerId } : {}),
         online,
       });
-      if (result.outcome === "SYNCED") {
-        setCaptureOutcome({ kind: "SYNCED", receiptNo: `RCP-${result.clientMutationId.slice(0, 8).toUpperCase()}` });
+      if (result.outcome === "SYNCED"&&result.completedSale) {
+        setCaptureOutcome({kind:"SYNCED",saleId:result.completedSale.saleId,totalMinor:result.completedSale.totalMinor});
       } else if (result.outcome === "PENDING") {
         setCaptureOutcome({ kind: "PENDING" });
       } else {
@@ -253,24 +257,26 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         });
       }
     } catch (e) {
-      flash(e instanceof Error ? e.message : String(e));
+      setCaptureOutcome({kind:"NEEDS_REVIEW",errorCode:"CAPTURE_UNCONFIRMED",errorMessage:"Sale outcome is unconfirmed. Check sales history and local queue before recording another sale."});
     } finally {
+      captureLock.current=false;
       setCapturing(false);
     }
   }
 
   async function handleRetry() {
     if (!runtime) return;
-    setCaptureOutcome(null);
+    if(captureLock.current)return;
     try {
       await runtime.flush(online);
-      // Re-capture is not automatic — the user can press Charge again.
+      flash("Synchronization checked. Review sale history and the sync panel; do not re-charge this order.");
     } catch (e) {
       flash(e instanceof Error ? e.message : String(e));
     }
   }
 
   function handleCheckoutClose() {
+    if(captureLock.current)return;
     setCheckoutOpen(false);
     // If the dialog closed from the success/pending/needs-review panel,
     // start a fresh sale.
@@ -389,6 +395,8 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         taxRate={TAX_RATE}
         pendingSale={pendingSale || false}
         captureOutcome={captureOutcome}
+        busy={capturing}
+        currencyCode={ready?.business.currencyCode??"GHS"}
         onClose={handleCheckoutClose}
         onCapture={(method) => void handleCapture(method)}
         onRetry={() => void handleRetry()}

@@ -91,6 +91,7 @@ export type DesktopCommerceSnapshot = {
 export type DesktopSaleCaptureResult = {
   clientMutationId: string;
   outcome: "SYNCED" | "PENDING" | "NEEDS_REVIEW";
+  completedSale?:{saleId:string;totalMinor:number};
   queue: QueueState;
   errorCode?: string;
   errorMessage?: string;
@@ -130,6 +131,7 @@ export class DesktopRuntime {
   /** The underlying API client — exposed so screens can call read-only endpoints directly. */
   readonly api: RuntimeApi;
   private current: DesktopReadyState | null = null;
+  private saleBusy=false;
 
   constructor(private readonly options: DesktopRuntimeOptions) {
     this.api = options.api;
@@ -252,6 +254,9 @@ export class DesktopRuntime {
     customerId?: string | undefined;
     online: boolean;
   }): Promise<DesktopSaleCaptureResult> {
+    if(this.saleBusy)throw new DesktopRuntimeError("A sale is already being recorded.");
+    this.saleBusy=true;
+    try{
     const ready = this.requireReady();
     if (!SALE_ROLES.has(ready.membership.role)) {
       throw new DesktopRuntimeError("Your current role does not have permission to create sales.");
@@ -300,7 +305,11 @@ export class DesktopRuntime {
     if (snapshot.pending.some((entry) => entry.clientMutationId === clientMutationId)) {
       return { clientMutationId, outcome: "PENDING", queue };
     }
-    return { clientMutationId, outcome: "SYNCED", queue };
+    const completedSale=this.queue.getCompletedSale(clientMutationId,ready.membership.businessId,ready.branch.id);
+    return completedSale
+      ?{clientMutationId,outcome:"SYNCED",queue,completedSale}
+      :{clientMutationId,outcome:"NEEDS_REVIEW",queue,errorCode:"COMPLETION_UNVERIFIED",errorMessage:"Completed sale and final amount could not be verified. Check sales history and sync evidence before recording another sale."};
+    }finally{this.saleBusy=false;}
   }
 
   // -- Sync flush ---------------------------------------------------------
