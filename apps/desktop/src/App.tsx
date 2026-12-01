@@ -32,6 +32,7 @@ import { Inventory } from "./screens/Inventory.js";
 import { Customers } from "./screens/Customers.js";
 import {WorkspaceDialog} from "./components/WorkspaceDialog.js";
 import {SyncReview} from "./screens/SyncReview.js";
+import {PurchaseOrders} from "./screens/PurchaseOrders.js";
 import {CommercialDocuments} from "./screens/CommercialDocuments.js";
 import { Reports } from "./screens/Reports.js";
 import { SignInDialog } from "./components/SignInDialog.js";
@@ -45,6 +46,7 @@ const SCREEN_META: Record<ScreenId, { crumb: string; title: string }> = {
   customers: { crumb: "People", title: "Customers" },
   reports: { crumb: "Insight", title: "Reports" },
   documents:{crumb:"Commercial documents",title:"Quotes & proformas"},
+  procurement:{crumb:"Procurement",title:"Purchase orders"},
   sync:{crumb:"Local transaction evidence",title:"Sync & review"},
 };
 
@@ -102,6 +104,7 @@ export default function App() {
             c: "customers",
             r: "reports",
             q: "documents",
+            o: "procurement",
             y: "sync",
           };
           const next = map[ev.key.toLowerCase()];
@@ -210,7 +213,7 @@ export default function App() {
               <Customers key={workspaceKey} {...screenProps} />
             ) : screen === "reports" ? (
               <Reports key={workspaceKey} {...screenProps} />
-            ) : screen==="documents"?<CommercialDocuments key={workspaceKey+":"+online} {...screenProps}/>:screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
+            ) : screen==="documents"?<CommercialDocuments key={workspaceKey+":"+online} {...screenProps}/>:screen==="procurement"?<PurchaseOrders key={workspaceKey+":"+online} {...screenProps}/>:screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
           </main>
         </div>
       </div>
