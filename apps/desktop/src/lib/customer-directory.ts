@@ -1,3 +1,4 @@
+import {parseMoneyInput} from "@tradeos/contracts";
 export type CustomerRecord={
  id:string;name:string;phone:string|null;email:string|null;active:boolean;
  balanceMinor:number;creditEnabled:boolean;creditLimitMinor:number|null;availableCreditMinor:number|null;
@@ -37,4 +38,16 @@ export function normalizeDesktopContact(input:{name:string;phone:string;email:st
  if(phone.length>40)throw Error("Phone must be at most 40 characters.");
  if(email.length>254||(email&&!email.includes("@")))throw Error("Enter a valid email address.");
  return {name,phone:phone||null,email:email||null};
+}
+
+export const canControlDesktopCredit=(role:string)=>["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(role);
+export function normalizeCreditControl(input:{enabled:boolean;limit:string;terms:string},currency:string){
+ if(!input.enabled)return {creditLimitMinor:null,creditTermsDays:0};
+ const normalized=input.limit.trim();
+ if(!/^\d+(?:\.\d+)?$/.test(normalized))throw Error("Enter a valid non-negative credit limit.");
+ const minor=parseMoneyInput(normalized,currency);
+ if(minor===null||minor<0)throw Error("Enter a valid credit limit in the business currency.");
+ const terms=input.terms.trim();
+ if(!/^\d+$/.test(terms)||!Number.isSafeInteger(Number(terms))||Number(terms)>3650)throw Error("Credit terms must be 0–3650 whole days.");
+ return {creditLimitMinor:minor,creditTermsDays:Number(terms)};
 }

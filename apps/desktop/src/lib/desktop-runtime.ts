@@ -51,6 +51,7 @@ type RuntimeApi = Pick<
   | "getCustomerDetails"
   | "createCustomerContact"
   | "updateCustomerContact"
+  | "updateCustomerCredit"
   | "getSales"
   | "getPostedSales"
   | "getPostedSale"
