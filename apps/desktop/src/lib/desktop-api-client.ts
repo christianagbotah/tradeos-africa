@@ -510,7 +510,7 @@ export class DesktopApiClient {
   }
   async getPurchaseOrder(actor:CustomerActor,scope:DocumentScope,id:string):Promise<PurchaseOrder>{
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid purchase order scope.");
-    return parsePurchaseOrder(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId}),{method:"GET"}),scope,id);
+    return parsePurchaseOrder(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId}),{method:"GET"}),scope,id);
   }
   async getCommercialDocuments(actor:CustomerActor,scope:DocumentScope):Promise<DocumentSummary[]>{
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid document scope.");

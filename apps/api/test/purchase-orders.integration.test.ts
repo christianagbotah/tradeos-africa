@@ -307,3 +307,18 @@ describe("draft editing authorization and atomic rollback",()=>{
     expect(audits.rows.map(a=>a.event_type)).toEqual(["PURCHASE_ORDER_CREATED"]);
   });
 });
+
+it("returns scoped read-only order evidence and hides a different branch reference",async()=>{
+ const m=await merchant("read-snapshot"),other=await merchant("read-other");
+ const created=await request(m,payload(m));expect(created.statusCode).toBe(201);
+ const order=created.json().order;
+ const root="/v1/purchase-orders/"+order.id+"?businessId="+m.businessId;
+ const read=(suffix:string)=>app.inject({method:"GET",url:root+suffix,headers:m.headers});
+ const exact=await read("&branchId="+m.branchId);expect(exact.statusCode,exact.body).toBe(200);expect(exact.headers["cache-control"]).toContain("no-store");
+ expect(exact.json().order).toMatchObject({id:order.id,branchId:m.branchId,fulfillmentStatus:"NOT_RECEIVED",receivedTotalMinor:0,receiptCount:0,receipts:[]});
+ expect((await read("&branchId="+other.branchId)).statusCode).toBe(404);
+ expect((await read("&branchId=invalid")).statusCode).toBe(400);
+ expect((await read("")).statusCode).toBe(200);
+ expect(await tableCount("supplier_purchase_orders",m.businessId)).toBe(1);
+ expect(await tableCount("purchases",m.businessId)).toBe(0);
+});
