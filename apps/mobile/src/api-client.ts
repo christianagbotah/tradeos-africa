@@ -1,3 +1,4 @@
+import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 import {readVerifiedPdfBytes,validPdfScope} from "./pdf-delivery";
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
@@ -194,17 +195,20 @@ import {parseMarketplaceStockChanges,type MarketplaceStockChange,type Marketplac
 export class MobileApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
-  private refreshInFlight: Promise<MobileSessionTokens> | null = null;
+  private readonly sessionFence:NativeSessionFence<MobileSessionTokens>;
 
   constructor(private readonly options: MobileApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sessionFence=new NativeSessionFence({load:()=>this.options.persistence.loadSession(),save:tokens=>this.options.persistence.saveSession(tokens),clear:()=>this.options.persistence.clearSession()},()=>new SessionExpiredError());
   }
 
   async login(identifier: string, password: string): Promise<MobileUser> {
+    return this.sessionFence.transition(async()=>{
+    await this.options.persistence.clearSession();
     const deviceKey = await this.options.persistence.getOrCreateDeviceKey();
     const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/login`, {
-      method: "POST",
+      method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         identifier: identifier.trim(),
@@ -220,7 +224,8 @@ export class MobileApiClient {
       throw new MobileApiError("Authentication service returned an invalid session.", 502, "INVALID_AUTH_RESPONSE");
     }
     await this.options.persistence.saveSession(payload.session);
-    return payload.user;
+    return {value:payload.user,activate:true};
+    });
   }
 
   // Anonymous consumer browsing never loads or forwards a merchant session.
@@ -329,17 +334,15 @@ export class MobileApiClient {
   // Pin each consumer operation to the already signed-in identity. Never retry a
   // request using credentials from a changed account or overwrite merchant storage.
   private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{
-    const session=await this.options.persistence.loadSession();
-    if(!session)throw new SessionExpiredError();
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},session.accessToken);
     const me=await readJson<MobileMe & ApiErrorPayload>(identity);
     if(!identity.ok||me.user?.id!==userId)throw new SessionExpiredError();
-    const current=await this.options.persistence.loadSession();
-    if(current?.accessToken!==session.accessToken)throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
     const response=await this.fetchAuthorized(path,init,session.accessToken);
     const payload=await readJson<T&ApiErrorPayload>(response);
-    const after=await this.options.persistence.loadSession();
-    if(after?.accessToken!==session.accessToken||response.status===401)throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
+    if(response.status===401)throw new SessionExpiredError();
     if(!response.ok)throw apiError(response.status,payload);
     return payload;
   }
@@ -645,11 +648,12 @@ export class MobileApiClient {
   }
 
   async logout(): Promise<void> {
+    return this.sessionFence.transition(async()=>{
     const session = await this.options.persistence.loadSession();
     try {
       if (session) {
         await this.fetchImpl(`${this.baseUrl}/v1/auth/logout`, {
-          method: "POST",
+          method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
           headers: { authorization: `Bearer ${session.accessToken}` },
         });
       }
@@ -658,18 +662,16 @@ export class MobileApiClient {
     } finally {
       await this.options.persistence.clearSession();
     }
+    return {value:undefined,activate:false};
+    });
   }
 
   // Pin every email operation to the same authenticated account and exact tokens.
   // No refresh/replay after an uncertain POST and no offline queue.
   async openCommercialEmailSession(userId:string,businessId:string,branchId:string,documentId:string):Promise<CommercialEmailSession>{
     if(!this.baseUrl.startsWith("https://"))throw new Error("Email delivery requires HTTPS.");
-    const session=await this.options.persistence.loadSession();
-    if(!session)throw new SessionExpiredError();
-    const assertCurrent=async()=>{
-      const active=await this.options.persistence.loadSession();
-      if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError("Session changed. Refresh before reviewing an email.");
-    };
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const assertCurrent=()=>this.sessionFence.assert(snapshot);
     const send=async(path:string,init:RequestInit)=>{
       await assertCurrent();
       const response=await this.fetchAuthorized(path,{...init,redirect:"error",credentials:"omit",cache:"no-store"},session.accessToken);
@@ -710,70 +712,47 @@ export class MobileApiClient {
     if(!this.baseUrl.startsWith("https://"))throw new Error("PDF delivery requires HTTPS.");
     if(!validPdfScope(kind,businessId,branchId,id,paper))throw new Error("Invalid PDF reference or paper size.");
     const path=(kind==="receipt"?"/v1/sales/"+encodeURIComponent(id)+"/receipt.pdf":"/v1/commercial-documents/"+encodeURIComponent(id)+"/pdf")+"?"+new URLSearchParams({businessId,branchId,paper}).toString();
-    const session=await this.options.persistence.loadSession();
-    if(!session)throw new SessionExpiredError();
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     // Binary exports must never retry under a different account. A stale
     // session is refreshed through the ordinary workspace request path.
     const response=await this.fetchAuthorized(path,{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(response.status===401)throw new SessionExpiredError("Refresh the workspace before exporting a PDF.");
     const data=await readVerifiedPdfBytes(response);
-    const active=await this.options.persistence.loadSession();
-    if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError("Session changed during PDF export.");
+    await this.sessionFence.assert(snapshot);
     return data;
   }
 
-  private async authorizedJson<T>(path: string, init: RequestInit): Promise<T> {
-    const session = await this.options.persistence.loadSession();
-    if (!session) throw new SessionExpiredError();
-
-    let response = await this.fetchAuthorized(path, init, session.accessToken);
-    if (response.status === 401) {
-      const refreshed = await this.refreshAfterUnauthorized(session.accessToken);
-      response = await this.fetchAuthorized(path, init, refreshed.accessToken);
-      if (response.status === 401) {
-        await this.options.persistence.clearSession();
+  private async authorizedJson<T>(path:string,init:RequestInit):Promise<T>{
+    let snapshot=await this.sessionFence.capture();
+    let response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+    if(response.status===401){
+      snapshot=await this.sessionFence.refresh(snapshot,token=>this.requestRefresh(token));
+      await this.sessionFence.assert(snapshot);
+      response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+      if(response.status===401){
+        await this.sessionFence.invalidate(snapshot);
         throw new SessionExpiredError();
       }
     }
-
-    const payload = await readJson<T & ApiErrorPayload>(response);
-    if (!response.ok) throw apiError(response.status, payload);
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    await this.sessionFence.assert(snapshot);
+    if(!response.ok)throw apiError(response.status,payload);
     return payload;
   }
 
-  private fetchAuthorized(path: string, init: RequestInit, accessToken: string): Promise<Response> {
-    const headers: Record<string, string> = { authorization: `Bearer ${accessToken}` };
-    if (init.body !== undefined) headers["content-type"] = "application/json";
-    return this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+  private fetchAuthorized(path:string,init:RequestInit,accessToken:string):Promise<Response>{
+    const headers:Record<string,string>={authorization:`Bearer ${accessToken}`};
+    if(init.body!==undefined)headers["content-type"]="application/json";
+    return this.fetchImpl(this.baseUrl+path,{...init,redirect:"error",cache:"no-store",credentials:"omit",headers});
   }
 
-  private async refreshAfterUnauthorized(rejectedAccessToken: string): Promise<MobileSessionTokens> {
-    const current = await this.options.persistence.loadSession();
-    if (!current) throw new SessionExpiredError();
-    if (current.accessToken !== rejectedAccessToken) return current;
-    if (this.refreshInFlight) return this.refreshInFlight;
-
-    const refresh = this.performRefresh(current.refreshToken).finally(() => {
-      if (this.refreshInFlight === refresh) this.refreshInFlight = null;
-    });
-    this.refreshInFlight = refresh;
-    return refresh;
-  }
-
-  private async performRefresh(refreshToken: string): Promise<MobileSessionTokens> {
-    const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const payload = await readJson<SessionResponse & ApiErrorPayload>(response);
-    if (!response.ok || !isSessionTokens(payload.session)) {
-      await this.options.persistence.clearSession();
-      throw new SessionExpiredError(payload.message);
-    }
-    await this.options.persistence.saveSession(payload.session);
+  private async requestRefresh(refreshToken:string):Promise<MobileSessionTokens|null>{
+    const response=await this.fetchImpl(this.baseUrl+"/v1/auth/refresh",{method:"POST",redirect:"error",cache:"no-store",credentials:"omit",headers:{"content-type":"application/json"},body:JSON.stringify({refreshToken})});
+    const payload=await readJson<SessionResponse&ApiErrorPayload>(response);
+    if(!response.ok||!isSessionTokens(payload.session))return null;
     return payload.session;
   }
+
 }
 
 async function readJson<T>(response: Response): Promise<T> {

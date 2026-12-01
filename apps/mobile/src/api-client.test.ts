@@ -527,3 +527,18 @@ describe("Verified mobile receipt and commercial PDF delivery",()=>{
   await expect(f.client.downloadDocumentPdf("document",business,branch,id,"A5")).rejects.toBeInstanceOf(SessionExpiredError);
  });
 });
+
+it("never retries an old 401 with a replacement account or exposes its successful response",async()=>{
+ for(const status of [200,401]){
+  const seen:string[]=[];
+  const {client,persistence}=harness(async(input,init)=>{
+   seen.push(String(input));
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   await persistence.saveSession(newSession);
+   return jsonResponse(status===200?mePayload:{error:"AUTH_REQUIRED"},status);
+  });
+  await persistence.saveSession(oldSession);
+  await expect(client.getMe()).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(1);expect(await persistence.loadSession()).toEqual(newSession);
+ }
+});
