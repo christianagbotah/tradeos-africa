@@ -22,3 +22,11 @@ describe("native finance",()=>{
   expect(()=>transferInput(account,{...destination,businessId:"other"},"1","deposit","b","br","GHS")).toThrow();
  });
 });
+
+it("uses configured currency precision for expenses and transfers",()=>{
+ const xof={...account,currencyCode:"XOF"},tnd={...account,currencyCode:"TND"},dest={...tnd,id:"d",method:"BANK"};
+ expect(expenseInput(xof,category,"500","Transport","","b","br","XOF").payload.amountMinor).toBe(500);
+ expect(()=>expenseInput(xof,category,"1.25","Transport","","b","br","XOF")).toThrow();
+ expect(transferInput(tnd,dest,"1.234","Deposit","b","br","TND").payload.amountMinor).toBe(1234);
+ expect(()=>transferInput(tnd,dest,"1.2345","Deposit","b","br","TND")).toThrow();
+});

@@ -33,6 +33,7 @@ import { Customers } from "./screens/Customers.js";
 import {WorkspaceDialog} from "./components/WorkspaceDialog.js";
 import {SyncReview} from "./screens/SyncReview.js";
 import {Suppliers} from "./screens/Suppliers.js";
+import {PurchaseReceipts} from "./screens/PurchaseReceipts.js";
 import {PurchaseOrders} from "./screens/PurchaseOrders.js";
 import {CommercialDocuments} from "./screens/CommercialDocuments.js";
 import { Reports } from "./screens/Reports.js";
@@ -49,6 +50,7 @@ const SCREEN_META: Record<ScreenId, { crumb: string; title: string }> = {
   documents:{crumb:"Commercial documents",title:"Quotes & proformas"},
   procurement:{crumb:"Procurement",title:"Purchase orders"},
   suppliers:{crumb:"Procurement",title:"Suppliers"},
+  purchases:{crumb:"Procurement",title:"Purchase receipts"},
   sync:{crumb:"Local transaction evidence",title:"Sync & review"},
 };
 
@@ -108,6 +110,7 @@ export default function App() {
             q: "documents",
             o: "procurement",
             u: "suppliers",
+            p: "purchases",
             y: "sync",
           };
           const next = map[ev.key.toLowerCase()];
@@ -216,7 +219,7 @@ export default function App() {
               <Customers key={workspaceKey} {...screenProps} />
             ) : screen === "reports" ? (
               <Reports key={workspaceKey} {...screenProps} />
-            ) : screen==="documents"?<CommercialDocuments key={workspaceKey+":"+online} {...screenProps}/>:screen==="suppliers"?<Suppliers key={workspaceKey+":"+online} {...screenProps}/>:screen==="procurement"?<PurchaseOrders key={workspaceKey+":"+online} {...screenProps}/>:screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
+            ) : screen==="documents"?<CommercialDocuments key={workspaceKey+":"+online} {...screenProps}/>:screen==="purchases"?<PurchaseReceipts key={workspaceKey+":"+online} {...screenProps}/>:screen==="suppliers"?<Suppliers key={workspaceKey+":"+online} {...screenProps}/>:screen==="procurement"?<PurchaseOrders key={workspaceKey+":"+online} {...screenProps}/>:screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
           </main>
         </div>
       </div>
