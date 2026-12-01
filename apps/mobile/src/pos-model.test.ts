@@ -297,14 +297,14 @@ describe("mobile POS presentation guards", () => {
       expect(canAddPosItem(item, true, false, quickServe)).toBe(true);
     }
   });
-  it("preserves known-stock Quick Serve restrictions without inventing a Standard POS stock policy", () => {
+  it("blocks unavailable or unknown stock in both POS modes", () => {
     const [item, , service] = projectSellableItems(catalog, inventory);
     for (const availableStock of [0, -1]) {
       const soldOut = {...item!, availableStock};
       expect(canAddPosItem(soldOut, true, false, true)).toBe(false);
-      expect(canAddPosItem(soldOut, true, false, false)).toBe(true);
+      expect(canAddPosItem(soldOut, true, false, false)).toBe(false);
     }
-    expect(canAddPosItem({...item!, availableStock:null}, true, false, true)).toBe(true);
+    expect(canAddPosItem({...item!, availableStock:null}, true, false, true)).toBe(false);
     expect(canAddPosItem(service!, true, false, true)).toBe(true);
   });
 });
