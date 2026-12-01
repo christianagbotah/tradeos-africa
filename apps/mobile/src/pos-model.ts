@@ -91,25 +91,30 @@ export function filterSellableItems(items: readonly MobileSellableItem[], query:
 
 /** Resolve product-specific selling-unit conversion, including reciprocal paths. */
 function stockFactor(item:MobileCatalogItem,from:string):number|null{
- const to=item.stockUnitCode;if(!to)return null;if(from===to)return 1;
- const edges=new Map<string,Map<string,number>>();
+ const to=item.stockUnitCode;if(!to)return null;
+ const graph=new Map<string,Array<{unit:string;factor:number}>>();
  for(const r of item.conversions){
   if(!Number.isFinite(r.factor)||r.factor<=0)return null;
   for(const [a,b,f] of [[r.fromUnitCode,r.toUnitCode,r.factor],[r.toUnitCode,r.fromUnitCode,1/r.factor]] as const){
-   const m=edges.get(a)??new Map<string,number>();m.set(b,f);edges.set(a,m);
+   const edges=graph.get(a)??[];edges.push({unit:b,factor:f});graph.set(a,edges);
   }
  }
- const queue=[{unit:from,factor:1}],visited=new Set([from]);
- while(queue.length){const current=queue.shift()!;for(const [unit,f] of edges.get(current.unit)??[]){
-  if(visited.has(unit))continue;const factor=current.factor*f;if(!Number.isFinite(factor)||factor<=0)return null;
-  if(unit===to)return factor;visited.add(unit);queue.push({unit,factor});
- }}
- return null;
+ const known=new Map([[from,1]]),queue=[from];
+ while(queue.length){
+  const unit=queue.shift()!,factor=known.get(unit)!;
+  for(const edge of graph.get(unit)??[]){
+   const f=factor*edge.factor,prior=known.get(edge.unit);
+   if(!Number.isFinite(f)||f<=0)return null;
+   if(prior!==undefined){if(Math.abs(prior-f)>1e-9*Math.max(prior,f))return null;continue;}
+   known.set(edge.unit,f);queue.push(edge.unit);
+  }
+ }
+ return known.get(to)??null;
 }
 function factorFor(item:MobileSellableItem):number|null{
  if(!item.stockUnitCode)return null;
- if(item.unitCode===item.stockUnitCode)return 1;
- const f=item.stockPerSaleUnit;return typeof f==="number"&&Number.isFinite(f)&&f>0?f:null;
+ const f=item.stockPerSaleUnit===undefined&&item.unitCode===item.stockUnitCode?1:item.stockPerSaleUnit;
+ return typeof f==="number"&&Number.isFinite(f)&&f>0?f:null;
 }
 /** All quantities for an item share one stock pool, even when selling different units.
  * Missing tracked-stock evidence fails closed; non-stock services remain sellable. */
@@ -124,7 +129,7 @@ export function cartStockError(cart:readonly MobileCartLine[],fresh?:readonly Mo
   const used=l.quantity*f;
   if(!Number.isFinite(used)||used<=0)return item.name+": invalid stock quantity.";
   const old=demand.get(item.itemId),available=Math.min(old?.available??a,a),total=(old?.used??0)+used;
-  if(total>available+1e-9)return item.name+": only "+Math.max(0,available)+" "+item.stockUnitCode+" available. Reduce the quantity.";
+  if(total>available+1e-9||available<=0)return item.name+": only "+Math.max(0,available)+" "+item.stockUnitCode+" available. Reduce the quantity.";
   demand.set(item.itemId,{used:total,available,name:item.name,unit:item.stockUnitCode!});
  }
  return null;
