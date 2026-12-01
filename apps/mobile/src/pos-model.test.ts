@@ -9,6 +9,7 @@ import {
   visibleQuickServeGroups,
   QUICK_SERVE_PAGE_SIZE,
   projectSellableItems,
+  lastKnownSellableStock,
   removeCartLine,
   setCartQuantity,
   type MobileCartLine,
@@ -83,6 +84,22 @@ describe("mobile POS sellable projection", () => {
     expect(items[0]).toMatchObject({ name: "Cement 50kg", unitLabel: "Bag", priceMinor: 12000, availableStock: 28, stockUnitCode: "bag" });
     expect(items[1]).toMatchObject({ unitLabel: "Tonne", availableStock: 28 });
     expect(items[2]).toMatchObject({ name: "Delivery service", trackStock: false, availableStock: null });
+  });
+
+  it("uses sellable stock after pickup holds instead of physical stock, preserving legacy and unknown states",()=>{
+    const physical=inventory[0]!;
+    const held={...physical,reservedForPickup:28,sellableAvailable:0};
+    const items=projectSellableItems(catalog,[held]);
+    expect(items[0]?.availableStock).toBe(0);
+    expect(items[1]?.availableStock).toBe(0);
+    expect(canAddPosItem(items[0]!,true,false,true)).toBe(false);
+    expect(canAddPosItem(items[0]!,true,false,false)).toBe(true);
+    expect(lastKnownSellableStock({...physical,reservedForPickup:10,sellableAvailable:18},"bag")).toBe(18);
+    expect(lastKnownSellableStock(physical,"bag")).toBe(28);
+    expect(lastKnownSellableStock(physical,"ton")).toBeNull();
+    for(const bad of [{...physical,reservedForPickup:10},{...physical,sellableAvailable:18},{...held,sellableAvailable:28},{...held,available:NaN}])
+      expect(lastKnownSellableStock(bad,"bag")).toBeNull();
+    expect(lastKnownSellableStock(undefined,"bag")).toBeNull();
   });
 
   it("matches product and unit words in either order, including compact SKU searches", () => {

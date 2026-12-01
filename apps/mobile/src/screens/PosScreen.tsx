@@ -197,7 +197,7 @@ export function PosScreen({
                     <Text style={styles.quickPrice}>{formatMoney(item.priceMinor,currencyCode)}</Text>
                     <Text style={styles.quickUnit} numberOfLines={2}>{item.unitLabel}</Text>
                     {selected>0?<Text style={styles.quickSelected}>{selected} in cart</Text>:null}
-                    {outOfStock?<Text style={styles.quickUnit}>Sold out</Text>:null}
+                    {outOfStock?<Text style={styles.quickUnit}>No sellable stock · last known</Text>:null}
                   </Pressable>;
                 })}
               </View>
@@ -372,7 +372,7 @@ function CatalogCard({
   const stockText = item.trackStock
     ? item.availableStock === null
       ? "Stock not cached"
-      : `${formatQuantity(item.availableStock)} ${item.stockUnitCode ?? "stock"} last known`
+      : `${formatQuantity(item.availableStock)} ${item.stockUnitCode ?? "stock"} sellable · last known`
     : "No stock tracking";
   return (
     <Card padding="compact" style={styles.catalogCard}>

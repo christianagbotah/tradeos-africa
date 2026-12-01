@@ -4,6 +4,7 @@ import { confirmAction } from "../ui/action-dialog";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {registerUpdateDraft} from "../../../lib/update-safety";
+import {cartSubtotalPreviewMinor} from "../../../lib/cart-preview";
 import { formatMoney } from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { projectSellableItems, indexInventory, type SellableItem } from "../../../lib/catalog-read-model";
@@ -95,9 +96,10 @@ export function PosWorkspace() {
   }, []);
 
   const openCheckout = useCallback(() => {
+    if(lines.length===0||cartSubtotalPreviewMinor(lines)===null)return;
     setCartOpen(false);
     setCheckoutOpen(true);
-  }, []);
+  }, [lines]);
 
   const handleComplete = useCallback(() => {
     setVoiceCustomerId(null);
@@ -117,7 +119,7 @@ export function PosWorkspace() {
   }, [lines]);
 
   const totalMinor = useMemo(
-    () => lines.reduce((sum, l) => sum + l.sellable.priceMinor * l.quantity, 0),
+    () => cartSubtotalPreviewMinor(lines),
     [lines],
   );
   const itemCount = useMemo(() => lines.reduce((sum, l) => sum + l.quantity, 0), [lines]);
@@ -164,6 +166,7 @@ export function PosWorkspace() {
 
       {quickMode ? (
         <QuickServe
+          key={session.businessId+":"+session.branchId}
           businessId={session.businessId}
           branchId={session.branchId}
           sellable={sellable}
@@ -212,7 +215,7 @@ export function PosWorkspace() {
           <span className="tos-charge-bar__count">{itemCount}</span>
         </button>
         <div className="tos-charge-bar__info">
-          <span className="tos-charge-bar__total">{formatMoney(totalMinor, currencyCode)}</span>
+          <span className="tos-charge-bar__total">{totalMinor===null?"—":formatMoney(totalMinor, currencyCode)}</span>
           <span className="tos-charge-bar__sub">
             {itemCount === 0 ? "Cart empty" : `${itemCount} item${itemCount === 1 ? "" : "s"}`}
           </span>
@@ -221,7 +224,7 @@ export function PosWorkspace() {
           variant="gold"
           className="tos-charge-bar__charge"
           onClick={openCheckout}
-          disabled={lines.length === 0}
+          disabled={lines.length === 0||totalMinor===null}
           icon={<IconSell className="tos-btn__icon" />}
         >
           Charge

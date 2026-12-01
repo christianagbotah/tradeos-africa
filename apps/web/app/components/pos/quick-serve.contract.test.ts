@@ -67,3 +67,13 @@ describe("fast-queue POS risk controls",()=>{
     expect(quick).toContain("onPick(item)");
   });
 });
+
+describe("Quick Serve menu reach and display",()=>{
+ it("exposes a bounded initial menu without hiding later exact results",()=>{
+  expect(quick).toContain("Show more products");
+  expect(quick).toContain("visibleQuickServeGroups");
+  expect(quick).toContain("Similar matches only");
+  expect(quick).toContain("cartSubtotalPreviewMinor(lines)");
+  expect(quick).toContain("Subtotal preview");
+ });
+});
