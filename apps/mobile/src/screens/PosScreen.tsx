@@ -95,6 +95,8 @@ export function PosScreen({
 
       {receiptApi&&snapshot.saleNotice?.tone==="success"&&snapshot.saleNotice.completedSaleId&&snapshot.online===true?<Card padding="default">
         <Text style={styles.modeLabel}>Last completed sale</Text>
+        {snapshot.saleNotice.completedSaleTotalMinor!==undefined?<Text style={styles.quickTotal}>{formatMoney(snapshot.saleNotice.completedSaleTotalMinor,currencyCode)}</Text>:null}
+        <Text style={styles.sectionCopy}>Server-confirmed total</Text>
         <PdfDeliveryPanel key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+snapshot.saleNotice.completedSaleId} api={receiptApi} kind="receipt" businessId={ready.business.id} branchId={ready.branch.id} id={snapshot.saleNotice.completedSaleId} online={true} disabled={snapshot.checkoutBusy||snapshot.syncing}/>
       </Card>:null}
       {!validPreview?<Banner tone="warning" title="Review cart" message="A price or quantity is invalid. Correct the cart before recording a sale."/>:null}

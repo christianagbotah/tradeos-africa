@@ -321,19 +321,19 @@ describe("MobileRuntime commerce", () => {
 
   it("returns the exact completed sale ID only when the matching server acknowledgement identifies a completed sale", async () => {
     const saleId="12345678-1234-4123-8123-123456789012";
-    for(const status of ["COMPLETED","AWAITING_PAYMENT",null] as const){
+    for(const [status,totalMinor] of [["COMPLETED",12000],["COMPLETED",undefined],["COMPLETED",-1],["AWAITING_PAYMENT",12000],[null,undefined]] as const){
       const api=new FakeApi();
       const original=api.push.bind(api);
       api.push=async request=>{
         const response=await original(request);
-        return {...response,mutationResults:response.mutationResults.map(result=>({...result,...(status?{result:{saleId,status}}:{})}))};
+        return {...response,mutationResults:response.mutationResults.map(result=>({...result,...(status?{result:{saleId,status,...(totalMinor===undefined?{}:{totalMinor})}}:{})}))};
       };
       const {runtime}=await readyHarness(api);
       const cart=addCartItem([],projectSellableItems(api.catalog.items,api.inventory.items)[0]!);
       const result=await runtime.createSale(cart,"CASH",true);
       expect(result.outcome).toBe("SYNCED");
-      if(status==="COMPLETED")expect(result.completedSaleId).toBe(saleId);
-      else expect(Object.hasOwn(result,"completedSaleId")).toBe(false);
+      if(status==="COMPLETED"&&totalMinor===12000)expect(result).toMatchObject({completedSaleId:saleId,completedSaleTotalMinor:12000});
+      else{expect(Object.hasOwn(result,"completedSaleId")).toBe(false);expect(Object.hasOwn(result,"completedSaleTotalMinor")).toBe(false);}
     }
   });
 

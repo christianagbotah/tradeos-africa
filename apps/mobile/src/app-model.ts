@@ -24,7 +24,7 @@ type AppRuntime = Pick<MobileRuntime, "bootstrap" | "login" | "flush" | "loadCom
 export type MobileAppPhase = "BOOTING" | "SIGNED_OUT" | "NEEDS_BUSINESS" | "READY" | "ERROR";
 
 export type MobileWorkspaceView = "SELL" | "SYNC";
-export type MobileSaleNotice = { tone: "success" | "pending" | "review"; message: string; completedSaleId?:string };
+export type MobileSaleNotice = { tone: "success" | "pending" | "review"; message: string; completedSaleId?:string;completedSaleTotalMinor?:number };
 
 export type MobileAppSnapshot = {
   phase: MobileAppPhase;
@@ -191,8 +191,11 @@ export class MobileAppModel {
       const result = await this.runtime.createSale(cart, paymentMethod, this.state.online === true);
       if(!this.sameScope(currentReady,generation))return this.snapshot;
       const ready: MobileReadyState = { ...this.state.bootstrap as MobileReadyState, queue: result.queue };
+      const confirmed=result.outcome==="SYNCED"&&typeof result.completedSaleId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.completedSaleId)&&typeof result.completedSaleTotalMinor==="number"&&Number.isSafeInteger(result.completedSaleTotalMinor)&&result.completedSaleTotalMinor>=0;
       const saleNotice: MobileSaleNotice = result.outcome === "SYNCED"
-        ? { tone: "success", message: "Sale completed and synchronized.", ...(result.completedSaleId?{completedSaleId:result.completedSaleId}:{}) }
+        ? confirmed
+          ? {tone:"success",message:"Completed sale confirmed by the server.",completedSaleId:result.completedSaleId!,completedSaleTotalMinor:result.completedSaleTotalMinor!}
+          : {tone:"review",message:"Server acknowledged the sale request, but completion and final amount are not verified. Check sales history before collecting again or recording a replacement."}
         : result.outcome === "PENDING"
           ? { tone: "pending", message: "Sale saved on this device · pending sync." }
           : { tone: "review", message: `Sale saved · needs review${result.errorMessage ? `: ${result.errorMessage}` : "."}` };
