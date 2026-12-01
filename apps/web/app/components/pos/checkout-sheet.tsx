@@ -764,7 +764,7 @@ export function CheckoutSheet({
                     aria-pressed={directMomo}
                     onClick={()=>chooseTender("MOMO")}>
                     <span className="tos-pay-card__icon-wrap" aria-hidden="true"><IconSmartphone className="tos-pay-card__icon"/></span>
-                    <span className="tos-pay-card__text"><span className="tos-pay-card__label">MoMo</span><span className="tos-pay-card__sub">Direct wallet transfer</span></span>
+                    <span className="tos-pay-card__text"><span className="tos-pay-card__label">MoMo</span></span>
                   </button>:null}
                   {!cashOnly ? <button type="button" className="tos-pay-card"
                     aria-pressed={hubtelSelected}

@@ -50,7 +50,7 @@ export interface CheckoutDialogProps {
   onClose: () => void;
   onCapture: (method: DesktopCheckoutMethod) => void;
   electronicReady?:boolean;
-  electronicProvider?:string;
+  electronicProvider?:string|undefined;
   onRetry: () => void;
 }
 
@@ -410,6 +410,6 @@ export function ReceiptDownload({saleId,downloadReceipt}:{saleId:string;download
 export function HostedCheckoutLink({url}:{url:string}){
  const [notice,setNotice]=useState("");
  return <div style={{display:"grid",gap:8}}><label>Secure payment page<input aria-label="Original secure payment page" readOnly className="dsk-input" value={url} onFocus={e=>e.target.select()}/></label>
- <button type="button" className="dsk-btn dsk-btn--outline" onClick={()=>{void navigator.clipboard.writeText(url).then(()=>setNotice("Payment link copied. Open it in your browser.")).catch(()=>setNotice("Select and copy the original payment link."));}}>Copy payment link</button>
+ <button type="button" className="dsk-btn dsk-btn--outline" onClick={()=>{if(!navigator.clipboard){setNotice("Select and copy the original payment link.");return;}void navigator.clipboard.writeText(url).then(()=>setNotice("Payment link copied. Open it in your browser.")).catch(()=>setNotice("Select and copy the original payment link."));}}>Copy payment link</button>
  <p>Open the secure link in your browser. Do not enter customer credentials into TradeOS.</p>{notice&&<p role="status">{notice}</p>}</div>;
 }

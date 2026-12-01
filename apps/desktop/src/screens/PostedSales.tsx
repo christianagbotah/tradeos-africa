@@ -26,7 +26,14 @@ export function PostedSales({runtime,ready}:{runtime:DesktopRuntime;ready:Deskto
    if(verify){
     if(!runtime.api.verifyPosElectronicPayment)throw Error("Verification unavailable.");
     const state=await runtime.api.verifyPosElectronicPayment(actor,branchId,original.id,original.totalMinor);
-    if(current()){await open(original.id);setRevision(n=>n+1);setPaymentNotice(state==="PAID"?"Server verified payment. Review the refreshed original sale.":"Payment not confirmed. Do not create a replacement sale.");}
+    if(current()){
+      const refreshToken=detailSeq.current+1;
+      await open(original.id);
+      const now=runtime.getCurrentReadyState();
+      if(detailSeq.current===refreshToken&&now?.user.id===actor.userId&&now.business.id===businessId&&now.branch.id===branchId&&now.membership.role===actor.role&&now.membership.staffId===actor.staffId){
+        setRevision(n=>n+1);setPaymentNotice(state==="PAID"?"Server verified payment. Review the refreshed original sale.":"Payment not confirmed. Do not create a replacement sale.");
+      }
+    }
    }else{
     if(!runtime.api.preparePosElectronicCheckout)throw Error("Payment recovery unavailable.");
     const url=await runtime.api.preparePosElectronicCheckout(actor,branchId,original.id,original.totalMinor,crypto.randomUUID());
