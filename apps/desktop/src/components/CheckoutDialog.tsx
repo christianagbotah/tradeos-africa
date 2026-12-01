@@ -28,7 +28,7 @@ import {
   IconAlert,
   IconRefresh,
 } from "./icons.js";
-import { printReceipt, openCashDrawer } from "../lib/tauri-api.js";
+import { printReceipt, openCashDrawer, openVerifiedPaymentPage, isTauri } from "../lib/tauri-api.js";
 
 export interface CheckoutDialogProps {
   open: boolean;
@@ -404,12 +404,20 @@ export function ReceiptDownload({saleId,downloadReceipt}:{saleId:string;download
  </div>;
 }
 
-/** Explicit user navigation; native external browser handoff requires
- * packaging acceptance, so keep a selectable fallback rather than embedding
- * an untrusted provider page in the privileged desktop webview. */
+/** Never embed a provider page into the privileged desktop webview. */
 export function HostedCheckoutLink({url}:{url:string}){
- const [notice,setNotice]=useState("");
- return <div style={{display:"grid",gap:8}}><label>Secure payment page<input aria-label="Original secure payment page" readOnly className="dsk-input" value={url} onFocus={e=>e.target.select()}/></label>
- <button type="button" className="dsk-btn dsk-btn--outline" onClick={()=>{if(!navigator.clipboard){setNotice("Select and copy the original payment link.");return;}void navigator.clipboard.writeText(url).then(()=>setNotice("Payment link copied. Open it in your browser.")).catch(()=>setNotice("Select and copy the original payment link."));}}>Copy payment link</button>
- <p>Open the secure link in your browser. Do not enter customer credentials into TradeOS.</p>{notice&&<p role="status">{notice}</p>}</div>;
+ const [notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
+ const lock=useRef(false),mounted=useRef(true);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+ async function open(){
+  if(lock.current)return;lock.current=true;setBusy(true);setNotice("");
+  try{await openVerifiedPaymentPage(url);if(mounted.current)setNotice("Payment page sent to the system browser. Return here to verify the original sale.");}
+  catch{if(mounted.current)setNotice("Could not open the browser. Use the original payment link below.");}
+  finally{lock.current=false;if(mounted.current)setBusy(false);}
+ }
+ return <div style={{display:"grid",gap:8}}>
+ {isTauri()?<button type="button" className="dsk-btn dsk-btn--primary" disabled={busy} onClick={()=>void open()}>{busy?"Opening…":"Open secure payment page"}</button>:null}
+ <label>Secure payment page<input aria-label="Original secure payment page" readOnly className="dsk-input" value={url} onFocus={e=>e.target.select()}/></label>
+ <button type="button" className="dsk-btn dsk-btn--outline" onClick={()=>{if(!navigator.clipboard){setNotice("Select and copy the original payment link.");return;}void navigator.clipboard.writeText(url).then(()=>{if(mounted.current)setNotice("Payment link copied. Open it in your browser.");}).catch(()=>{if(mounted.current)setNotice("Select and copy the original payment link.");});}}>Copy payment link</button>
+ <p>Only the provider can collect payment credentials. Opening a payment page does not confirm payment.</p>{notice&&<p role="status">{notice}</p>}</div>;
 }

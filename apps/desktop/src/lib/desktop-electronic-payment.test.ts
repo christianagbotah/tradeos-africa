@@ -18,3 +18,9 @@ it("validates exact pending sale scope and official hosted payment URL",()=>{
  for(const checkoutUrl of ["http://pay.hubtel.com/test","https://pay.hubtel.com.evil.test/","https://abc@pay.hubtel.com/"])expect(()=>parsePosHostedCheckout({checkout:{...checkout,checkoutUrl}},id,4500)).toThrow();
  expect(()=>parsePosHostedCheckout({checkout:{...checkout,amountMinor:1}},id,4500)).toThrow();
 });
+
+import {verifiedPaymentUrl} from "./desktop-electronic-payment.js";
+it("rejects unsafe external browser destinations",()=>{
+ expect(verifiedPaymentUrl("https://pay.hubtel.com/checkout/example")).toBe("https://pay.hubtel.com/checkout/example");
+ for(const raw of ["https://pay.hubtel.com.evil.test/a","https://user@pay.hubtel.com/a","https://pay.hubtel.com:444/a","https://pay.hubtel.com/a#x","http://pay.hubtel.com/a","file:///tmp/x","https://pay.hubtel.com/a b"])expect(()=>verifiedPaymentUrl(raw)).toThrow();
+});

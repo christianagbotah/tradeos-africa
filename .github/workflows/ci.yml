@@ -184,6 +184,10 @@ jobs:
       - name: Desktop Vite build
         run: pnpm --filter @tradeos/desktop build
 
+      - name: Native payment URL validation tests
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --lib payment_url_tests
+
       - name: Tauri native build (Ubuntu)
         run: pnpm --filter @tradeos/desktop desktop:build
         env:

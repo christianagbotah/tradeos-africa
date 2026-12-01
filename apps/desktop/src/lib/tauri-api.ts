@@ -11,6 +11,7 @@
  * runtime is actually present, so the browser bundle never pulls it in.
  */
 
+import {verifiedPaymentUrl} from "./desktop-electronic-payment.js";
 import type { ClientPlatform } from "@tradeos/client-core";
 
 /** True when running inside a Tauri native window. */
@@ -178,4 +179,12 @@ export function onBarcodeScan(_handler: (code: string) => void): () => void {
   return () => {
     /* no-op unsubscribe */
   };
+}
+
+/** Called only from a deliberate payment-link action, never a redirect. */
+export async function openVerifiedPaymentPage(raw:string):Promise<void>{
+ const url=verifiedPaymentUrl(raw);
+ if(!isTauri())throw Error("Use the payment link in your browser.");
+ const {invoke}=await import("@tauri-apps/api/core");
+ await invoke("open_verified_payment_page",{url});
 }
