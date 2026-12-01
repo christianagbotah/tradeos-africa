@@ -43,14 +43,14 @@ cmp "$base/before" "$base/restored"
 export DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_upgrade_restored_ci
 migration_dir="$(realpath packages/db/migrations)"
 # This rehearsal includes the additive programme migration; not activation approval.
-test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
+test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 83
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir"
-test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 82
-test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 82
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 83
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 83
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/fingerprint.sql" > "$base/after"
 cmp "$base/before" "$base/after"
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir" | tee "$base/replay"
-grep -F '0 applied, 82 already applied' "$base/replay"
+grep -F '0 applied, 83 already applied' "$base/replay"
 psql -X -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci <<'SQL'
 DO $$
 BEGIN
@@ -64,6 +64,7 @@ BEGIN
  IF EXISTS(SELECT 1 FROM marketplace_stock_holds) THEN RAISE EXCEPTION 'unexpected marketplace stock hold'; END IF;
  IF EXISTS(SELECT 1 FROM marketplace_pickup_requests) OR EXISTS(SELECT 1 FROM marketplace_pickup_request_lines) OR EXISTS(SELECT 1 FROM marketplace_pickup_request_events) THEN RAISE EXCEPTION 'unexpected marketplace pickup request'; END IF;
  IF EXISTS(SELECT 1 FROM marketplace_storefronts) OR EXISTS(SELECT 1 FROM marketplace_storefront_units) OR EXISTS(SELECT 1 FROM marketplace_storefront_audit) THEN RAISE EXCEPTION 'unexpected marketplace publication'; END IF;
+ IF EXISTS(SELECT 1 FROM hosted_gateway_live_admissions) OR EXISTS(SELECT 1 FROM hosted_gateway_live_revocations) OR EXISTS(SELECT 1 FROM hosted_gateway_live_attempts) OR EXISTS(SELECT 1 FROM hosted_gateway_live_events) THEN RAISE EXCEPTION 'unexpected live gateway backfill'; END IF;
  IF EXISTS(SELECT 1 FROM internal_event_feed_attempts) THEN RAISE EXCEPTION 'unexpected event retry backfill'; END IF;
  IF EXISTS(SELECT 1 FROM programme_organisations) OR EXISTS(SELECT 1 FROM programme_memberships) OR EXISTS(SELECT 1 FROM programmes) OR EXISTS(SELECT 1 FROM programme_cohorts) OR EXISTS(SELECT 1 FROM programme_participants) OR EXISTS(SELECT 1 FROM programme_enrolments) OR EXISTS(SELECT 1 FROM programme_requests) OR EXISTS(SELECT 1 FROM programme_audit_events) OR EXISTS(SELECT 1 FROM programme_training_pathways) OR EXISTS(SELECT 1 FROM programme_training_placements) OR EXISTS(SELECT 1 FROM programme_training_progress) OR EXISTS(SELECT 1 FROM programme_equipment_units) OR EXISTS(SELECT 1 FROM programme_equipment_allocations) OR EXISTS(SELECT 1 FROM programme_literacy_lessons) OR EXISTS(SELECT 1 FROM programme_literacy_attempts) OR EXISTS(SELECT 1 FROM programme_business_links) THEN RAISE EXCEPTION 'unexpected programme backfill'; END IF;
  IF (SELECT sum(amount_delta_minor) FROM cashbook_entries WHERE business_id='11111111-1111-4111-8111-111111111111') <> 2500 THEN RAISE EXCEPTION 'ledger balance changed'; END IF;
@@ -95,5 +96,5 @@ psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/non-outb
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -c "SELECT to_jsonb(o)-'published_at' FROM outbox_events o ORDER BY id" > "$base/source-after"
 cmp "$base/before-feed" "$base/after-feed"
 cmp "$base/source-before" "$base/source-after"
-printf 'Upgrade rehearsal passed: 60 -> 82, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n'
+printf 'Upgrade rehearsal passed: 60 -> 83, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n'
 printf 'Historical outbox rehearsal passed: real durable feed acknowledgement; no other baseline row changes.\n'
