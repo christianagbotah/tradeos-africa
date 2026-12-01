@@ -13,7 +13,9 @@ describe("voice-assisted POS guardrails",()=>{
     expect(ui).toContain("Review draft — nothing has been posted");
     expect(ui).toContain("Adding the cart does not take payment or post a sale");
     expect(ui).not.toContain('authenticatedFetch(');
-    expect(pos).toContain("setLines(prev=>{");
+    expect(pos).toContain("if(!applyCart(next,true))return false;");
+    expect(pos).toContain("cartStockError(next,sellable)");
+    expect(pos).toContain("cartRef.current=next;setLines(next)");
     expect(browser).toContain("Speak a sale");
     expect(pos).toContain("onSpeak={()=>setVoiceOpen(true)}");
   });
