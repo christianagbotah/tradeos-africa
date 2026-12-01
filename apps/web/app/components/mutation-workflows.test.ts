@@ -883,6 +883,10 @@ function appliedResponse(req: SyncPushRequest): SyncResponse {
     clientMutationId: m.clientMutationId,
     status: "APPLIED" as const,
     serverReceivedAt: EXPECTED_UPDATED_AT,
+    ...(m.mutationType==="CUSTOMER_PAYMENT_CREATE"?{result:{
+      status:"SUCCEEDED",paymentId:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      customerId:(m.payload as {customerId:string}).customerId,amountMinor:(m.payload as {amountMinor:number}).amountMinor,balanceMinor:0,
+    }}:{}),
   }));
   return { mutationResults, events: [] };
 }
@@ -988,7 +992,7 @@ describe("offline queue — pending state (queued but not flushed)", () => {
 });
 
 describe("offline queue — synced state (mutation flushed successfully)", () => {
-  it("an APPLIED response moves the mutation out of pending (pending → 0)", async () => {
+  it("a matching APPLIED payment receipt moves the mutation out of pending (pending → 0)", async () => {
     const storage = new TestSnapshotStorage();
     const queue = new OfflineMutationQueue(storage, {
       now: () => EXPECTED_UPDATED_AT,
@@ -1009,6 +1013,17 @@ describe("offline queue — synced state (mutation flushed successfully)", () =>
     const state = await queue.getState(BUSINESS_ID);
     expect(state.pending).toBe(0);
     expect(state.failed).toBe(0);
+  });
+
+  it("preserves the original payment ID when the APPLIED response lacks settlement evidence",async()=>{
+    const storage=new TestSnapshotStorage();
+    const queue=new OfflineMutationQueue(storage,{now:()=>EXPECTED_UPDATED_AT,createMutationId:()=>"unsafe-replacement"});
+    await queue.enqueue(makeMutation("original-payment"));
+    const transport=new MockTransport(req=>({events:[],mutationResults:req.mutations.map(m=>({clientMutationId:m.clientMutationId,status:"APPLIED",serverReceivedAt:EXPECTED_UPDATED_AT}))}));
+    expect(await queue.flush(flushOptions(transport))).toMatchObject({applied:0,received:1,pending:1});
+    expect((await queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(["original-payment"]);
+    await queue.flush(flushOptions(new MockTransport(appliedResponse)));
+    expect((await queue.getSnapshot()).pending).toHaveLength(0);
   });
 
   it("a RECEIVED response keeps the mutation pending (server-queued, not yet applied)", async () => {

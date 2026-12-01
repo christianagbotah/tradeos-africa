@@ -27,6 +27,7 @@ export interface DesktopRuntimeHook {
   login: (identifier: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  switchWorkspace:(businessId:string,branchId:string)=>Promise<void>;
 }
 
 export function useDesktopRuntime(): DesktopRuntimeHook {
@@ -130,6 +131,14 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
     await bootstrap();
   }, [bootstrap]);
 
+  const switchWorkspace=useCallback(async(businessId:string,branchId:string)=>{
+    const runtime=runtimeRef.current;
+    if(!runtime)throw Error("Desktop runtime unavailable.");
+    setLoading(true);setError(null);
+    try{setState(await runtime.switchWorkspace(businessId,branchId));}
+    catch(e){setState(runtime.getCurrentReadyState());throw e;}
+    finally{setLoading(false);}
+  },[]);
   const ready = runtimeReady && state?.status === "READY" ? state : null;
   const scope=ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):null;
   useEffect(()=>{
@@ -158,5 +167,6 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
     login,
     logout,
     refresh,
+    switchWorkspace,
   };
 }

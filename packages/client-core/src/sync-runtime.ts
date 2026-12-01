@@ -21,7 +21,7 @@ export const MAX_SYNC_BATCH_SIZE = 100;
 
 // A conflict can describe an operation already posted under its old ID.
 // Reissuing it with a fresh ID would bypass the server replay protection.
-const reconciliationRequiredCodes=new Set(["FINANCIAL_REPLAY_CONFLICT","PURCHASE_REPLAY_CONFLICT","SALE_DEVICE_REPLAY_CONFLICT","SALE_REPLAY_INCOMPLETE","SYNC_INGEST_FAILED","MUTATION_APPLY_FAILED"]);
+const reconciliationRequiredCodes=new Set(["FINANCIAL_REPLAY_CONFLICT","PURCHASE_REPLAY_CONFLICT","CREDIT_PURCHASE_REPLAY_CONFLICT","SALE_DEVICE_REPLAY_CONFLICT","SALE_REPLAY_INCOMPLETE","SYNC_INGEST_FAILED","MUTATION_APPLY_FAILED"]);
 export function requiresReconciliationBeforeRetry(result:Pick<MutationResult,"errorCode">):boolean{
   return typeof result.errorCode==="string"&&reconciliationRequiredCodes.has(result.errorCode);
 }
@@ -51,6 +51,23 @@ export type QueueSnapshot = {
   pending: QueuedMutation[];
   failed: FailedMutation[];
 };
+
+/** Structural integrity for persisted native queues. Do not discard legacy
+ * out-of-scope UUIDs or unknown mutation types: preserve them for review.
+ * A duplicate economic ID or mismatched rejection cannot be replayed safely. */
+export function isPersistedQueueSnapshot(value:unknown):value is QueueSnapshot{
+ const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+ const nonblank=(v:unknown):v is string=>typeof v==="string"&&v.trim().length>0;
+ const date=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+ if(!record(value)||!Array.isArray(value.pending)||!Array.isArray(value.failed))return false;
+ const seen=new Set<string>();
+ const mutation=(v:unknown):v is QueuedMutation=>{
+  if(!record(v)||!nonblank(v.clientId)||!nonblank(v.clientMutationId)||!nonblank(v.businessId)||!(v.branchId===undefined||typeof v.branchId==="string")||!nonblank(v.mutationType)||!date(v.occurredAt)||!Object.prototype.hasOwnProperty.call(v,"payload")||v.payload===undefined||seen.has(v.clientMutationId))return false;
+  seen.add(v.clientMutationId);return true;
+ };
+ if(!value.pending.every(mutation))return false;
+ return value.failed.every(f=>record(f)&&mutation(f.mutation)&&date(f.failedAt)&&record(f.result)&&f.result.status==="REJECTED"&&f.result.clientMutationId===f.mutation.clientMutationId&&date(f.result.serverReceivedAt));
+}
 
 export interface QueueSnapshotStorage {
   load(): Promise<QueueSnapshot | null>;
@@ -86,6 +103,16 @@ export type FlushOptions = {
   online: boolean;
   transport: SyncTransport;
 };
+
+/** A customer receipt is not conclusively acknowledged by a status alone.
+ * Match the server's immutable economic result to the original payload. */
+function verifiedCustomerPayment(m:QueuedMutation,result:unknown):CompletedCustomerPayment|undefined{
+ if(m.mutationType!=="CUSTOMER_PAYMENT_CREATE"||!result||typeof result!=="object"||Array.isArray(result)||!m.payload||typeof m.payload!=="object")return undefined;
+ const payment=result as Record<string,unknown>,payload=m.payload as Record<string,unknown>;
+ const uuid=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+ if(payment.status!=="SUCCEEDED"||!uuid(payment.paymentId)||!uuid(payment.customerId)||payment.customerId!==payload.customerId||typeof payment.amountMinor!=="number"||!Number.isSafeInteger(payment.amountMinor)||payment.amountMinor<=0||payment.amountMinor!==payload.amountMinor||typeof payment.balanceMinor!=="number"||!Number.isSafeInteger(payment.balanceMinor))return undefined;
+ return {paymentId:payment.paymentId,customerId:payment.customerId,amountMinor:payment.amountMinor,balanceMinor:payment.balanceMinor};
+}
 
 export class OfflineMutationQueue {
   // Bounded process-local evidence, recorded only after the APPLIED result
@@ -212,6 +239,11 @@ export class OfflineMutationQueue {
           nextPending.push(mutation);
           received += 1;
         } else if (result.status === "APPLIED") {
+          if(mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!verifiedCustomerPayment(mutation,result.result)){
+            // The original ID must survive missing or inconsistent evidence.
+            // Retrying this same ID is safe; issuing a replacement is not.
+            nextPending.push(mutation);received+=1;continue;
+          }
           applied += 1;appliedEvidence.push(mutation);
         } else {
           rejected += 1;
@@ -230,9 +262,7 @@ export class OfflineMutationQueue {
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sale.saleId)?sale.saleId:undefined;
         const completedSaleTotalMinor=completedSaleId&&typeof sale?.totalMinor==="number"&&
           Number.isSafeInteger(sale.totalMinor)&&sale.totalMinor>=0?sale.totalMinor:undefined;
-        const payload=m.payload&&typeof m.payload==="object"?m.payload as Record<string,unknown>:null;
-        const uuid=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-        const customerPayment=m.mutationType==="CUSTOMER_PAYMENT_CREATE"&&sale?.status==="SUCCEEDED"&&uuid(sale.paymentId)&&uuid(sale.customerId)&&sale.customerId===payload?.customerId&&typeof sale.amountMinor==="number"&&Number.isSafeInteger(sale.amountMinor)&&sale.amountMinor>0&&sale.amountMinor===payload?.amountMinor&&typeof sale.balanceMinor==="number"&&Number.isSafeInteger(sale.balanceMinor)?{paymentId:sale.paymentId,customerId:sale.customerId,amountMinor:sale.amountMinor,balanceMinor:sale.balanceMinor}:undefined;
+        const customerPayment=verifiedCustomerPayment(m,result);
         this.acknowledged.set(m.clientMutationId,{businessId:m.businessId,branchId:m.branchId,
           ...(customerPayment?{customerPayment}:{}),
           ...(completedSaleId?{completedSaleId}:{}),

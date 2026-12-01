@@ -25,6 +25,8 @@ export interface TopbarProps {
   demoMode: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
+  onWorkspace:()=>void;
+  workspaceDisabled:boolean;
 }
 
 export function Topbar({
@@ -38,7 +40,7 @@ export function Topbar({
   ready,
   demoMode,
   onSignIn,
-  onSignOut,
+  onSignOut,onWorkspace,workspaceDisabled,
 }: TopbarProps) {
   const initials = ready ? ready.user.displayName.split(/\s+/).slice(0, 2).map((s) => s.charAt(0).toUpperCase()).join("") : "OP";
   return (
@@ -76,7 +78,7 @@ export function Topbar({
         </span>
       ) : ready ? (
         <div style={{ display: "flex", alignItems: "center", gap: "var(--tos-space-2)" }}>
-          <button type="button" className="dsk-topbar__profile" aria-label="Operator profile" title={ready.business.name}>
+          <button type="button" className="dsk-topbar__profile" aria-label="Switch business or branch" title={ready.business.name+" — switch workspace"} onClick={onWorkspace} disabled={workspaceDisabled}>
             <span className="dsk-topbar__avatar" aria-hidden>
               {initials}
             </span>
