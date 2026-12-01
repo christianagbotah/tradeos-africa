@@ -35,7 +35,7 @@ import { MobilePersistence } from "./storage";
 type RuntimeApi = Pick<
   MobileApiClient,
   "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "pushForWorkspace" | "lookupDeviceReceiptEvidence" | "logout"
->;
+>&Partial<Pick<MobileApiClient,"getPosElectronicReadiness">>;
 
 export type MobileReadyState = {
   status: "READY";
@@ -61,6 +61,7 @@ export type MobileCommerceSnapshot = {
 export type MobileSaleCaptureResult = {
   clientMutationId: string;
   completedSaleId?:string;
+  pendingElectronicSale?:{saleId:string;totalMinor:number};
   completedSaleTotalMinor?:number;
   outcome: "SYNCED" | "PENDING" | "NEEDS_REVIEW";
   queue: QueueState;
@@ -255,6 +256,12 @@ export class MobileRuntime {
     if(this.saleBusy)throw new MobileRuntimeError("A sale is already being recorded.");
     this.saleBusy=true;
     try{
+    if(paymentMethod==="ELECTRONIC"){
+      if(!online||!this.options.api.getPosElectronicReadiness||ready.business.currencyCode!=="GHS")throw new MobileRuntimeError("Electronic collection needs an online verified provider.");
+      const readiness=await this.options.api.getPosElectronicReadiness(ready.user.id,ready.business.id,ready.business.currencyCode);
+      if(!readiness.enabled||readiness.provider!=="HUBTEL")throw new MobileRuntimeError("The selected provider is not enabled for live electronic collection. Use Cash or direct MoMo.");
+      if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+    }
     // Online: re-read real stock immediately before queueing. Offline:
     // block repeat sales of items with unresolved local sale evidence.
     // The server still atomically checks stock under its catalog locks.
@@ -309,6 +316,8 @@ export class MobileRuntime {
     if (snapshot.pending.some((entry) => entry.clientMutationId === clientMutationId)) {
       return { clientMutationId, outcome: "PENDING", queue };
     }
+    const electronic=this.queue.getElectronicSale(clientMutationId,ready.business.id,ready.branch.id);
+    if(paymentMethod==="ELECTRONIC"&&electronic?.status==="AWAITING_PAYMENT")return {clientMutationId,outcome:"SYNCED",queue,pendingElectronicSale:{saleId:electronic.saleId,totalMinor:electronic.totalMinor}};
     const completed=this.queue.getCompletedSale(clientMutationId,ready.business.id,ready.branch.id);
     return this.queue.hasAppliedAcknowledgement(clientMutationId,ready.business.id,ready.branch.id)
       ?{clientMutationId,outcome:"SYNCED",queue,...(completed?{completedSaleId:completed.saleId,completedSaleTotalMinor:completed.totalMinor}:{})}

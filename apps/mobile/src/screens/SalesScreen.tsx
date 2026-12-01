@@ -57,7 +57,7 @@ export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFee
       {["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)&&<HeldReceiptEvidenceCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} online={snapshot.online===true} disabled={snapshot.syncing||snapshot.checkoutBusy} load={onLookupHeldReceipts}/>}
       <PostedSalesHistory
         key={ready.user.id+":"+ready.membership.businessId+":"+ready.branch.id+":"+ready.membership.role}
-        api={api} businessId={ready.membership.businessId} branchId={ready.branch.id}
+        api={api} userId={ready.user.id} businessId={ready.membership.businessId} branchId={ready.branch.id}
         role={ready.membership.role} timezone={ready.branch.timezone}
         online={snapshot.online===true} syncing={snapshot.syncing} pendingCount={queue.pending} onReversal={onReversal} onFeedback={onFeedback}/>
     </ScrollView>

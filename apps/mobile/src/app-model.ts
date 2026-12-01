@@ -26,7 +26,7 @@ type AppRuntime = Pick<MobileRuntime, "bootstrap" | "login" | "flush" | "loadCom
 export type MobileAppPhase = "BOOTING" | "SIGNED_OUT" | "NEEDS_BUSINESS" | "READY" | "ERROR";
 
 export type MobileWorkspaceView = "SELL" | "SYNC";
-export type MobileSaleNotice = { tone: "success" | "pending" | "review"; message: string; completedSaleId?:string;completedSaleTotalMinor?:number };
+export type MobileSaleNotice = { tone: "success" | "pending" | "review"; message: string; completedSaleId?:string;completedSaleTotalMinor?:number;pendingElectronicSale?:{saleId:string;totalMinor:number} };
 
 export type MobileAppSnapshot = {
   phase: MobileAppPhase;
@@ -47,7 +47,7 @@ export type MobileAppSnapshot = {
  * synchronization must finish before another sale can be captured. */
 export function canSubmitMobileSale(state: MobileAppSnapshot): boolean {
   return state.phase==="READY"&&state.bootstrap?.status==="READY"&&
-    state.cart.length>0&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart)&&cartStockError(state.cart,state.commerce?.items)===null;
+    state.cart.length>0&&(state.paymentMethod!=="ELECTRONIC"||state.online===true)&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart)&&cartStockError(state.cart,state.commerce?.items)===null;
 }
 
 const emptyQueue: QueueState = { pending: 0, blocked: 0, failed: 0 };
@@ -207,7 +207,11 @@ export class MobileAppModel {
       if(!this.sameScope(currentReady,generation))return this.snapshot;
       const ready: MobileReadyState = { ...this.state.bootstrap as MobileReadyState, queue: result.queue };
       const confirmed=result.outcome==="SYNCED"&&typeof result.completedSaleId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.completedSaleId)&&typeof result.completedSaleTotalMinor==="number"&&Number.isSafeInteger(result.completedSaleTotalMinor)&&result.completedSaleTotalMinor>=0;
-      const saleNotice: MobileSaleNotice = result.outcome === "SYNCED"
+      const electronic=result.pendingElectronicSale;
+      const pendingElectronic=paymentMethod==="ELECTRONIC"&&result.outcome==="SYNCED"&&electronic&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(electronic.saleId)&&Number.isSafeInteger(electronic.totalMinor)&&electronic.totalMinor>0;
+      const saleNotice: MobileSaleNotice = pendingElectronic
+        ? {tone:"pending",message:"Awaiting provider payment. Open the original payment from Sales if you need to resume.",pendingElectronicSale:electronic!}
+        : result.outcome === "SYNCED"
         ? confirmed
           ? {tone:"success",message:"Completed sale confirmed by the server.",completedSaleId:result.completedSaleId!,completedSaleTotalMinor:result.completedSaleTotalMinor!}
           : {tone:"review",message:"Server acknowledged the sale request, but completion and final amount are not verified. Check sales history before collecting again or recording a replacement."}
@@ -218,6 +222,7 @@ export class MobileAppModel {
         ...this.state,
         bootstrap: ready,
         cart: [],
+        paymentMethod:"CASH",
         checkoutBusy: false,
         saleNotice,
         error: null,

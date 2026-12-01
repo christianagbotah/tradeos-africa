@@ -1,5 +1,8 @@
 import { useCallback,useEffect,useRef,useState } from "react";
-import { ActivityIndicator,Pressable,StyleSheet,Text,View } from "react-native";
+import * as Crypto from "expo-crypto";
+import {collectiblePosSale} from "../pos-electronic-payment";
+import {Button} from "../components/Button";
+import { ActivityIndicator,Linking,Pressable,StyleSheet,Text,View } from "react-native";
 import type { MobileApiClient,MobileSaleSummary,MobileSaleDetail } from "../api-client";
 import {PdfDeliveryPanel} from "./PdfDeliveryPanel";
 import {receiptAvailable} from "../pdf-delivery";
@@ -16,8 +19,8 @@ import { colors,radius,spacing,touch,typography } from "../theme";
 import { formatMoney,formatQuantity } from "../lib/format";
 import { canReadSalesHistory,displaySaleDate,saleMatchesScope } from "../sales-history";
 
-type Props={api:Pick<MobileApiClient,"getSales"|"getSale"|"getCatalog"|"downloadDocumentPdf">;businessId:string;branchId:string;role:string;timezone:string;online:boolean;syncing:boolean;pendingCount:number;onReversal:(input:SaleReversal)=>Promise<ReceiptOutcome>;onFeedback:(feedback:MobileActionFeedback)=>void};
-export function PostedSalesHistory({api,businessId,branchId,role,timezone,online,syncing,pendingCount,onReversal,onFeedback}:Props){
+type Props={api:Pick<MobileApiClient,"getSales"|"getSale"|"getCatalog"|"downloadDocumentPdf"|"preparePosElectronicCheckout"|"verifyPosElectronicPayment">;userId:string;businessId:string;branchId:string;role:string;timezone:string;online:boolean;syncing:boolean;pendingCount:number;onReversal:(input:SaleReversal)=>Promise<ReceiptOutcome>;onFeedback:(feedback:MobileActionFeedback)=>void};
+export function PostedSalesHistory({api,userId,businessId,branchId,role,timezone,online,syncing,pendingCount,onReversal,onFeedback}:Props){
   const allowed=canReadSalesHistory(role);
   const [query,setQuery]=useState("");
   const [rows,setRows]=useState<MobileSaleSummary[]|null>(null);
@@ -27,7 +30,26 @@ export function PostedSalesHistory({api,businessId,branchId,role,timezone,online
   const [detailLoading,setDetailLoading]=useState(false);
   const [error,setError]=useState<string|null>(null);
   const [detailError,setDetailError]=useState<string|null>(null);
-  const sequence=useRef(0),detailSequence=useRef(0);
+  const sequence=useRef(0),detailSequence=useRef(0),paymentLock=useRef(false);
+  const [paymentBusy,setPaymentBusy]=useState(false);
+  const collectible=!!detail&&["OWNER","ADMIN","MANAGER","CASHIER","SALES","STAFF"].includes(role)&&collectiblePosSale(detail,businessId,branchId,detail.id,detail.totalMinor);
+  async function paymentAction(verify:boolean){
+    if(!detail||!collectible||paymentLock.current||!online)return;
+    const sale=detail,n=detailSequence.current,actor={userId,businessId,branchId};paymentLock.current=true;setPaymentBusy(true);setDetailError(null);
+    try{
+      if(verify){
+        const result=await api.verifyPosElectronicPayment(actor,sale.id,sale.totalMinor);
+        if(n!==detailSequence.current)return;
+        onFeedback({tone:result==="PAID"?"success":"warning",title:result==="PAID"?"Payment verified":"Payment not confirmed",message:result==="PAID"?"The server has independently verified payment. Refresh the sale receipt.":"Do not mark the sale paid. Review its original provider payment."});
+        await openSale(sale.id);void reload();
+      }else{
+        const url=await api.preparePosElectronicCheckout(actor,sale.id,sale.totalMinor,Crypto.randomUUID());
+        if(n!==detailSequence.current)return;
+        await Linking.openURL(url);
+      }
+    }catch{if(n===detailSequence.current){setDetailError("Original payment could not be verified or opened. Do not create a replacement sale.");void openSale(sale.id);}}
+    finally{paymentLock.current=false;setPaymentBusy(false);}
+  }
   const reload=useCallback(async()=>{
     const current=++sequence.current;
     if(!online||!allowed){setRows(null);setLoading(false);return;}
@@ -79,6 +101,7 @@ export function PostedSalesHistory({api,businessId,branchId,role,timezone,online
         {detailError?<Banner tone="danger" message={detailError}/>:null}
         {detail?<><View style={styles.detailSummary}><View style={styles.summaryHead}><Text style={styles.summaryLabel}>Receipt</Text><Text style={styles.summaryStatus}>{detail.status.replaceAll("_"," ")}</Text></View><Text style={styles.summaryId} selectable>{detail.id}</Text><Text style={styles.summaryAmount}>{formatMoney(detail.totalMinor,detail.currencyCode)}</Text><Text style={styles.summaryLabel}>{displaySaleDate(detail.completedAt??detail.createdAt,timezone)}</Text></View>
           <Text style={styles.muted}>{detail.customer?.name??"Walk-in customer"} · {detail.cashierName??"Cashier unavailable"}</Text>
+          {collectible?<><Banner tone="warning" title="Awaiting electronic payment" message="This sale is not paid. Resume its original provider checkout or independently verify the customer's approval."/><Button variant="gold" disabled={paymentBusy||syncing} onPress={()=>void paymentAction(false)}>Open payment page</Button><Button variant="secondary" disabled={paymentBusy||syncing} onPress={()=>void paymentAction(true)}>Check payment status</Button></>:null}
           <Text accessibilityRole="header" style={styles.title}>Line items</Text>
           {detail.lines.map(line=><View key={line.id} style={styles.line}><View style={styles.flex}><Text style={styles.rowTitle}>{line.itemName}</Text><Text style={styles.muted}>{formatQuantity(line.quantity)} {line.saleUnitCode} @ {formatMoney(line.unitNetMinor,detail.currencyCode)}</Text>{line.quantityReturned>0?<Text style={styles.refund}>Returned: {formatQuantity(line.quantityReturned)}</Text>:null}</View><Text style={styles.amount}>{formatMoney(line.lineTotalMinor,detail.currencyCode)}</Text></View>)}
           {receiptAvailable(detail)?<PdfDeliveryPanel key={detail.id+":pdf"} api={api} kind="receipt" businessId={businessId} branchId={branchId} id={detail.id} online={online}/>:null}
