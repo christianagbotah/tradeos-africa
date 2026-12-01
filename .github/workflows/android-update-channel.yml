@@ -117,6 +117,13 @@ jobs:
           build=$(cat signed-preview/BUILD.txt)
           [[ "$build" =~ ^[0-9]+$ ]]
           tag="android-update-preview-${build}-${SHA:0:12}"
+          # Never attach this build to an existing or ambiguous tag.
+          if git ls-remote --exit-code --refs "https://github.com/$REPO.git" "refs/tags/$tag" >/dev/null; then
+            echo "Update tag already exists; stop for release review." >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
           gh release create "$tag" --repo "$REPO" --target "$SHA" --draft --prerelease --title "TradeOS signed Android preview build $build" --notes "Update-channel testing APK. Persistent signing identity verified in CI. Android must confirm installation. Older disposable previews may need a one-time migration; never uninstall with pending local transactions. Not a production release." signed-preview/TradeOS-Africa-Update.apk signed-preview/SHA256SUMS.txt
 
           # Compare GitHub's uploaded asset digest and byte count against the
@@ -125,11 +132,17 @@ jobs:
           sums=signed-preview/SHA256SUMS.txt
           expected_apk="sha256:$(sha256sum "$apk" | cut -d' ' -f1)"
           expected_sums="sha256:$(sha256sum "$sums" | cut -d' ' -f1)"
-          release=$(gh api "repos/$REPO/releases/tags/$tag")
+          # The tag lookup endpoint is for published releases. Authenticated
+          # list pagination includes the newly created draft.
+          release=$(gh api --paginate --slurp "repos/$REPO/releases?per_page=100" | jq -ce --arg tag "$tag" '[.[][]|select(.tag_name==$tag)]|if length==1 then .[0] else error("Ambiguous draft release") end')
           jq -e --arg tag "$tag" --arg sha "$SHA" --arg apk "$expected_apk" --arg sums "$expected_sums" --argjson bytes "$(stat -c%s "$apk")" --argjson sumbytes "$(stat -c%s "$sums")" '
             .draft == true and .prerelease == true and .tag_name == $tag and .target_commitish == $sha and
             (.assets|length)==2 and
             ([.assets[]|select(.name=="TradeOS-Africa-Update.apk" and .state=="uploaded" and .digest==$apk and .size==$bytes)]|length)==1 and
             ([.assets[]|select(.name=="SHA256SUMS.txt" and .state=="uploaded" and .digest==$sums and .size==$sumbytes)]|length)==1
           ' <<< "$release" >/dev/null
-          gh release edit "$tag" --repo "$REPO" --draft=false
+          id=$(jq -er '.id|select(type=="number" and .>0)' <<< "$release")
+          # Publish that exact reviewed release ID, rather than resolving a tag again.
+          published=$(gh api --method PATCH "repos/$REPO/releases/$id" -F draft=false)
+          jq -e --arg tag "$tag" --arg sha "$SHA" --argjson id "$id" '.id==$id and .draft==false and .prerelease==true and .tag_name==$tag and .target_commitish==$sha' <<< "$published" >/dev/null
+          gh api "repos/$REPO/git/ref/tags/$tag" | jq -e --arg sha "$SHA" '.object.type=="commit" and .object.sha==$sha' >/dev/null
