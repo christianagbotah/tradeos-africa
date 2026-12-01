@@ -1,5 +1,5 @@
-import {describe,it,expect} from "vitest";
-import {installedUpdateBuild,selectAndroidUpdate,canOfferUpdate,sameAndroidUpdate} from "./app-updates";
+import {describe,it,expect,vi} from "vitest";
+import {installedUpdateBuild,selectAndroidUpdate,canOfferUpdate,sameAndroidUpdate,createAndroidUpdateChecker,type AndroidUpdate} from "./app-updates";
 const sha="abcdef123456"+"a".repeat(28);
 function release(n:number){
  const tag="android-update-preview-"+n+"-"+sha.slice(0,12);
@@ -48,4 +48,51 @@ it("requires exact digest-bearing APK and checksum asset identities",()=>{
    [...r.assets,r.assets[1]]]){
    expect(selectAndroidUpdate([{...r,assets}],10001)).toBeNull();
  }
+});
+
+function deferred(){
+ let resolve!:(value:AndroidUpdate|null)=>void;
+ let reject!:(reason:Error)=>void;
+ const promise=new Promise<AndroidUpdate|null>((yes,no)=>{resolve=yes;reject=no;});
+ return {promise,resolve,reject};
+}
+describe("Android release cache integrity",()=>{
+ it("requires canonical build numbers and exact two-asset release inventory",()=>{
+  expect(installedUpdateBuild("010003")).toBeNull();
+  const r=release(10003);
+  expect(selectAndroidUpdate([{...r,assets:[...r.assets,{name:"extra"}]}],10001)).toBeNull();
+  expect(Object.isFrozen(selectAndroidUpdate([r],10001))).toBe(true);
+ });
+ it("coalesces a same-build request and preserves immutable successful data",async()=>{
+  const d=deferred();const transport=vi.fn(()=>d.promise);
+  const check=createAndroidUpdateChecker(transport,()=>100);
+  const first=check(10001);expect(check(10001,true)).toBe(first);
+  d.resolve(selectAndroidUpdate([release(10003)],10001));
+  const result=await first;expect(Object.isFrozen(result)).toBe(true);
+  expect(await check(10001)).toBe(result);expect(transport).toHaveBeenCalledTimes(1);
+ });
+ it("an older request cannot overwrite a newer cached result",async()=>{
+  const a=deferred(),b=deferred();const transport=vi.fn((n:number)=>n===10001?a.promise:b.promise);
+  const check=createAndroidUpdateChecker(transport,()=>100);
+  const first=check(10001),second=check(10002);
+  b.resolve(selectAndroidUpdate([release(10004)],10002));await second;
+  a.resolve(selectAndroidUpdate([release(10003)],10001));await first;
+  expect((await check(10002))?.build).toBe(10004);expect(transport).toHaveBeenCalledTimes(2);
+ });
+ it("an older failed request cannot invalidate a newer successful cache",async()=>{
+  const a=deferred(),b=deferred();const transport=vi.fn((n:number)=>n===10001?a.promise:b.promise);
+  const check=createAndroidUpdateChecker(transport,()=>100);
+  const first=check(10001),second=check(10002);
+  const failure=expect(first).rejects.toThrow("old failure");
+  b.resolve(null);await second;a.reject(new Error("old failure"));await failure;
+  expect(await check(10002)).toBeNull();expect(transport).toHaveBeenCalledTimes(2);
+ });
+ it("clock rollback, forced refresh and failed current checks invalidate stale results",async()=>{
+  let time=100;const transport=vi.fn(async(_build:number)=>null as AndroidUpdate|null);
+  const check=createAndroidUpdateChecker(transport,()=>time);
+  await check(10001);time=99;await check(10001);await check(10001,true);
+  transport.mockRejectedValueOnce(new Error("offline"));await expect(check(10001,true)).rejects.toThrow("offline");
+  await check(10001);expect(transport).toHaveBeenCalledTimes(5);
+  await expect(check(1)).rejects.toThrow("Invalid installed build");expect(transport).toHaveBeenCalledTimes(5);
+ });
 });
