@@ -1,5 +1,5 @@
 import {parseSupplierDirectory,parseSupplierDetail,parseSupplierSaved,canManageSupplierContact,canManageSupplierTerms,type SupplierContactInput,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
-import {parsePurchaseCatalog,verifySavedPurchaseDraft,canDraftPurchaseOrders,type PurchaseCatalogItem,type PurchaseDraftInput} from "./purchase-order-drafts.js";
+import {parsePurchaseCatalog,verifySavedPurchaseDraft,canDraftPurchaseOrders,canControlPurchaseOrders,reviewedPurchaseStatus,type PurchaseCatalogItem,type PurchaseDraftInput} from "./purchase-order-drafts.js";
 import {parsePurchaseReceipts,parsePurchaseReceipt,type ReceiptScope,type PurchaseReceiptRow,type PurchaseReceiptDetail} from "./purchase-receipts.js";
 import {parsePurchaseOrders,parsePurchaseOrder,type OrderSummary,type PurchaseOrder} from "./purchase-order-directory.js";
 import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
@@ -534,6 +534,13 @@ export class DesktopApiClient {
     if(!canDraftPurchaseOrders(actor.role)||actor.businessId!==scope.businessId||input.businessId!==scope.businessId||input.branchId!==scope.branchId||input.expectedCurrencyCode!==scope.currencyCode||(revision&&!uuid(revision.id)))throw Error("Invalid or unauthorized draft scope.");
     const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
     return verifySavedPurchaseDraft(parsePurchaseOrder(raw,scope,revision?.id??(raw as {order?:{id?:string}})?.order?.id??""),input,revision?.id);
+  }
+  async changeReviewedPurchaseStatus(actor:CustomerActor,scope:DocumentScope,order:PurchaseOrder,action:"issue"|"cancel"):Promise<PurchaseOrder>{
+    if(!canControlPurchaseOrders(actor.role)||actor.businessId!==scope.businessId)throw Error("Order control is not authorized.");
+    const body=reviewedPurchaseStatus(order,scope,action);
+    const next=parsePurchaseOrder(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders/"+encodeURIComponent(order.id)+"/"+action,{method:"POST",body:JSON.stringify(body)}),scope,order.id);
+    if(next.status!==(action==="issue"?"ISSUED":"CANCELLED"))throw Error("Order status not confirmed.");
+    return next;
   }
   async getPurchaseOrders(actor:CustomerActor,scope:DocumentScope):Promise<OrderSummary[]>{
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase order scope.");

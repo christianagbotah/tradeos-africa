@@ -441,23 +441,32 @@ export function registerPurchaseOrderRoutes(app:FastifyInstance,pool:DatabasePoo
   });
 
   for(const action of ["issue","cancel"] as const){
-    app.post<{Params:{orderId:string};Body:{businessId?:string}}>(
+    app.post<{Params:{orderId:string};Body:{businessId?:string;branchId?:string;expectedUpdatedAt?:string;expectedReceiptCount?:number;expectedReceivedTotalMinor?:number;expectedCurrencyCode?:string}}> (
       `/v1/purchase-orders/:orderId/${action}`,async(request,reply)=>{
         try{
           const businessId=requireId(request.body?.businessId,"businessId");
           const orderId=requireId(request.params.orderId,"orderId");
+          const body=request.body;
+          const reviewed=[body.branchId,body.expectedUpdatedAt,body.expectedReceiptCount,body.expectedReceivedTotalMinor,body.expectedCurrencyCode].some(v=>v!==undefined);
+          const branchId=reviewed?requireId(body.branchId,"branchId"):null;
+          if(reviewed&&(typeof body.expectedUpdatedAt!=="string"||!Number.isFinite(Date.parse(body.expectedUpdatedAt))||!Number.isSafeInteger(body.expectedReceiptCount)||body.expectedReceiptCount!<0||!Number.isSafeInteger(body.expectedReceivedTotalMinor)||body.expectedReceivedTotalMinor!<0||typeof body.expectedCurrencyCode!=="string"))throw new PurchaseOrderError("Review the current order and delivery evidence first","PURCHASE_ORDER_REVIEW_REQUIRED");
           const access=await requireBusinessRole(pool,
             await authenticateAccessToken(pool,request.headers.authorization),
             businessId,CONTROL_ROLES);
           await withTransaction(pool,async tx=>{
             const row=(await tx.query<{
-              id:string;branch_id:string;order_number:string;status:Status;
+              id:string;branch_id:string;order_number:string;status:Status;updated_at:Date;currency_code:string;
             }>(
-              "SELECT id,branch_id,order_number,status "+
+              "SELECT id,branch_id,order_number,status,updated_at,currency_code "+
               "FROM supplier_purchase_orders WHERE id=$1 AND business_id=$2 FOR UPDATE",
               [orderId,businessId])).rows[0];
-            if(!row)throw new PurchaseOrderError(
+            if(!row||(branchId!==null&&row.branch_id!==branchId))throw new PurchaseOrderError(
               "Purchase order not found","PURCHASE_ORDER_NOT_FOUND",404);
+            if(reviewed){
+              const receipts=(await tx.query<{receipt_count:string;received_minor:string}>(
+                "SELECT COUNT(*)::text AS receipt_count,COALESCE(SUM(total_minor),0)::text AS received_minor FROM purchases WHERE business_id=$1 AND purchase_order_id=$2 AND status='RECEIVED'",[businessId,orderId])).rows[0]!;
+              if(row.updated_at.toISOString()!==new Date(body.expectedUpdatedAt!).toISOString()||row.currency_code!==body.expectedCurrencyCode||BigInt(receipts.receipt_count)!==BigInt(body.expectedReceiptCount!)||BigInt(receipts.received_minor)!==BigInt(body.expectedReceivedTotalMinor!))throw new PurchaseOrderError("Order or delivery evidence changed. Reload and review before proceeding.","PURCHASE_ORDER_REVIEW_CONFLICT",409);
+            }
             const target:Status=action==="issue"?"ISSUED":"CANCELLED";
             if(row.status===target)return;
             if(action==="issue"&&row.status!=="DRAFT")

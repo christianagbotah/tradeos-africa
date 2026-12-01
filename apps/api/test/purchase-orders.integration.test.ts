@@ -337,3 +337,17 @@ it("rejects desktop draft creation in a stale currency and revision from a diffe
  const state=await app.inject({method:"GET",url:"/v1/purchase-orders/"+order.id+"?businessId="+m.businessId,headers:m.headers});
  expect(state.json().order.updatedAt).toBe(order.updatedAt);
 });
+
+it("requires reviewed status evidence to match the locked purchase order",async()=>{
+ const m=await merchant("reviewed-status");
+ const created=await request(m,payload(m));expect(created.statusCode).toBe(201);
+ const order=created.json().order;
+ const body={businessId:m.businessId,branchId:m.branchId,expectedUpdatedAt:order.updatedAt,expectedCurrencyCode:order.currencyCode,expectedReceiptCount:0,expectedReceivedTotalMinor:0};
+ const issue=(payload:object)=>app.inject({method:"POST",url:"/v1/purchase-orders/"+order.id+"/issue",headers:m.headers,payload});
+ expect((await issue({...body,expectedReceiptCount:1})).statusCode).toBe(409);
+ expect((await issue({...body,expectedUpdatedAt:"2000-01-01T00:00:00Z"})).statusCode).toBe(409);
+ expect((await issue({...body,branchId:"00000000-0000-4000-8000-000000000000"})).statusCode).toBe(404);
+ expect((await issue({businessId:m.businessId,branchId:m.branchId})).statusCode).toBe(400);
+ const confirmed=await issue(body);expect(confirmed.statusCode,confirmed.body).toBe(200);
+ expect(confirmed.json().order.status).toBe("ISSUED");
+});
