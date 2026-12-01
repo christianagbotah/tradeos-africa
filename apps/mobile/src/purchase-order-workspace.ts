@@ -22,7 +22,7 @@ export function linkedReceipt(order:MobilePurchaseOrder,selected:Record<string,{
  if(!getCurrencyMeta(order.currencyCode)||order.status!=="ISSUED"||!order.canReceive)throw new Error("This order cannot receive more goods.");
  const lines=order.lines.filter(l=>selected[l.id]?.quantity.trim()).map(l=>{
    const entry=selected[l.id]!,qty=quantity(entry.quantity);
-   if(qty>l.remainingQuantity)throw new Error("Delivery exceeds remaining ordered quantity.");
+   if(!Number.isFinite(l.remainingQuantity)||l.remainingQuantity<0||qty>l.remainingQuantity)throw new Error("Delivery exceeds remaining ordered quantity.");
    return {purchaseOrderLineId:l.id,itemId:l.itemId,purchaseUnitCode:l.purchaseUnitCode,quantity:qty,unitCostMinor:parseMinorAmount(entry.cost,true,order.currencyCode)};
  });
  if(!lines.length)throw new Error("Enter delivered quantities.");
@@ -31,7 +31,7 @@ export function linkedReceipt(order:MobilePurchaseOrder,selected:Record<string,{
 export function creditNoteReturn(detail:MobilePurchaseDetail,selected:Record<string,{quantity:string;sourceLocation:"AVAILABLE"|"QUARANTINE"}>):SupplierTransaction{
  const lines=detail.lines.filter(l=>selected[l.id]?.quantity.trim()).map(l=>{
    const entry=selected[l.id]!,qty=quantity(entry.quantity);
-   if(qty>Math.max(0,l.purchaseQuantity-l.returnedQuantity))throw new Error("Return exceeds remaining purchased quantity.");
+   if(!Number.isFinite(l.purchaseQuantity)||!Number.isFinite(l.returnedQuantity)||l.purchaseQuantity<0||l.returnedQuantity<0||l.returnedQuantity>l.purchaseQuantity||!["AVAILABLE","QUARANTINE"].includes(entry.sourceLocation)||qty>Math.max(0,l.purchaseQuantity-l.returnedQuantity))throw new Error("Return exceeds remaining purchased quantity.");
    return {purchaseLineId:l.id,quantity:qty,sourceLocation:entry.sourceLocation};
  });
  if(!lines.length)throw new Error("Choose at least one return line.");

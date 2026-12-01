@@ -25,7 +25,7 @@ export function purchaseInput(supplier:MobileSupplier,drafts:PurchaseLineDraft[]
 }
 export function supplierPayment(supplier:MobileSupplier,amount:string,method:Exclude<PurchaseSettlement,"SUPPLIER_CREDIT">,account:string,reference:string,currencyCode="GHS"):Extract<SupplierTransaction,{type:"SUPPLIER_PAYMENT_CREATE"}>{
  const amountMinor=parseMinorAmount(amount,false,currencyCode);
- if(amountMinor>supplier.balanceMinor||!account||reference.trim().length>200)throw new Error("Payment must not exceed the outstanding balance; select a valid account.");
+ if(supplier.active!==true||!Number.isSafeInteger(supplier.balanceMinor)||supplier.balanceMinor<0||amountMinor>supplier.balanceMinor||!account.trim()||!["CASH","MOMO","CARD","BANK","OTHER"].includes(method)||reference.trim().length>200)throw new Error("Payment must not exceed the outstanding balance; select a valid account.");
  return {type:"SUPPLIER_PAYMENT_CREATE",payload:{supplierId:supplier.id,amountMinor,method,moneyAccountId:account,providerReference:reference.trim()}};
 }
 
