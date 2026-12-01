@@ -329,7 +329,7 @@ export async function checkHostedGatewayApiAccess(input:{
     response=await (input.fetchImpl??fetch)(origin,{
       method:"GET",headers:{authorization:"Bearer "+input.secretKey,
         accept:"application/json"},
-      signal:AbortSignal.timeout(10000),
+      redirect:"error",signal:AbortSignal.timeout(10000),
     });
   }catch{
     throw new MerchantProbeError(
