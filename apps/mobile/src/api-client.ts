@@ -406,8 +406,8 @@ export class MobileApiClient {
   getPurchases(businessId:string,branchId:string):Promise<{purchases:MobilePurchase[]}>{
     return this.authorizedJson("/v1/purchases?"+new URLSearchParams({businessId,branchId,limit:"100"}).toString(),{method:"GET"});
   }
-  getPurchase(businessId:string,id:string):Promise<MobilePurchaseDetail>{
-    return this.authorizedJson("/v1/purchases/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId}).toString(),{method:"GET"});
+  getPurchase(businessId:string,id:string,branchId?:string):Promise<MobilePurchaseDetail>{
+    return this.authorizedJson("/v1/purchases/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId,...(branchId?{branchId}:{})}).toString(),{method:"GET"});
   }
   getPurchaseOrders(businessId:string,branchId:string):Promise<{orders:MobilePurchaseOrderSummary[]}>{
     return this.authorizedJson("/v1/purchase-orders?"+new URLSearchParams({businessId,branchId,limit:"100"}).toString(),{method:"GET"});

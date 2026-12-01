@@ -50,7 +50,7 @@ export function SuppliersScreen({api,userId,businessId,branchId,role,currencyCod
  async function openPurchase(id:string){
   if(lock.current)return;
   const n=++detailSeq.current;setSupplier(null);setPurchase(null);setError(null);
-  try{const data=await api.getPurchase(businessId,id);if(n===detailSeq.current&&data.purchase.id===id&&data.purchase.businessId===businessId&&data.purchase.branchId===branchId)setPurchase(data);}
+  try{const data=await api.getPurchase(businessId,id,branchId);if(n===detailSeq.current&&data.purchase.id===id&&data.purchase.businessId===businessId&&data.purchase.branchId===branchId)setPurchase(data);}
   catch{if(n===detailSeq.current)setError("Could not verify purchase details.");}
  }
  async function saveContact(){
