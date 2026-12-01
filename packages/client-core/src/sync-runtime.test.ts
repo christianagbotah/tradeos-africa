@@ -443,3 +443,15 @@ it("keeps another branch's original mutation pending when explicitly scoped",asy
  expect(result).toMatchObject({applied:1,pending:1,blocked:1});
  expect((await queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(["other"]);
 });
+
+it("requires exact scoped customer payment identity, amount and balance evidence",async()=>{
+ const customerId="11111111-1111-4111-8111-111111111111",paymentId="22222222-2222-4222-8222-222222222222";
+ const result={paymentId,customerId,amountMinor:500,balanceMinor:-100,status:"SUCCEEDED"};
+ for(const [evidence,valid] of [[result,true],[{...result,amountMinor:501},false],[{...result,customerId:paymentId},false],[{...result,balanceMinor:1.5},false],[{...result,status:"PENDING"},false]] as const){
+  const queue=new OfflineMutationQueue(new TestSnapshotStorage(),{now:()=>"2026-12-01T00:00:00Z",createMutationId:()=>"replacement"});
+  await queue.enqueue({...mutation(),mutationType:"CUSTOMER_PAYMENT_CREATE",payload:{customerId,amountMinor:500}});
+  await queue.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{clientMutationId:"mutation-1",status:"APPLIED",serverReceivedAt:"2026-12-01T00:00:00Z",result:evidence}]})});
+  expect(queue.getCompletedCustomerPayment("mutation-1",businessId,branchId)).toEqual(valid?{paymentId,customerId,amountMinor:500,balanceMinor:-100}:undefined);
+  expect(queue.getCompletedCustomerPayment("mutation-1",businessId,"wrong")).toBeUndefined();
+ }
+});
