@@ -33,3 +33,34 @@ describe("Historical receipt review",()=>{
   expect((await pool.query("SELECT count(*)::int AS n FROM sales")).rows[0].n).toBe(0);
  });
 });
+
+describe("Authenticated device receipt evidence",()=>{
+ it("matches only the authenticated installation, exact branch and original references without posting or exposing payload",async()=>{
+  const a=await merchant("device-a"),b=await merchant("device-b");
+  await pool.query(`INSERT INTO sync_mutations(business_id,branch_id,client_id,client_mutation_id,mutation_type,request_payload,result_payload,status)
+    VALUES ($1,$2,'device-a','known-applied','SALE_CREATE','{"private":"HIDDEN_REQUEST"}','{"private":"HIDDEN_RESULT"}','APPLIED'),
+           ($1,$2,'device-a','known-received','CUSTOMER_PAYMENT_CREATE','{}',null,'RECEIVED'),
+           ($1,$2,'device-a','known-rejected','SALE_CREATE','{}','{"private":"HIDDEN_REJECTION"}','REJECTED'),
+           ($1,$2,'another-installation','foreign-device','SALE_CREATE','{}',null,'APPLIED'),
+           ($3,$4,'device-a','foreign-tenant','SALE_CREATE','{}',null,'APPLIED')`,[a.businessId,a.branchId,b.businessId,b.branchId]);
+  const before=(await pool.query("SELECT to_jsonb(s) AS value FROM sync_mutations s ORDER BY id")).rows;
+  const payload={businessId:a.businessId,branchId:a.branchId,clientMutationIds:["known-applied","known-received","known-rejected","foreign-device","foreign-tenant","missing"]};
+  const call=(body:unknown,headers?:typeof a.headers)=>app.inject({method:"POST",url:"/v1/sync/device-receipt-evidence",...(headers?{headers}:{}),payload:body as object});
+  const reply=await call(payload,a.headers);expect(reply.statusCode,reply.body).toBe(200);
+  expect(reply.headers["cache-control"]).toContain("no-store");
+  const body=reply.json();expect(body).toMatchObject({businessId:a.businessId,branchId:a.branchId,canReplay:false,canDiscard:false});
+  expect(body.items.map((x:{receiptStatus:string})=>x.receiptStatus)).toEqual(["APPLIED","RECEIVED","REJECTED","NOT_FOUND_ON_DEVICE","NOT_FOUND_ON_DEVICE","NOT_FOUND_ON_DEVICE"]);
+  expect(body.items[3]).toEqual({clientMutationId:"foreign-device",receiptStatus:"NOT_FOUND_ON_DEVICE",mutationType:null,receivedAt:null});
+  for(const secret of ["HIDDEN_REQUEST","HIDDEN_RESULT","HIDDEN_REJECTION","another-installation"])expect(reply.body).not.toContain(secret);
+  expect((await call(payload)).statusCode).toBe(401);
+  expect((await call(payload,b.headers)).statusCode).toBe(403);
+  expect((await call({...payload,branchId:b.branchId},a.headers)).statusCode).toBe(404);
+  expect((await call({...payload,clientId:"another-installation"},a.headers)).statusCode).toBe(400);
+  expect((await call({...payload,clientMutationIds:["same","same"]},a.headers)).statusCode).toBe(400);
+  expect((await call({...payload,clientMutationIds:Array.from({length:21},(_,i)=>"id-"+i)},a.headers)).statusCode).toBe(400);
+  await pool.query("UPDATE business_memberships SET role='CASHIER' WHERE business_id=$1",[a.businessId]);
+  expect((await call(payload,a.headers)).statusCode).toBe(403);
+  expect((await pool.query("SELECT to_jsonb(s) AS value FROM sync_mutations s ORDER BY id")).rows).toEqual(before);
+  expect((await pool.query("SELECT count(*)::int AS n FROM sales")).rows[0].n).toBe(0);
+ });
+});
