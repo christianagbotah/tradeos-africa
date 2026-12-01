@@ -9,7 +9,7 @@ permissions:
 jobs:
   previous-runtime-0082:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     services:
       postgres:
         image: postgres:18-alpine
@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 487ac79196993e27c80a2050a6ec95957b080cf8
+          ref: 04267cfb3802d2c2367d7f1c440013193d9ddbc6
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -63,14 +63,14 @@ jobs:
         run: |
           pnpm --filter @tradeos/api... install --frozen-lockfile
           pnpm --filter @tradeos/contracts build
-      - name: Verify exact migration prefixes and rehearse old API at 60, 81 and 82
+      - name: Verify exact migration prefixes and rehearse old API at 60, 64, 70, 75, 78, 81 and 82
         working-directory: candidate
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_ACTIONS" = true
           test "$DATABASE_URL" = postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
-          test "$(git rev-parse HEAD)" = 487ac79196993e27c80a2050a6ec95957b080cf8
+          test "$(git rev-parse HEAD)" = 04267cfb3802d2c2367d7f1c440013193d9ddbc6
           test "$(git -C ../prefix rev-parse HEAD)" = 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
           test "$(git -C ../previous rev-parse HEAD)" = 46ab0a6856a7214d90653a770705d8f6b5be23e7
           test "$(find packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
@@ -79,7 +79,7 @@ jobs:
           for f in ../previous/packages/db/migrations/*.sql ../prefix/packages/db/migrations/*.sql; do cmp -- "$f" "packages/db/migrations/$(basename "$f")"; done
           echo "e4635624f87bca67f5e326feaeea080e6a36092db6b8e83e621344cab5d66370  packages/db/migrations/0082_commercial_document_email.sql" | sha256sum -c -
           base="$(mktemp -d)"
-          for boundary in 60 81 82; do
+          for boundary in 60 64 70 75 78 81 82; do
             for f in packages/db/migrations/*.sql; do
               n="$(basename "$f" | cut -c1-4)"
               if (( 10#$n <= boundary )); then cp "$f" "$base/"; fi

@@ -57,9 +57,10 @@ const branchOptionalMutationTypes = new Set([
 export function isMutationServerReady(
   mutation: Pick<QueuedMutation, "businessId" | "branchId" | "mutationType">,
 ): boolean {
-  if (!uuidPattern.test(mutation.businessId)) return false;
+  if (typeof mutation.businessId!=="string"||!uuidPattern.test(mutation.businessId)) return false;
+  if (mutation.branchId!==undefined&&(typeof mutation.branchId!=="string"||!uuidPattern.test(mutation.branchId)))return false;
   if (branchOptionalMutationTypes.has(mutation.mutationType)) return true;
-  return Boolean(mutation.branchId && uuidPattern.test(mutation.branchId));
+  return typeof mutation.branchId==="string"&&uuidPattern.test(mutation.branchId);
 }
 
 export type QueueSnapshot = {
@@ -214,11 +215,16 @@ export class OfflineMutationQueue {
       if (index < 0) return false;
 
       if(requiresReconciliationBeforeRetry(snapshot.failed[index]!.result))return false;
+      // A faulty ID generator must not replace a rejected economic record
+      // with an identity already owned by another queued or applied mutation.
+      const id=this.runtime.createMutationId();
+      const occurredAt=this.runtime.now();
+      if(typeof id!=="string"||!id.trim()||this.acknowledged.has(id)||snapshot.pending.some(m=>m.clientMutationId===id)||snapshot.failed.some(f=>f.mutation.clientMutationId===id)||typeof occurredAt!=="string"||!Number.isFinite(Date.parse(occurredAt)))return false;
       const [failed] = snapshot.failed.splice(index, 1);
       const replacement: QueuedMutation = {
         ...failed!.mutation,
-        clientMutationId: this.runtime.createMutationId(),
-        occurredAt: this.runtime.now(),
+        clientMutationId: id,
+        occurredAt,
       };
       snapshot.pending.push(replacement);
       await this.writeSnapshot(snapshot);
@@ -260,9 +266,12 @@ export class OfflineMutationQueue {
       const latestSnapshot = await this.readSnapshot();
       const resultsById=new Map<string,MutationResult>();
       const ambiguous=new Set<string>();
+      if(!response||!Array.isArray(response.mutationResults))throw new Error("Invalid synchronization response; original records retained.");
       for(const result of response.mutationResults){
-        if(resultsById.has(result.clientMutationId))ambiguous.add(result.clientMutationId);
-        else resultsById.set(result.clientMutationId,result);
+        if(!result||typeof result!=="object"||typeof result.clientMutationId!=="string")continue;
+        const id=result.clientMutationId;
+        if(resultsById.has(id)||ambiguous.has(id)||typeof result.serverReceivedAt!=="string"||!Number.isFinite(Date.parse(result.serverReceivedAt))||!["RECEIVED","APPLIED","REJECTED"].includes(result.status))ambiguous.add(id);
+        else resultsById.set(id,result);
       }
       const appliedEvidence:QueuedMutation[]=[];
       const batchIds = new Set(batch.map((mutation) => mutation.clientMutationId));
