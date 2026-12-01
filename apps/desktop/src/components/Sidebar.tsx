@@ -14,7 +14,7 @@ import {
   IconUsers,
   IconChart,
   IconMonitor,
-  IconApple,
+  IconApple,IconRefresh,
 } from "./icons.js";
 
 export interface NavItem {
@@ -39,6 +39,7 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: NavItem[] }> = [
       { id: "inventory", label: "Inventory", icon: IconPackage, kbd: "G I" },
       { id: "customers", label: "Customers", icon: IconUsers, kbd: "G C" },
       { id: "reports", label: "Reports", icon: IconChart, kbd: "G R" },
+      {id:"sync",label:"Sync & review",icon:IconRefresh,kbd:"G Y"},
     ],
   },
 ];
@@ -99,17 +100,17 @@ export function Sidebar({ active, onNavigate, platform, online, pendingCount, fa
             <span className="dsk-sidebar__platform-note">Native shell</span>
           </div>
         </div>
-        <div className="dsk-sidebar__sync" title={failedCount > 0 ? `${failedCount} sync failed — review needed` : online ? "Live sync" : `${pendingCount} queued for sync`}>
+        <div className="dsk-sidebar__sync" title={failedCount > 0 ? `${failedCount} sync failed — review needed` : online ? "Network enabled; verify queue before claiming synchronization" : `${pendingCount} queued for sync`}>
           <span
             className={`dsk-sync-dot ${online ? "dsk-sync-dot--online" : "dsk-sync-dot--offline"}${failedCount > 0 ? " dsk-sync-dot--failed" : ""}`}
             aria-hidden
           />
           <span className="dsk-sidebar__sync-label">
-            {online ? (failedCount > 0 ? "Sync failed" : "Synced") : "Offline"}
+            {failedCount>0?"Review required":online?(pendingCount>0?"Queued":"Network enabled"):"Offline"}
           </span>
           <span className="dsk-sidebar__sync-note">
             {online
-              ? failedCount > 0 ? `${failedCount} failed` : "Live"
+              ? failedCount > 0 ? `${failedCount} failed` : `${pendingCount} queued`
               : `${pendingCount} queued`}
           </span>
         </div>

@@ -14,7 +14,7 @@
  */
 
 import {
-  OfflineMutationQueue,
+  OfflineMutationQueue,isMutationServerReady,
   type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
@@ -57,6 +57,7 @@ type RuntimeApi = Pick<
   | "getFinancialReport"
   | "getActivityFeed"
   | "push"
+  | "pushForWorkspace"
   | "logout"
 > & SyncTransport;
 
@@ -138,6 +139,18 @@ export class DesktopRuntime {
   readonly api: RuntimeApi;
   private current: DesktopReadyState | null = null;
   private saleBusy=false;
+  private syncBusy=false;
+  private transitionBusy=false;
+  private assertIdle(){
+    if(this.saleBusy||this.syncBusy||this.transitionBusy)throw new DesktopRuntimeError("Wait for the current transaction or synchronization to finish.");
+  }
+  private async sessionTransition<T>(action:()=>Promise<T>):Promise<T>{
+    this.assertIdle();this.transitionBusy=true;
+    try{return await action();}finally{this.transitionBusy=false;}
+  }
+  private sameScope(a:DesktopReadyState|null,b:DesktopReadyState){
+    return !!a&&a.user.id===b.user.id&&a.business.id===b.business.id&&a.branch.id===b.branch.id&&a.membership.staffId===b.membership.staffId&&a.membership.role===b.membership.role;
+  }
 
   constructor(private readonly options: DesktopRuntimeOptions) {
     this.api = options.api;
@@ -149,7 +162,8 @@ export class DesktopRuntime {
 
   // -- Bootstrap / session lifecycle --------------------------------------
 
-  async bootstrap(): Promise<DesktopBootstrapState> {
+  async bootstrap():Promise<DesktopBootstrapState>{return this.sessionTransition(()=>this.bootstrapCore());}
+  private async bootstrapCore(): Promise<DesktopBootstrapState> {
     // No session-store check here — the API client throws NoSessionError if
     // there are no tokens, which we map to SIGNED_OUT.
     let me;
@@ -175,6 +189,7 @@ export class DesktopRuntime {
     const saved = await this.options.persistence.loadWorkspaceSelection();
     const membership = memberships.find((m) => m.businessId === saved?.businessId) ?? memberships[0]!;
     const context = await this.options.api.getBusinessContext(membership.businessId);
+    if(context.business.id!==membership.businessId||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId){this.current=null;throw new DesktopRuntimeError("Business membership could not be verified.");}
     const activeBranches = context.branches.filter((b) => b.active);
     const branch = (saved?.businessId === membership.businessId
       ? activeBranches.find((b) => b.id === saved.branchId)
@@ -198,29 +213,23 @@ export class DesktopRuntime {
       membership,
       business: context.business,
       branch,
-      queue: await this.queue.getState(membership.businessId),
+      queue: await this.queue.getState(membership.businessId,branch.id),
     };
     this.current = ready;
     return ready;
   }
 
   async login(identifier: string, password: string): Promise<DesktopBootstrapState> {
-    await this.options.api.login(identifier, password);
-    return this.bootstrap();
+    return this.sessionTransition(async()=>{this.current=null;await this.options.api.login(identifier,password);return this.bootstrapCore();});
   }
 
   async logout(): Promise<void> {
-    try {
-      await this.options.api.logout();
-    } finally {
-      this.current = null;
-    }
+    await this.sessionTransition(async()=>{this.current=null;await this.options.api.logout();});
   }
 
   /** Surface a session-expired signal from the UI layer. */
   async handleSessionExpired(): Promise<DesktopBootstrapState> {
-    this.current = null;
-    return { status: "SESSION_EXPIRED", queue: await this.queue.getState(null) };
+    return this.sessionTransition(async()=>{this.current=null;return {status:"SESSION_EXPIRED",queue:await this.queue.getState(null)};});
   }
 
   // -- Commerce -----------------------------------------------------------
@@ -260,7 +269,7 @@ export class DesktopRuntime {
     customerId?: string | undefined;
     online: boolean;
   }): Promise<DesktopSaleCaptureResult> {
-    if(this.saleBusy)throw new DesktopRuntimeError("A sale is already being recorded.");
+    this.assertIdle();
     this.saleBusy=true;
     try{
     const ready = this.requireReady();
@@ -288,7 +297,7 @@ export class DesktopRuntime {
 
     if (input.online) {
       try {
-        await this.flush(true);
+        await this.flushCurrent(ready,true);
       } catch {
         // The economic mutation is already durable. Network failure leaves it pending.
       }
@@ -296,8 +305,8 @@ export class DesktopRuntime {
 
     const snapshot = await this.queue.getSnapshot();
     const failed = snapshot.failed.find((entry) => entry.mutation.clientMutationId === clientMutationId);
-    const queue = await this.queue.getState(ready.membership.businessId);
-    this.current = { ...ready, queue };
+    const queue = await this.queue.getState(ready.membership.businessId,ready.branch.id);
+    if(this.sameScope(this.current,ready))this.current = { ...ready, queue };
 
     if (failed) {
       return {
@@ -321,19 +330,34 @@ export class DesktopRuntime {
   // -- Sync flush ---------------------------------------------------------
 
   async flush(online: boolean): Promise<FlushSummary> {
-    const activeBusinessId = this.current?.membership.businessId ?? null;
-    const summary = await this.queue.flush({
-      activeBusinessId,
-      online,
-      transport: this.options.api,
-    });
-    if (this.current) {
-      this.current = {
-        ...this.current,
-        queue: { pending: summary.pending, blocked: summary.blocked, failed: summary.failed },
-      };
-    }
-    return summary;
+    this.assertIdle();
+    const ready=this.requireReady();
+    return this.flushCurrent(ready,online);
+  }
+  private async flushCurrent(ready:DesktopReadyState,online:boolean):Promise<FlushSummary>{
+    if(this.syncBusy||!this.sameScope(this.current,ready))throw new DesktopRuntimeError("Current synchronization scope is unavailable.");
+    this.syncBusy=true;
+    try{
+      const summary=await this.queue.flush({
+        activeBusinessId:ready.business.id,activeBranchId:ready.branch.id,online,
+        transport:{push:request=>this.options.api.pushForWorkspace({userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id,role:ready.membership.role,staffId:ready.membership.staffId},request)}
+      });
+      if(this.sameScope(this.current,ready))this.current={...this.current!,queue:{pending:summary.pending,blocked:summary.blocked,failed:summary.failed}};
+      return summary;
+    }finally{this.syncBusy=false;}
+  }
+  async getQueueReview(){
+    const ready=this.requireReady();
+    const snapshot=await this.queue.getSnapshot();
+    if(!this.sameScope(this.current,ready))throw new DesktopRuntimeError("Workspace changed during queue review.");
+    const scoped=(m:{businessId:string;branchId?:string})=>m.businessId===ready.business.id&&m.branchId===ready.branch.id;
+    const safe=(s:unknown)=>typeof s==="string"&&/^[A-Z0-9_]{1,80}$/.test(s)?s:"REVIEW_REQUIRED";
+    return {
+      pending:snapshot.pending.filter(scoped).map(m=>({id:m.clientMutationId,type:safe(m.mutationType),occurredAt:m.occurredAt,ready:isMutationServerReady(m)})),
+      failed:snapshot.failed.filter(f=>scoped(f.mutation)).map(f=>({id:f.mutation.clientMutationId,type:safe(f.mutation.mutationType),occurredAt:f.mutation.occurredAt,code:safe(f.result.errorCode)})),
+      otherPending:snapshot.pending.filter(m=>!scoped(m)).length,
+      otherFailed:snapshot.failed.filter(f=>!scoped(f.mutation)).length
+    };
   }
 
   // -- Accessors ----------------------------------------------------------
@@ -343,7 +367,7 @@ export class DesktopRuntime {
   }
 
   async getQueueState(): Promise<QueueState> {
-    return this.queue.getState(this.current?.membership.businessId ?? null);
+    return this.queue.getState(this.current?.membership.businessId ?? null,this.current?.branch.id);
   }
 
   // -- Internals ----------------------------------------------------------

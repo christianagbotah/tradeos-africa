@@ -30,6 +30,7 @@ import { Pos } from "./screens/Pos.js";
 import { Sales } from "./screens/Sales.js";
 import { Inventory } from "./screens/Inventory.js";
 import { Customers } from "./screens/Customers.js";
+import {SyncReview} from "./screens/SyncReview.js";
 import { Reports } from "./screens/Reports.js";
 import { SignInDialog } from "./components/SignInDialog.js";
 import { IconMinus, IconSquare, IconClose } from "./components/icons.js";
@@ -41,13 +42,21 @@ const SCREEN_META: Record<ScreenId, { crumb: string; title: string }> = {
   inventory: { crumb: "Stock health", title: "Inventory" },
   customers: { crumb: "People", title: "Customers" },
   reports: { crumb: "Insight", title: "Reports" },
+  sync:{crumb:"Local transaction evidence",title:"Sync & review"},
 };
 
 export default function App() {
   const profile = usePlatformProfile();
   const [screen, setScreen] = useState<ScreenId>("dashboard");
   const [search, setSearch] = useState("");
-  const [online, setOnline] = useState(true);
+  const [networkAvailable,setNetworkAvailable]=useState(()=>navigator.onLine);
+  const [manualOffline,setManualOffline]=useState(false);
+  const online=networkAvailable&&!manualOffline;
+  useEffect(()=>{
+    const update=()=>setNetworkAvailable(navigator.onLine);
+    window.addEventListener("online",update);window.addEventListener("offline",update);
+    return()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};
+  },[]);
   const [signInOpen, setSignInOpen] = useState(false);
   const { demoMode, runtime, ready, state, loading, error, login, logout } = useDesktopRuntime();
 
@@ -88,6 +97,7 @@ export default function App() {
             i: "inventory",
             c: "customers",
             r: "reports",
+            y: "sync",
           };
           const next = map[ev.key.toLowerCase()];
           if (next) {
@@ -129,7 +139,7 @@ export default function App() {
     <div className="dsk-shell">
       <Titlebar
         online={online}
-        onToggleOnline={() => setOnline((v) => !v)}
+        onToggleOnline={() => setManualOffline(v=>!v)}
         demoMode={demoMode}
         ready={ready}
         failedCount={failedCount}
@@ -169,7 +179,7 @@ export default function App() {
                 </div>
               </div>
             ) : null}
-            {!loading && error && !demoMode && !ready ? (
+            {!loading && error && !demoMode ? (
               <div className="dsk-screen">
                 <div className="dsk-banner dsk-banner--warning">
                   <div className="dsk-banner__body">
@@ -191,7 +201,7 @@ export default function App() {
               <Customers {...screenProps} />
             ) : screen === "reports" ? (
               <Reports {...screenProps} />
-            ) : null}
+            ) : screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
           </main>
         </div>
       </div>
@@ -238,7 +248,7 @@ function Titlebar({
         type="button"
         className="dsk-titlebar__ctrl"
         onClick={onToggleOnline}
-        title={online ? "Online — click to simulate offline" : "Offline — click to go online"}
+        title={online ? "Network enabled — click to pause online requests" : "Offline or paused — click to toggle manual pause"}
         aria-label="Toggle online status"
       >
         {online ? "Online" : "Offline"}

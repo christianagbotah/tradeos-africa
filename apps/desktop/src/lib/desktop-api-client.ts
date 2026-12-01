@@ -513,6 +513,26 @@ export class DesktopApiClient {
     });
   }
 
+  /** One pinned workspace and session for an economic submission; never replay a
+   * request under a new identity after an unauthorized response. */
+  async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string;role:string;staffId:string|null},request:SyncPushRequest):Promise<SyncResponse>{
+    if(!request.mutations.length||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Mutation workspace differs from current branch.");
+    const session=await this.options.sessionStore.getTokens();
+    if(!session)throw new NoSessionError();
+    const unchanged=async()=>{const current=await this.options.sessionStore.getTokens();if(!current||current.accessToken!==session.accessToken||current.refreshToken!==session.refreshToken)throw new SessionExpiredError();};
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError();
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/sync",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify(request)},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const payload=await readJson<SyncResponse&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
+  }
+
   // -- Sync transport -----------------------------------------------------
 
   push(request: SyncPushRequest): Promise<SyncResponse> {

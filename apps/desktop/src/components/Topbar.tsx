@@ -65,7 +65,7 @@ export function Topbar({
       </div>
       <div
         className={`dsk-topbar__status ${online ? "" : "dsk-topbar__status--offline"}`}
-        title={online ? "Connected to TradeOS API" : "Offline — sales will queue and sync automatically"}
+        title={online ? "Network enabled; API availability is checked by each request" : "Offline — sales are queued; use Sync & review when connected"}
       >
         {online ? <IconWifi width={14} height={14} /> : <IconWifiOff width={14} height={14} />}
         <span>{online ? "Online" : "Offline"}</span>

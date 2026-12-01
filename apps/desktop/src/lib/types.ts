@@ -28,7 +28,8 @@ export type ScreenId =
   | "sales"
   | "inventory"
   | "customers"
-  | "reports";
+  | "reports"
+  | "sync";
 
 // ---------------------------------------------------------------------------
 // POS cart + browser

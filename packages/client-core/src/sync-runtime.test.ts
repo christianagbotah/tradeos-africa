@@ -430,3 +430,16 @@ describe("explicit transaction acknowledgement",()=>{
     expect(queue.hasAppliedAcknowledgement("mutation-1",businessId,branchId)).toBe(false);
   });
 });
+
+it("keeps another branch's original mutation pending when explicitly scoped",async()=>{
+ const otherBranch="33333333-3333-4333-8333-333333333333";
+ const queue=new OfflineMutationQueue(new TestSnapshotStorage(),{now:()=>"2026-12-01T00:00:00Z",createMutationId:()=>"replacement"});
+ await queue.enqueue(mutation({clientMutationId:"current"}));await queue.enqueue(mutation({clientMutationId:"other",branchId:otherBranch}));
+ expect(await queue.getState(businessId,branchId)).toMatchObject({pending:2,blocked:1});
+ const result=await queue.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:{async push(request){
+  expect(request.mutations.map(m=>m.clientMutationId)).toEqual(["current"]);
+  return {events:[],mutationResults:[{clientMutationId:"current",status:"APPLIED",serverReceivedAt:"2026-12-01T00:00:00Z"}]};
+ }}});
+ expect(result).toMatchObject({applied:1,pending:1,blocked:1});
+ expect((await queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(["other"]);
+});
