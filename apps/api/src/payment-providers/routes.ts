@@ -3,6 +3,7 @@ import type {DatabasePool} from "../db.js";
 import {authenticateAccessToken,AuthError} from "../auth/security.js";
 import {requireBusinessRole,type BusinessRole} from "../auth/authorization.js";
 import {paymentGatewayOptions,savePreferredGateway} from "./service.js";
+import {getHostedPaymentEvidence} from "./live-monitor.js";
 import {listMerchantGatewayConnections,saveMerchantGatewayTestKey,
   revokeMerchantGatewayConnection} from "./connections.js";
 import {
@@ -26,6 +27,23 @@ const READ:readonly BusinessRole[]=[
 const MANAGE:readonly BusinessRole[]=["OWNER","ADMIN"];
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function registerPaymentProviderRoutes(app:FastifyInstance,pool:DatabasePool):void{
+  // Evidence only: never contact a gateway or enable payment collection.
+  app.get<{Params:{businessId:string};Querystring:{branchId?:string;limit?:string}}>(
+    "/v1/businesses/:businessId/payment-gateways/live-evidence",async(req,reply)=>{
+      reply.header("Cache-Control","private, no-store, max-age=0");
+      try{
+        const auth=await authenticateAccessToken(pool,req.headers.authorization);
+        const businessId=req.params.businessId,branchId=req.query.branchId;
+        if(!UUID.test(businessId)||typeof branchId!=="string"||!UUID.test(branchId))
+          throw new AuthError("Valid business and branch are required.",400,"HOSTED_EVIDENCE_SCOPE_INVALID");
+        const access=await requireBusinessRole(pool,auth,businessId,["OWNER","ADMIN","MANAGER","ACCOUNTANT"]);
+        const rawLimit=req.query.limit??"50";
+        if(!/^[1-9][0-9]{0,2}$/.test(rawLimit)||Number(rawLimit)>100)
+          throw new AuthError("Evidence page limit must be 1–100.",400,"HOSTED_EVIDENCE_LIMIT_INVALID");
+        return await getHostedPaymentEvidence(pool,{businessId,branchId,userId:auth.userId,membershipId:access.membershipId,role:access.role},Number(rawLimit));
+      }catch(error){return sendError(req,reply,error);}
+    });
+
   app.get<{Params:{businessId:string}}>(
     "/v1/businesses/:businessId/payment-gateways",async(req,reply)=>{
       try{
