@@ -20,7 +20,7 @@ function harness(){
 describe("Desktop durable queue workspace boundary",()=>{
  it("holds sign-out and bootstrap during sync and does not submit another branch",async()=>{
   const f=harness();await f.runtime.bootstrap();
-  for(const [id,scope] of [["current",branch],["other",other]] as const)await f.runtime.queue.enqueue({clientId:"device",clientMutationId:id,businessId:b,branchId:scope,mutationType:"SALE_CREATE",occurredAt:"2026-12-01T00:00:00Z",payload:{}});
+  for(const [id,scope] of [["current",branch],["other",other]] as const)await f.runtime.queue.enqueue({clientId:"device",capturedBy:{userId:user.id,role:member.role,staffId:member.staffId},clientMutationId:id,businessId:b,branchId:scope,mutationType:"SALE_CREATE",occurredAt:"2026-12-01T00:00:00Z",payload:{}});
   const review=await f.runtime.getQueueReview();
   expect(review.pending.map(m=>m.id)).toEqual(["current"]);expect(review.otherPending).toBe(1);
   const run=f.runtime.flush(true);await f.waiting;
