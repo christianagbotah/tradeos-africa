@@ -497,3 +497,33 @@ describe("Native merchant billing account scope",()=>{
   expect(seen.filter(p=>p.includes("/v1/billing/overview"))).toHaveLength(1);
  });
 });
+
+describe("Verified mobile receipt and commercial PDF delivery",()=>{
+ const business="11111111-1111-4111-8111-111111111111",branch="22222222-2222-4222-8222-222222222222",id="33333333-3333-4333-8333-333333333333";
+ const pdf="%PDF-1.4\n"+"x".repeat(120);
+ it("uses the authenticated scoped endpoint without redirects or automatic identity replay",async()=>{
+  let calls=0;
+  const {client,persistence}=harness((async(input,init)=>{
+   calls++;const url=new URL(String(input));
+   expect(url.pathname).toContain("/v1/sales/"+id+"/receipt.pdf");
+   expect(url.searchParams.get("businessId")).toBe(business);expect(url.searchParams.get("branchId")).toBe(branch);
+   expect(url.searchParams.get("paper")).toBe("58mm");expect(init?.redirect).toBe("error");expect(init?.cache).toBe("no-store");
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   return new Response(pdf,{headers:{"content-type":"application/pdf; charset=binary"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  expect(new TextDecoder().decode(await client.downloadDocumentPdf("receipt",business,branch,id,"58mm"))).toBe(pdf);
+  await expect(client.downloadDocumentPdf("receipt",business,"wrong",id,"A5")).rejects.toThrow(/invalid/i);
+  expect(calls).toBe(1);
+ });
+ it("refuses a changed session, invalid MIME, length and unauthorized response",async()=>{
+  for(const response of [()=>new Response(pdf,{headers:{"content-type":"application/pdf-html"}}),()=>new Response(pdf,{headers:{"content-type":"application/pdf","content-length":"6000001"}}),()=>new Response("%PDF-",{headers:{"content-type":"application/pdf"}}),()=>new Response("Unauthorized",{status:401})]){
+   const {client,persistence}=harness((async()=>response()) as typeof fetch);
+   await persistence.saveSession(oldSession);
+   await expect(client.downloadDocumentPdf("document",business,branch,id,"A5")).rejects.toThrow();
+  }
+  const f=harness((async()=>{await f.persistence.saveSession(newSession);return new Response(pdf,{headers:{"content-type":"application/pdf"}});}) as typeof fetch);
+  await f.persistence.saveSession(oldSession);
+  await expect(f.client.downloadDocumentPdf("document",business,branch,id,"A5")).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});

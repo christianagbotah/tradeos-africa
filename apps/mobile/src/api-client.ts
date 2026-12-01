@@ -1,3 +1,4 @@
+import {readVerifiedPdfBytes,validPdfScope} from "./pdf-delivery";
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
 import type { BusinessEntitlementOverview, MerchantBillingOverview, PurchaseReturnTotals, AccountObligationKind, AccountObligationOverview, InventoryIntelligenceReport, SyncReviewResponse, MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessReviewOutcome, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
@@ -703,19 +704,15 @@ export class MobileApiClient {
 
   async downloadDocumentPdf(kind:"receipt"|"document",businessId:string,branchId:string,id:string,paper:"A5"|"80mm"|"58mm"):Promise<Uint8Array>{
     if(!this.baseUrl.startsWith("https://"))throw new Error("PDF delivery requires HTTPS.");
+    if(!validPdfScope(kind,businessId,branchId,id,paper))throw new Error("Invalid PDF reference or paper size.");
     const path=(kind==="receipt"?"/v1/sales/"+encodeURIComponent(id)+"/receipt.pdf":"/v1/commercial-documents/"+encodeURIComponent(id)+"/pdf")+"?"+new URLSearchParams({businessId,branchId,paper}).toString();
     const session=await this.options.persistence.loadSession();
     if(!session)throw new SessionExpiredError();
     // Binary exports must never retry under a different account. A stale
     // session is refreshed through the ordinary workspace request path.
-    const response=await this.fetchAuthorized(path,{method:"GET"},session.accessToken);
+    const response=await this.fetchAuthorized(path,{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(response.status===401)throw new SessionExpiredError("Refresh the workspace before exporting a PDF.");
-    if(!response.ok)throw new Error("The server could not release a verified PDF.");
-    if(!response.headers.get("content-type")?.toLowerCase().startsWith("application/pdf"))throw new Error("The response is not a PDF.");
-    const length=Number(response.headers.get("content-length")??0);
-    if(length>6_000_000)throw new Error("PDF exceeds the supported size.");
-    const data=new Uint8Array(await response.arrayBuffer());
-    if(data.length<5||data.length>6_000_000||String.fromCharCode(...data.slice(0,5))!=="%PDF-")throw new Error("Invalid PDF response.");
+    const data=await readVerifiedPdfBytes(response);
     const active=await this.options.persistence.loadSession();
     if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError("Session changed during PDF export.");
     return data;
