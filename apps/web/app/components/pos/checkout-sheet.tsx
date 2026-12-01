@@ -11,6 +11,8 @@ import { receiptUrl } from "../../../lib/receipt-document";
 import { loadReceiptPaper,shareVerifiedReceiptPdf } from "../../../lib/receipt-pdf";
 import { notifyAction } from "../ui/action-feedback";
 import { buildSaleCreatePayload, type PaymentMethod } from "../../../lib/mutation-builders";
+import {cartStockError} from "../../../lib/pos-stock-guard";
+import {projectSellableItems,indexInventory,mapCatalogItem,mapInventoryItem,type SellableItem} from "../../../lib/catalog-read-model";
 import type { CartLine } from "./cart-panel";
 import type { VoicePayment,VoiceCheckoutSuggestion } from "../../../lib/voice-transaction-draft";
 import {evaluateVoicePaymentSuggestion} from "../../../lib/voice-payment-review";
@@ -34,6 +36,7 @@ import type { Customer } from "../workspace/workspace-provider";
 interface CheckoutSheetProps {
   open: boolean;
   lines: readonly CartLine[];
+  sellable:readonly SellableItem[];
   currencyCode: string;
   businessId: string;
   branchId: string;
@@ -76,6 +79,7 @@ interface SaleResult {
 export function CheckoutSheet({
   open,
   lines,
+  sellable,
   currencyCode,
   businessId,
   branchId,
@@ -178,10 +182,11 @@ export function CheckoutSheet({
     activeCustomer:Boolean(customer?.active),
     availableCreditMinor,
   });
-  const canQuickCash=quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
+  const stockError=cartStockError(lines,sellable);
+  const canQuickCash=!stockError&&quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
     !hubtelSelected&&paymentMethod==="CASH"&&!splitWithCredit&&!customer&&
     Number.isSafeInteger(totalMinor)&&totalMinor>=0;
-  const canCharge = quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
+  const canCharge = !stockError&&quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
     (!hubtelSelected||(online&&hubtelAvailable))&&
     splitValid&&creditReady&&(paymentMethod!=="CUSTOMER_CREDIT"||online)&&
     (paymentMethod!=="CASH" || (cashReceivedMinor!==null &&
@@ -323,6 +328,32 @@ export function CheckoutSheet({
     setError(null);
     try {
       const queue = getOfflineQueue();
+      const localError=cartStockError(lines,sellable);if(localError)throw Error(localError);
+      const original=queue.sessions.load();
+      const current=()=>{const active=queue.sessions.load();return !!original&&!!active&&active.businessId===businessId&&active.branchId===branchId&&active.clientId===original.clientId&&active.role===original.role&&active.staffId===original.staffId;};
+      if(!current())throw Error("Workspace changed. Review the original cart.");
+      if(lines.some(l=>l.sellable.trackStock)){
+       if(online){
+        const query=new URLSearchParams({businessId,branchId});
+        const [catalogResponse,stockResponse]=await Promise.all([
+          queue.authenticatedFetch("/v1/catalog/items?"+new URLSearchParams({businessId}),{cache:"no-store",redirect:"error"}),
+          queue.authenticatedFetch("/v1/inventory?"+query,{cache:"no-store",redirect:"error"})
+        ]);
+        if(!current()||!catalogResponse.ok||!stockResponse.ok)throw Error("Current stock cannot be verified. Refresh before selling.");
+        const catalogData=await catalogResponse.json(),stockData=await stockResponse.json();
+        if(!Array.isArray(catalogData?.items)||!Array.isArray(stockData?.items))throw Error("Current stock evidence is incomplete.");
+        const fresh=projectSellableItems(catalogData.items.map(mapCatalogItem),indexInventory(stockData.items.map(mapInventoryItem)));
+        const error=cartStockError(lines,fresh);if(error)throw Error(error);
+       }
+       const ids=new Set(lines.filter(l=>l.sellable.trackStock).map(l=>l.sellable.itemId));
+       const snapshot=await queue.getSnapshot(businessId);
+       if([...snapshot.pending,...snapshot.failed.map(f=>f.mutation)].some(m=>{
+        if(m.businessId!==businessId||m.branchId!==branchId||m.mutationType!=="SALE_CREATE")return false;
+        const prior=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;
+        return !Array.isArray(prior)||prior.some(l=>!!l.itemId&&ids.has(l.itemId));
+       }))throw Error("An earlier sale of this product is awaiting sync or review. Resolve it before selling more.");
+      }
+      if(!current())throw Error("Workspace changed. Review the original cart.");
       // Canonical SALE_CREATE contract: identifiers + unit choice + quantity
       // only. The server resolves the current price, tax, stock and posting.
       const payload = buildSaleCreatePayload({
@@ -629,7 +660,7 @@ export function CheckoutSheet({
                     Offline: save this sale on this device first. The server will verify pricing,
                     stock and accounting on sync. Keep the device until it has synced.</p>:null}
                   {error?<div className="tos-banner tos-banner--danger" role="alert">
-                    {error}</div>:null}
+                    {error??stockError}</div>:null}
                   <button type="button" disabled={!canQuickCash||busy}
                     onClick={()=>void handleCharge(true)}
                     style={{minHeight:62,fontSize:19,fontWeight:900,border:0,
@@ -904,7 +935,7 @@ export function CheckoutSheet({
                 </>
               ) : null}
 
-              {error ? (
+              {(error??stockError) ? (
                 <div className="tos-banner tos-banner--danger" role="alert">
                   <span className="tos-banner__title">{error}</span>
                 </div>
