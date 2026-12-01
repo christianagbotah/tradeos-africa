@@ -1,3 +1,4 @@
+import {parsePosElectronicReadiness,parsePosHostedCheckout,collectiblePosSale,type PosElectronicReadiness} from "./pos-electronic-payment";
 import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 import {readVerifiedPdfBytes,validPdfScope} from "./pdf-delivery";
@@ -361,6 +362,24 @@ export class MobileApiClient {
     return this.authorizedJson<MobileBusinessContext>(`/v1/businesses/${encodeURIComponent(businessId)}/context`, { method: "GET" });
   }
 
+  async getPosElectronicReadiness(userId:string,businessId:string,currencyCode:string):Promise<PosElectronicReadiness>{
+    return parsePosElectronicReadiness(await this.customerScopedJson<unknown>(userId,"/v1/payments/hubtel/readiness?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store",redirect:"error"}),businessId,currencyCode);
+  }
+  async preparePosElectronicCheckout(actor:{userId:string;businessId:string;branchId:string},saleId:string,amountMinor:number,clientRequestId:string):Promise<string>{
+    const path="/v1/sales/"+encodeURIComponent(saleId),query="?"+new URLSearchParams({businessId:actor.businessId});
+    const raw=await this.customerScopedJson<{sale:MobileSaleDetail}>(actor.userId,path+query,{method:"GET",cache:"no-store",redirect:"error"});
+    if(!collectiblePosSale(raw.sale,actor.businessId,actor.branchId,saleId,amountMinor))throw Error("Original pending payment is not available for this branch.");
+    const checkout=await this.customerScopedJson<unknown>(actor.userId,path+"/hubtel/checkout",{method:"POST",redirect:"error",body:JSON.stringify({businessId:actor.businessId,clientRequestId})});
+    return parsePosHostedCheckout(checkout,saleId,amountMinor);
+  }
+  async verifyPosElectronicPayment(actor:{userId:string;businessId:string;branchId:string},saleId:string,amountMinor:number):Promise<"PAID"|"UNPAID"|"REFUND_REVIEW">{
+    const path="/v1/sales/"+encodeURIComponent(saleId);
+    const current=await this.customerScopedJson<{sale:MobileSaleDetail}>(actor.userId,path+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET",cache:"no-store",redirect:"error"});
+    if(!collectiblePosSale(current.sale,actor.businessId,actor.branchId,saleId,amountMinor))throw Error("Reload the original sale before checking payment.");
+    const raw=await this.customerScopedJson<{result:{saleId:string;state:"PAID"|"UNPAID"|"REFUND_REVIEW"}}>(actor.userId,path+"/hubtel/verify",{method:"POST",redirect:"error",body:JSON.stringify({businessId:actor.businessId})});
+    if(raw.result?.saleId!==saleId||!["PAID","UNPAID","REFUND_REVIEW"].includes(raw.result.state))throw Error("Provider verification could not be confirmed.");
+    return raw.result.state;
+  }
   getPosPriceQuote(userId:string,businessId:string,branchId:string,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
     return this.customerScopedJson(userId,"/v1/pricing/quote",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify({businessId,branchId,customerId:null,lines})});
   }

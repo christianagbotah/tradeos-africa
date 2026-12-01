@@ -1,7 +1,7 @@
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
 import type { MobileCatalogItem, MobileInventoryItem } from "./api-client";
 
-export type MobileImmediatePaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER";
+export type MobileImmediatePaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER" | "ELECTRONIC";
 
 export type MobileSellableItem = {
   key: string;
@@ -31,7 +31,7 @@ export type MobileSaleMutationInput = {
   cart: readonly MobileCartLine[];
 };
 
-const immediatePayments = new Set<MobileImmediatePaymentMethod>(["CASH", "MOMO", "CARD", "BANK", "OTHER"]);
+const immediatePayments = new Set<MobileImmediatePaymentMethod>(["CASH", "MOMO", "CARD", "BANK", "OTHER","ELECTRONIC"]);
 
 /** Inventory availability is a last-known stock-unit hint, not a stock
  * reservation or an authorization to post a sale. Old API responses without
@@ -165,7 +165,8 @@ export function validMobileCartPreview(cart:readonly MobileCartLine[]):boolean{
 export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutation & {
   payload: {
     currencyCode: string;
-    paymentMethod: MobileImmediatePaymentMethod;
+    paymentMethod: Exclude<MobileImmediatePaymentMethod,"ELECTRONIC">;
+    paymentProvider?:"HUBTEL";
     lines: Array<{ itemId: string; saleUnitCode: string; quantity: number;expectedUnitPriceMinor:number }>;
   };
 } {
@@ -188,7 +189,8 @@ export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutatio
     occurredAt: input.occurredAt,
     payload: {
       currencyCode: input.currencyCode.toUpperCase(),
-      paymentMethod: input.paymentMethod,
+      paymentMethod: input.paymentMethod==="ELECTRONIC"?"MOMO":input.paymentMethod,
+      ...(input.paymentMethod==="ELECTRONIC"?{paymentProvider:"HUBTEL" as const}:{}),
       lines: input.cart.map((line) => ({
         itemId: line.itemId,
         saleUnitCode: line.unitCode,

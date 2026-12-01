@@ -323,3 +323,10 @@ it("blocks zero, unknown and over-limit stock before a sale enters the queue",()
  expect(()=>setCartQuantity(combined,largeBag!.key,9)).toThrow(/only 28/);
  expect(cartStockError(cart,[{...bag!,availableStock:2}])).toMatch(/only 2/);
 });
+
+it("distinguishes direct MoMo from provider-initiated electronic collection",()=>{
+ const cart=addCartItem([],projectSellableItems(catalog,inventory)[0]!);
+ const base={clientId:"device",clientMutationId:"original",businessId:"business",branchId:"branch",currencyCode:"GHS",occurredAt:"2026-12-01T00:00:00Z",cart};
+ expect(buildSaleMutation({...base,paymentMethod:"MOMO"}).payload).not.toHaveProperty("paymentProvider");
+ expect(buildSaleMutation({...base,paymentMethod:"ELECTRONIC"}).payload).toMatchObject({paymentMethod:"MOMO",paymentProvider:"HUBTEL"});
+});

@@ -2,7 +2,7 @@ import {mobileCheckoutQuoteReady} from "./src/mobile-price-review";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NetInfo from "@react-native-community/netinfo";
 import * as Crypto from "expo-crypto";
-import { Platform, StatusBar, View } from "react-native";
+import { Linking, Platform, StatusBar, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from "react-native-safe-area-context";
 import { AndroidUpdatePanel } from "./src/components/AndroidUpdatePanel";
 import { WorkspaceHeader } from "./src/components/WorkspaceHeader";
@@ -134,7 +134,18 @@ function MobileWorkspace() {
       const operation=model.checkout();setSnapshot(model.snapshot);
       const next=await operation;setSnapshot(next);
       if(next.phase==="READY"){
-        setFeedback(saleActionFeedback(next.saleNotice,next.error,quickServe));
+        const electronic=next.saleNotice?.pendingElectronicSale,ready=next.bootstrap;
+        if(electronic&&ready?.status==="READY"){
+          const actor={userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id};
+          try{
+            const url=await api.preparePosElectronicCheckout(actor,electronic.saleId,electronic.totalMinor,Crypto.randomUUID());
+            const current=model.snapshot.bootstrap;
+            if(current?.status!=="READY"||current.user.id!==actor.userId||current.business.id!==actor.businessId||current.branch.id!==actor.branchId)throw Error("Workspace changed.");
+            await Linking.openURL(url);
+            setFeedback({tone:"info",title:"Awaiting electronic payment",message:"Customer approval and server verification are required. Open Sales to check this original payment."});
+            setScreen("sales");
+          }catch{setFeedback({tone:"warning",title:"Payment not completed",message:"The original sale is awaiting payment. Resume it from Sales; do not create another sale."});setScreen("sales");}
+        }else setFeedback(saleActionFeedback(next.saleNotice,next.error,quickServe));
         if(next.saleNotice?.tone==="success"&&next.online===true)void refreshCommerce();
       }
     }finally{checkoutLock.current=false;}
@@ -287,6 +298,7 @@ function MobileWorkspace() {
                 <PosScreen
                   receiptApi={api}
                   pricingApi={api}
+                  paymentApi={api}
                   onApplyPriceReview={(key,quote)=>setSnapshot(model.applyPosPriceReview(key,quote))}
                   snapshot={snapshot}
                   search={search}

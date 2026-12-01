@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -27,9 +27,7 @@ import { commerceFreshness, formatMoney, formatQuantity } from "../lib/format";
 const PAYMENT_METHODS: ReadonlyArray<{ value: MobileImmediatePaymentMethod; label: string }> = [
   { value: "CASH", label: "Cash" },
   { value: "MOMO", label: "MoMo" },
-  { value: "CARD", label: "Card" },
-  { value: "BANK", label: "Bank" },
-  { value: "OTHER", label: "Other" },
+  { value: "ELECTRONIC", label: "Electronic" },
 ];
 
 const SALE_ROLES = new Set(["OWNER", "ADMIN", "MANAGER", "CASHIER", "POS_ATTENDANT", "SALES", "STAFF"]);
@@ -38,6 +36,7 @@ export type PosScreenProps = {
   snapshot: MobileAppSnapshot;
   receiptApi?:Pick<MobileApiClient,"downloadDocumentPdf">;
   pricingApi?:Pick<MobileApiClient,"getPosPriceQuote">;
+  paymentApi?:Pick<MobileApiClient,"getPosElectronicReadiness">;
   onApplyPriceReview:(key:string,quote:unknown)=>void;
   search: string;
   onSearch: (value: string) => void;
@@ -53,7 +52,7 @@ export type PosScreenProps = {
 
 export function PosScreen({
   snapshot,
-  receiptApi,pricingApi,onApplyPriceReview,
+  receiptApi,pricingApi,paymentApi,onApplyPriceReview,
   search,
   onSearch,
   onRefresh,
@@ -77,6 +76,14 @@ export function PosScreen({
   useEffect(() => {
     if (attendantOnly && snapshot.paymentMethod !== "CASH") onPayment("CASH");
   }, [attendantOnly, snapshot.paymentMethod, onPayment]);
+  const [provider,setProvider]=useState<{key:string;provider:string;enabled:boolean}|null>(null);
+  const paymentScope=snapshot.bootstrap?.status==="READY"?JSON.stringify([snapshot.bootstrap.user.id,snapshot.bootstrap.business.id,snapshot.bootstrap.branch.id,snapshot.bootstrap.business.currencyCode]):"";
+  useEffect(()=>{
+    const ready=snapshot.bootstrap;let active=true;setProvider(null);
+    if(ready?.status==="READY"&&snapshot.online===true&&!attendantOnly&&paymentApi)void paymentApi.getPosElectronicReadiness(ready.user.id,ready.business.id,ready.business.currencyCode).then(r=>{if(active)setProvider({key:paymentScope,...r});}).catch(()=>{if(active)setProvider(null);});
+    return()=>{active=false;};
+  },[paymentApi,paymentScope,snapshot.online,attendantOnly]);
+  const providerReady=provider?.key===paymentScope&&provider.enabled;
   const priceKey=mobilePriceReviewKey(snapshot);
   const [quoteRetry,setQuoteRetry]=useState(0);
   const [quote,setQuote]=useState<{key:string;attempt:number;raw:unknown;review:NonNullable<ReturnType<typeof verifyMobileQuote>>}|null>(null);
@@ -325,6 +332,8 @@ export function PosScreen({
           })}
         </View>
 
+        {snapshot.paymentMethod==="MOMO"?<Banner tone="info" title="Direct MoMo" message="The customer pays directly to your business MoMo wallet. Confirm the money is received before recording this sale."/>:null}
+        {snapshot.paymentMethod==="ELECTRONIC"?<Banner tone={providerReady?"info":"warning"} title="Electronic payment" message={providerReady?"Hubtel will collect the customer’s phone number and network on its secure payment page. The customer approves on their phone. The sale stays unpaid until verified.":(provider?.key===paymentScope?provider.provider:"The selected provider")+" is not ready for live collection. Configure it in Payment & SMS integrations, or choose Cash or MoMo."}/>:null}
         {!canSell ? (
           <Banner
             tone="warning"
@@ -340,12 +349,16 @@ export function PosScreen({
         <Button
           variant="gold"
           fullWidth
-          disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady}
+          disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady||(snapshot.paymentMethod==="ELECTRONIC"&&!providerReady)}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Charge sale"
-          onPress={()=>onCheckout(quickServe,priceKey,activeQuote?.raw)}
+          onPress={()=>{
+            const submit=()=>onCheckout(quickServe,priceKey,activeQuote?.raw);
+            if(snapshot.paymentMethod==="MOMO")Alert.alert("Confirm MoMo received","Confirm the customer’s transfer of "+formatMoney(total,currencyCode)+" is in your business MoMo wallet.",[{text:"Cancel",style:"cancel"},{text:"Money received",onPress:submit}]);
+            else submit();
+          }}
         >
-          {snapshot.checkoutBusy ? "Saving sale…" : snapshot.syncing ? "Synchronizing…" : `Charge · ${formatMoney(total, currencyCode)}`}
+          {snapshot.checkoutBusy ? "Saving sale…" : snapshot.syncing ? "Synchronizing…" : snapshot.paymentMethod==="ELECTRONIC"?`Open payment · ${formatMoney(total,currencyCode)}`:snapshot.paymentMethod==="MOMO"?`Record MoMo · ${formatMoney(total,currencyCode)}`:`Charge · ${formatMoney(total, currencyCode)}`}
         </Button>
 
         <Text style={styles.checkoutHint}>

@@ -138,10 +138,31 @@ function verifiedCustomerPayment(m:QueuedMutation,result:unknown):CompletedCusto
  return {paymentId:payment.paymentId,customerId:payment.customerId,amountMinor:payment.amountMinor,balanceMinor:payment.balanceMinor};
 }
 
+function electronicSale(m:QueuedMutation){return m.mutationType==="SALE_CREATE"&&!!m.payload&&typeof m.payload==="object"&&(m.payload as Record<string,unknown>).paymentProvider==="HUBTEL";}
+function verifiedElectronicSale(m:QueuedMutation,result:unknown):{saleId:string;totalMinor:number;status:"AWAITING_PAYMENT"|"COMPLETED"}|undefined{
+ if(!electronicSale(m)||!result||typeof result!=="object")return undefined;
+ const r=result as Record<string,unknown>;
+ if(typeof r.saleId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(r.saleId)||typeof r.totalMinor!=="number"||!Number.isSafeInteger(r.totalMinor)||r.totalMinor<=0||(r.status!=="AWAITING_PAYMENT"&&r.status!=="COMPLETED"))return undefined;
+ const payload=m.payload as {lines?:Array<{quantity?:unknown;expectedUnitPriceMinor?:unknown}>};
+ // This enhanced native channel always supplies a reviewed price expectation.
+ if(!Array.isArray(payload.lines)||!payload.lines.length)return undefined;
+ let total=0;
+ for(const l of payload.lines){
+  if(typeof l.quantity!=="number"||!Number.isFinite(l.quantity)||l.quantity<=0||typeof l.expectedUnitPriceMinor!=="number"||!Number.isSafeInteger(l.expectedUnitPriceMinor)||l.expectedUnitPriceMinor<0)return undefined;
+  const line=Math.round(l.quantity*l.expectedUnitPriceMinor);
+  if(!Number.isSafeInteger(line)||!Number.isSafeInteger(total+line))return undefined;
+  total+=line;
+ }
+ if(total!==r.totalMinor)return undefined;
+ return {saleId:r.saleId,totalMinor:r.totalMinor,status:r.status};
+}
 export class OfflineMutationQueue {
   // Bounded process-local evidence, recorded only after the APPLIED result
   // and durable queue write. Absence from pending is not proof of posting.
-  private readonly acknowledged=new Map<string,{businessId:string;branchId:string|undefined;completedSaleId?:string;completedSaleTotalMinor?:number;customerPayment?:CompletedCustomerPayment}>();
+  private readonly acknowledged=new Map<string,{businessId:string;branchId:string|undefined;completedSaleId?:string;completedSaleTotalMinor?:number;customerPayment?:CompletedCustomerPayment;electronic?:{saleId:string;totalMinor:number;status:"AWAITING_PAYMENT"|"COMPLETED"}}>();
+  getElectronicSale(id:string,businessId:string,branchId:string|undefined){
+    const e=this.acknowledged.get(id);return e?.businessId===businessId&&e.branchId===branchId&&e.electronic?{...e.electronic}:undefined;
+  }
   getCompletedCustomerPayment(id:string,businessId:string,branchId:string|undefined):CompletedCustomerPayment|undefined{
     const evidence=this.acknowledged.get(id);
     return evidence?.businessId===businessId&&evidence.branchId===branchId&&evidence.customerPayment?{...evidence.customerPayment}:undefined;
@@ -263,7 +284,7 @@ export class OfflineMutationQueue {
           nextPending.push(mutation);
           received += 1;
         } else if (result.status === "APPLIED") {
-          if(mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!verifiedCustomerPayment(mutation,result.result)){
+          if((mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!verifiedCustomerPayment(mutation,result.result))||(electronicSale(mutation)&&!verifiedElectronicSale(mutation,result.result))){
             // The original ID must survive missing or inconsistent evidence.
             // Retrying this same ID is safe; issuing a replacement is not.
             nextPending.push(mutation);received+=1;continue;
@@ -287,8 +308,10 @@ export class OfflineMutationQueue {
         const completedSaleTotalMinor=completedSaleId&&typeof sale?.totalMinor==="number"&&
           Number.isSafeInteger(sale.totalMinor)&&sale.totalMinor>=0?sale.totalMinor:undefined;
         const customerPayment=verifiedCustomerPayment(m,result);
+        const electronic=verifiedElectronicSale(m,result);
         this.acknowledged.set(m.clientMutationId,{businessId:m.businessId,branchId:m.branchId,
           ...(customerPayment?{customerPayment}:{}),
+          ...(electronic?{electronic}:{}),
           ...(completedSaleId?{completedSaleId}:{}),
           ...(completedSaleTotalMinor!==undefined?{completedSaleTotalMinor}:{})});
       }
