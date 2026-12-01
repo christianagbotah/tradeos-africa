@@ -1,3 +1,4 @@
+import {parsePurchaseOrders,parsePurchaseOrder,type OrderSummary,type PurchaseOrder} from "./purchase-order-directory.js";
 import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
 import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
@@ -502,6 +503,14 @@ export class DesktopApiClient {
   }
   getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
     return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
+  }
+  async getPurchaseOrders(actor:CustomerActor,scope:DocumentScope):Promise<OrderSummary[]>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase order scope.");
+    return parsePurchaseOrders(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,limit:"100"}),{method:"GET"}),scope);
+  }
+  async getPurchaseOrder(actor:CustomerActor,scope:DocumentScope,id:string):Promise<PurchaseOrder>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid purchase order scope.");
+    return parsePurchaseOrder(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId}),{method:"GET"}),scope,id);
   }
   async getCommercialDocuments(actor:CustomerActor,scope:DocumentScope):Promise<DocumentSummary[]>{
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid document scope.");

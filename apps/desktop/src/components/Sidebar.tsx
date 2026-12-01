@@ -39,6 +39,7 @@ const NAV_GROUPS: ReadonlyArray<{ label: string; items: NavItem[] }> = [
       { id: "inventory", label: "Inventory", icon: IconPackage, kbd: "G I" },
       { id: "customers", label: "Customers", icon: IconUsers, kbd: "G C" },
       { id: "documents", label: "Quotes & proformas", icon: IconReceipt, kbd: "G Q" },
+      { id: "procurement", label: "Purchase orders", icon: IconPackage, kbd: "G O" },
       { id: "reports", label: "Reports", icon: IconChart, kbd: "G R" },
       {id:"sync",label:"Sync & review",icon:IconRefresh,kbd:"G Y"},
     ],
