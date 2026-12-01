@@ -3,6 +3,7 @@ import type {FinancialSummaryReport} from "@tradeos/contracts";
 import type {DesktopReadyState,DesktopRuntime} from "../lib/desktop-runtime.js";
 import type {ScreenId} from "../lib/types.js";
 import {canReadDesktopReports,canReadAllBranches,financialRanges,verifiedFinancialView,type FinancialRange} from "../lib/financial-view.js";
+import {ReportCsvButton} from "./ReportCsvButton.js";
 import {CreditForecastPanel} from "./CreditForecastPanel.js";
 import {fmtMoneyMinor} from "../lib/format.js";
 import {StatCard} from "../components/StatCard.js";
@@ -39,6 +40,7 @@ export function FinancialView({runtime,ready,online,dashboard,onNavigate}:{runti
    {!dashboard&&<div className="dsk-cmdbar">{(["financial","credit","forecast"] as const).map(t=><button type="button" key={t} className="dsk-btn dsk-btn--outline" aria-pressed={tab===t} onClick={()=>setTab(t)}>{t==="financial"?"Financial summary":t==="credit"?"Credit aging":"Cash forecast"}</button>)}</div>}
    {!dashboard&&<div className="dsk-cmdbar">{tab==="financial"&&<label>Period <select aria-label="Report period" value={range} onChange={e=>{const value=financialRanges.find(x=>x[0]===e.target.value);if(value)setRange(value[0]);}}>{financialRanges.map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>}{allAllowed&&<label>Scope <select aria-label="Report branch scope" value={all?"all":"branch"} onChange={e=>setAll(e.target.value==="all")}><option value="branch">Current branch</option><option value="all">All branches</option></select></label>}</div>}
    {tab!=="financial"?<CreditForecastPanel key={actorKey+":"+scope+":"+tab+":"+revision} runtime={runtime} ready={ready} scope={scope} kind={tab}/>:failure===key?<p role="alert">Could not verify the financial report. Refresh to try again.</p>:!report?<p role="status">Loading verified report…</p>:<>
+    {!dashboard&&<ReportCsvButton report={report} runtime={runtime} ready={ready} scope={scope}/>}
     <p className="dsk-text-muted">Period: {formatDate(report.period.from,report.period.timezone)} – {formatDate(report.period.to,report.period.timezone)} · {report.period.timezone}</p>
     <div className="dsk-statgrid">
      <StatCard label="Net revenue" value={fmtMoneyMinor(report.flow.netRevenueMinor,currency)} icon={<IconTrendUp/>} tone="positive" hint="After recorded returns, tax separate"/>
