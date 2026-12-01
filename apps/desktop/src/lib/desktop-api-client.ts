@@ -24,7 +24,7 @@ import type {
   SyncPushRequest,
   SyncResponse,
 } from "@tradeos/client-core/sync-runtime";
-import type {FinancialSummaryReport} from "@tradeos/contracts";
+import type {FinancialSummaryReport,CreditAgingReport,CashForecastResponse} from "@tradeos/contracts";
 import type {CustomerActor,CustomerContact,CustomerRecord,CustomerDetail} from "./customer-directory.js";
 import type { SessionStore, SessionTokens } from "./session-store.js";
 
@@ -510,7 +510,16 @@ export class DesktopApiClient {
     return this.authorizedJson("/v1/pricing/quote",{method:"POST",cache:"no-store",body:JSON.stringify({businessId,branchId,customerId,lines})});
   }
 
-  async getFinancialReport(userId:string,businessId:string,branchId:string|null,role:string,range:string):Promise<FinancialSummaryReport>{
+  getFinancialReport(userId:string,businessId:string,branchId:string|null,role:string,range:string):Promise<FinancialSummaryReport>{
+    return this.scopedReport(userId,businessId,branchId,role,"financial-summary",{range});
+  }
+  getCreditAging(userId:string,businessId:string,branchId:string|null,role:string):Promise<CreditAgingReport>{
+    return this.scopedReport(userId,businessId,branchId,role,"credit-aging",{});
+  }
+  getCashForecast(userId:string,businessId:string,branchId:string|null,role:string,days:7|14|30):Promise<CashForecastResponse>{
+    return this.scopedReport(userId,businessId,branchId,role,"cash-forecast",{days:String(days)});
+  }
+  private async scopedReport<T>(userId:string,businessId:string,branchId:string|null,role:string,endpoint:"financial-summary"|"credit-aging"|"cash-forecast",params:Record<string,string>):Promise<T>{
     const session=await this.options.sessionStore.getTokens();
     if(!session)throw new NoSessionError();
     const unchanged=async()=>{
@@ -522,9 +531,9 @@ export class DesktopApiClient {
     const me=await readJson<DesktopMe>(identity);
     if(me.user?.id!==userId||!me.memberships?.some(m=>m.businessId===businessId&&m.role===role))throw new SessionExpiredError();
     await unchanged();
-    const response=await this.fetchAuthorized("/v1/reports/financial-summary?"+new URLSearchParams({businessId,...(branchId?{branchId}:{}),range}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    const response=await this.fetchAuthorized("/v1/reports/"+endpoint+"?"+new URLSearchParams({businessId,...(branchId?{branchId}:{}),...params}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(response.status===401)throw new SessionExpiredError();
-    const payload=await readJson<FinancialSummaryReport&ApiErrorPayload>(response);
+    const payload=await readJson<T&ApiErrorPayload>(response);
     await unchanged();
     if(!response.ok)throw apiError(response.status,payload);
     return payload;

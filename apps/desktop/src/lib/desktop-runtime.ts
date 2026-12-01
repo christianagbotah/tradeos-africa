@@ -62,6 +62,8 @@ type RuntimeApi = Pick<
   | "getDashboardKpis"
   | "getReportSummary"
   | "getFinancialReport"
+  | "getCreditAging"
+  | "getCashForecast"
   | "getActivityFeed"
   | "push"
   | "pushForWorkspace"
