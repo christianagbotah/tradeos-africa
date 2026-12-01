@@ -1,0 +1,3 @@
+# Exact integrated POS and desktop candidate compatibility review
+
+The candidate is `487ac79196993e27c80a2050a6ec95957b080cf8`. Its 82 migration blob identities match the prior reviewed procurement candidate exactly. Re-run the existing review-only hosted synthetic previous-source compatibility workflow against the exact integrated candidate. It validates the original previous API against schema boundaries 60, 81 and 82, original locked dependencies, and ledger immutability. This is a source compatibility test, not a production restore or release admission. No live data or provider calls, no VPS build, no activation.
