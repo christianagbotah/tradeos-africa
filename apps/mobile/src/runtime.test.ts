@@ -393,6 +393,8 @@ describe("native POS attendant owned cash shift",()=>{
     const api=new FakeApi();
     api.me={...me,memberships:[{...membership("attendant",business1,"Ama Shop"),
       role:"POS_ATTENDANT",staffId:"own-staff"}]};
+    const current=api.contexts.get(business1)!;
+    api.contexts.set(business1,{...current,membership:{role:"POS_ATTENDANT",staffId:"own-staff"}});
     return api;
   }
   it("persists opening cash in the native queue and requires server APPLIED acknowledgement",async()=>{
@@ -556,4 +558,14 @@ it("flushes only the current branch and blocks identity transitions during synch
  expect(await runtime.getCurrentBranchPendingCount()).toBe(0);
  await runtime.switchWorkspace(business1,staleBranch);
  expect((await runtime.queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(["second"]);
+});
+
+it("fails closed if a business context no longer matches the verified membership",async()=>{
+ const {runtime,persistence,api}=createHarness();
+ await persistence.saveSession(session);await runtime.bootstrap();
+ const current=api.contexts.get(business1)!;
+ api.contexts.set(business1,{...current,membership:{role:"CASHIER",staffId:"another-staff"}});
+ await expect(runtime.bootstrap()).rejects.toThrow(/membership or session changed/i);
+ expect(runtime.getCurrentReadyState()).toBeNull();
+ expect(api.pushes).toHaveLength(0);
 });
