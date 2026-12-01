@@ -80,7 +80,7 @@ CREATE TABLE hosted_gateway_live_attempts (
   FOREIGN KEY(business_id,clearing_account_id) REFERENCES money_accounts(business_id,id),
   CHECK(checkout_url IS NULL OR length(checkout_url) BETWEEN 10 AND 2048),
   CHECK(state<>'READY' OR checkout_url IS NOT NULL),
-  CHECK((state='RECONCILED')=(provider_transaction_id IS NOT NULL AND verified_at IS NOT NULL))
+  CHECK((state='RECONCILED' AND provider_transaction_id IS NOT NULL AND verified_at IS NOT NULL) OR (state<>'RECONCILED' AND provider_transaction_id IS NULL AND verified_at IS NULL))
 );
 CREATE UNIQUE INDEX hosted_live_unique_provider_transaction ON hosted_gateway_live_attempts(provider_code,provider_transaction_id) WHERE provider_transaction_id IS NOT NULL;
 CREATE INDEX hosted_live_pending_monitor ON hosted_gateway_live_attempts(business_id,branch_id,state,updated_at);
