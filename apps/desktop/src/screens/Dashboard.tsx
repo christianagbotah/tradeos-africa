@@ -10,7 +10,7 @@
  *   - READY: loads KPIs + activity from the API; on failure renders an
  *     AccessState ("api-unavailable").
  */
-import { useEffect, useState } from "react";
+import {FinancialView} from "./FinancialView.js";
 import type { ScreenId } from "../lib/types.js";
 import type { DesktopRuntime, DesktopReadyState } from "../lib/desktop-runtime.js";
 import {
@@ -58,70 +58,10 @@ const ACTIVITY_ICON = {
   return: IconUndo,
 } as const;
 
-export function Dashboard({ runtime, ready, online, demoMode, onSignIn, onNavigate }: DashboardProps) {
-  const [kpis, setKpis] = useState<DesktopDashboardKpis | null>(null);
-  const [activity, setActivity] = useState<readonly DesktopActivityItem[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (demoMode || !runtime || !ready) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    Promise.all([
-      runtime ? fetchDashboardKpis(runtime, ready) : Promise.resolve(null),
-      runtime ? fetchActivityFeed(runtime, ready) : Promise.resolve([]),
-    ])
-      .then(([k, a]) => {
-        if (cancelled) return;
-        if (k) setKpis(k);
-        setActivity(a);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [demoMode, runtime, ready, online]);
-
-  if (demoMode) {
-    return <DashboardBody demoMode kpis={SAMPLE_DASHBOARD_KPIS} activity={SAMPLE_ACTIVITY} onNavigate={onNavigate} />;
-  }
-  if (!ready || !runtime) {
-    return <AccessState kind="sign-in-required" onSignIn={onSignIn} />;
-  }
-  if (loading && !kpis) {
-    return (
-      <div className="dsk-screen">
-        <div className="dsk-empty" style={{ minHeight: "320px" }}>
-          <div className="dsk-empty__title">Loading dashboard\u2026</div>
-        </div>
-      </div>
-    );
-  }
-  if (error && !kpis) {
-    return (
-      <AccessState
-        kind="api-unavailable"
-        detail={error}
-        onRetry={() => {
-          setError(null);
-          // Trigger a re-load by toggling state (cheap & local).
-          setKpis(null);
-        }}
-      />
-    );
-  }
-  if (!kpis) {
-    return <AccessState kind="api-unavailable" onSignIn={onSignIn} />;
-  }
-  return <DashboardBody kpis={kpis} activity={activity} onNavigate={onNavigate} />;
+export function Dashboard({runtime,ready,online,demoMode,onSignIn,onNavigate}:DashboardProps){
+ if(demoMode)return <DashboardBody demoMode kpis={SAMPLE_DASHBOARD_KPIS} activity={SAMPLE_ACTIVITY} onNavigate={onNavigate}/>;
+ if(!runtime||!ready)return <AccessState kind="sign-in-required" onSignIn={onSignIn}/>;
+ return <FinancialView key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} runtime={runtime} ready={ready} online={online} dashboard onNavigate={onNavigate}/>;
 }
 
 function DashboardBody({
@@ -314,18 +254,3 @@ function DashboardBody({
 // Live data fetch helpers. These call the DesktopApiClient directly (the
 // runtime does not own dashboard data; only commerce + queue state).
 // ---------------------------------------------------------------------------
-
-async function fetchDashboardKpis(
-  runtime: DesktopRuntime,
-  ready: DesktopReadyState,
-): Promise<DesktopDashboardKpis> {
-  return runtime.api.getDashboardKpis(ready.membership.businessId, ready.branch.id);
-}
-
-async function fetchActivityFeed(
-  runtime: DesktopRuntime,
-  ready: DesktopReadyState,
-): Promise<readonly DesktopActivityItem[]> {
-  const res = await runtime.api.getActivityFeed(ready.membership.businessId, ready.branch.id);
-  return res.items;
-}

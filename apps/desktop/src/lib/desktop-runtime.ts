@@ -54,6 +54,7 @@ type RuntimeApi = Pick<
   | "downloadReceiptPdf"
   | "getDashboardKpis"
   | "getReportSummary"
+  | "getFinancialReport"
   | "getActivityFeed"
   | "push"
   | "logout"

@@ -24,6 +24,7 @@ import type {
   SyncPushRequest,
   SyncResponse,
 } from "@tradeos/client-core/sync-runtime";
+import type {FinancialSummaryReport} from "@tradeos/contracts";
 import type { SessionStore, SessionTokens } from "./session-store.js";
 
 // ---------------------------------------------------------------------------
@@ -469,6 +470,26 @@ export class DesktopApiClient {
 
   getSaleQuote(businessId:string,branchId:string,customerId:string|null,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
     return this.authorizedJson("/v1/pricing/quote",{method:"POST",cache:"no-store",body:JSON.stringify({businessId,branchId,customerId,lines})});
+  }
+
+  async getFinancialReport(userId:string,businessId:string,branchId:string|null,role:string,range:string):Promise<FinancialSummaryReport>{
+    const session=await this.options.sessionStore.getTokens();
+    if(!session)throw new NoSessionError();
+    const unchanged=async()=>{
+      const current=await this.options.sessionStore.getTokens();
+      if(!current||current.accessToken!==session.accessToken||current.refreshToken!==session.refreshToken)throw new SessionExpiredError();
+    };
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==userId||!me.memberships?.some(m=>m.businessId===businessId&&m.role===role))throw new SessionExpiredError();
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/reports/financial-summary?"+new URLSearchParams({businessId,...(branchId?{branchId}:{}),range}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const payload=await readJson<FinancialSummaryReport&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
   }
 
   getDashboardKpis(businessId: string, branchId: string): Promise<DesktopDashboardKpis> {
