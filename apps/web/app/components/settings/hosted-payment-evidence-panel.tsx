@@ -26,7 +26,7 @@ export function HostedPaymentEvidencePanel({businessId,branchId,online,refreshKe
  },[businessId,branchId,online,refreshKey,reload]);
  const visible=online&&snapshot?.businessId===businessId&&snapshot.branchId===branchId?snapshot:null;
  return <section aria-label="Hosted electronic payment review" style={{display:"grid",gap:12,padding:16,border:"1px solid var(--tos-color-border,#cbd5e1)",borderRadius:12}}>
-  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}><h3 style={{margin:0}}>Paystack &amp; Flutterwave</h3><Button type="button" variant="secondary" disabled={!online||loading} onClick={()=>setReload(v=>v+1)}>Refresh evidence</Button></div>
+  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}><h3 style={{margin:0}}>Paystack &amp; Flutterwave</h3><Button type="button" variant="outline" disabled={!online||loading} onClick={()=>setReload(v=>v+1)}>Refresh evidence</Button></div>
   <p style={{margin:0}}>Live collection is not released. This review is read-only and cannot initiate, retry or settle payments.</p>
   {!online?<p role="status">Connect to review current evidence. Offline results are not shown.</p>:loading?<p role="status">Loading branch evidence…</p>:error?<p role="alert">Current evidence is unavailable. Do not assume a payment is paid or unpaid.</p>:visible?<>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:12}}>
