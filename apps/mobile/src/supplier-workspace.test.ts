@@ -22,3 +22,12 @@ describe("native suppliers",()=>{
  expect(supplierPayment(supplier,"10","CASH","a","ref").payload).toMatchObject({amountMinor:1000,moneyAccountId:"a"});
  });
 });
+
+it("parses purchase and payment amounts with the actual currency exponent",()=>{
+ const line={itemId:"i",purchaseUnitCode:"box",quantity:"2",cost:"500"};
+ expect(purchaseInput(supplier,[line],[item],"b","","SUPPLIER_CREDIT",undefined,"XOF").payload).toMatchObject({lines:[{unitCostMinor:500}]});
+ expect(purchaseInput(supplier,[{...line,cost:"1.234"}],[item],"b","","SUPPLIER_CREDIT",undefined,"TND").payload).toMatchObject({lines:[{unitCostMinor:1234}]});
+ expect(()=>purchaseInput(supplier,[{...line,cost:"1.2"}],[item],"b","","SUPPLIER_CREDIT",undefined,"XOF")).toThrow();
+ expect(supplierPayment(supplier,"500","CASH","a","","UGX").payload.amountMinor).toBe(500);
+ expect(()=>supplierPayment(supplier,"1,00","CASH","a","","GHS")).toThrow();
+});
