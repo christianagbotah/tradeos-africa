@@ -73,8 +73,8 @@ export interface DesktopCartLine {
  *
  * The desktop POS browser shows one tile per (item, sellable-unit) pair. The
  * server-authoritative identity is `(itemId, saleUnitCode)`; everything else
- * here is presentation. `availableStock` is a display hint, not an order
- * constraint — the server re-validates stock at apply time.
+ * here is presentation. Last-known sellable stock bounds the local cart;
+ * the server re-validates stock at apply time.
  */
 export interface DesktopSellableItem {
   key: string;
@@ -88,6 +88,7 @@ export interface DesktopSellableItem {
   trackStock: boolean;
   stockUnitCode?:string|null;
   availableStock: number | null;
+  stockPerSaleUnit?:number|null;
 }
 
 /**

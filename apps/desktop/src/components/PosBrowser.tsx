@@ -7,6 +7,7 @@
  * tagged.
  */
 import type { DesktopSellableItem } from "../lib/types.js";
+import {desktopItemStockError} from "../lib/desktop-stock-guard.js";
 import {desktopStockState} from "../lib/stock-evidence.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { IconSearch, IconPlus, IconBox } from "./icons.js";
@@ -96,7 +97,7 @@ export function PosBrowser({
           {filtered.map((p) => {
             const stock = p.availableStock;
             const state=desktopStockState(stock,null);
-            const outOfStock = p.trackStock && state==="OUT";
+            const outOfStock = desktopItemStockError(p)!==null;
             const lowStock = false; // No configured reorder threshold in this projection.
             const stockTone = outOfStock ? "dsk-product__stock--out" : lowStock ? "dsk-product__stock--low" : "";
             return (
@@ -116,7 +117,7 @@ export function PosBrowser({
                 <div className="dsk-product__foot">
                   <span className="dsk-product__price tnum">{fmtMoneyMinor(p.displayPriceMinor,currencyCode)}</span>
                   <span className={`dsk-product__stock ${stockTone}`}>
-                    {outOfStock ? "No sellable stock" : p.trackStock ? state==="UNKNOWN"?"Stock unknown":`${stock} ${p.stockUnitCode??(isSample?p.unitLabel:"stock units")} sellable · last known` : "—"}
+                    {outOfStock ? (state==="UNKNOWN"?"Stock unavailable":"Insufficient stock") : p.trackStock ? state==="UNKNOWN"?"Stock unknown":`${stock} ${p.stockUnitCode??(isSample?p.unitLabel:"stock units")} sellable · last known` : "—"}
                   </span>
                 </div>
                 <span className="dsk-product__add" aria-hidden>

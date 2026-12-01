@@ -31,6 +31,7 @@ import {
   type DesktopUser,
 } from "./desktop-api-client.js";
 import {canRecordDesktopReceipt,eligibleReceivingAccounts,validCustomerRecord,type CustomerReceiptInput} from "./customer-directory.js";
+import {desktopCartStockError,desktopStockFactor,DesktopStockLimitError} from "./desktop-stock-guard.js";
 import {lastKnownSellableStock} from "./stock-evidence.js";
 import { buildSaleMutation } from "./sale-mutation.js";
 import type {
@@ -335,6 +336,23 @@ export class DesktopRuntime {
       throw new DesktopRuntimeError("Your current role does not have permission to create sales.");
     }
 
+    // No mutation is allocated before stock validation. Online cannot
+    // silently fall back to stale stock when the fresh request fails.
+    const commerce=await this.loadCommerce(input.online);
+    if(input.online&&commerce.source!=="LIVE")throw new DesktopStockLimitError("Current branch stock could not be verified. Refresh before charging.");
+    if(!this.sameScope(this.current,ready))throw new DesktopStockLimitError("Workspace changed. Review the original cart.");
+    const stockError=desktopCartStockError(input.cart,commerce.items);
+    if(stockError)throw new DesktopStockLimitError(stockError);
+    const ids=new Set(input.cart.filter(l=>commerce.items.some(i=>i.itemId===l.itemId&&i.unitCode===l.saleUnitCode&&i.trackStock)).map(l=>l.itemId));
+    if(ids.size){
+     const previous=await this.queue.getSnapshot();
+     if([...previous.pending,...previous.failed.map(f=>f.mutation)].some(m=>{
+      if(m.businessId!==ready.business.id||m.branchId!==ready.branch.id||m.mutationType!=="SALE_CREATE")return false;
+      const lines=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;
+      return !Array.isArray(lines)||lines.some(l=>!!l.itemId&&ids.has(l.itemId));
+     }))throw new DesktopStockLimitError("An earlier sale of this product is awaiting sync or review. Resolve it before selling more.");
+    }
+    if(!this.sameScope(this.current,ready))throw new DesktopStockLimitError("Workspace changed. Review the original cart.");
     const clientMutationId = this.options.createMutationId();
     const mutation = buildSaleMutation({
       clientId: await this.options.persistence.getOrCreateDeviceKey(),
@@ -532,6 +550,7 @@ export function projectSellableItems(
       displayPriceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode:item.stockUnitCode,
+      stockPerSaleUnit:item.trackStock?desktopStockFactor(item,unit.code):null,
       availableStock: item.trackStock ? lastKnownSellableStock(inventoryByItem.get(item.id),item.stockUnitCode) : null,
     })));
 }

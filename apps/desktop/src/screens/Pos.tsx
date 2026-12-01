@@ -44,6 +44,7 @@ import type {
   DesktopInventoryResponse,
 } from "../lib/desktop-api-client.js";
 import {canReadDesktopCustomers,verifiedCustomerDirectory} from "../lib/customer-directory.js";
+import {desktopCartStockError,DesktopStockLimitError} from "../lib/desktop-stock-guard.js";
 import {desktopCartPreview,verifiedDesktopQuote} from "../lib/desktop-price-review.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { PosBrowser } from "../components/PosBrowser.js";
@@ -85,6 +86,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [lines, setLines] = useState<DesktopCartLine[]>([]);
+  const cartRef=useRef<DesktopCartLine[]>([]);
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [customerOpen, setCustomerOpen] = useState(false);
@@ -100,7 +102,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const activeQuote=priceReview?.key===quoteKey?priceReview:null;
   const needsQuote=online&&!demoMode;
   const reviewedCart=needsQuote&&activeQuote?activeQuote.cart:lines;
-  const pricingReady=desktopCartPreview(reviewedCart)!==null&&reviewedCart.length>0&&(!needsQuote||!!activeQuote);
+  const pricingReady=!desktopCartStockError(reviewedCart,items)&&desktopCartPreview(reviewedCart)!==null&&reviewedCart.length>0&&(!needsQuote||!!activeQuote);
   useEffect(()=>{
     if(!checkoutOpen||!needsQuote||!runtime||!ready||captureOutcome!==null)return;
     let active=true;
@@ -172,26 +174,23 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     toastTimer.current = setTimeout(() => setToast(null), 2600);
   }
 
-  function addToCart(item: DesktopSellableItem) {
-    setLines((prev) => addCartItem(prev, item));
+  function applyCart(next:DesktopCartLine[],check:boolean){
+    if(check){const error=desktopCartStockError(next,items);if(error){flash(error);return;}}
+    cartRef.current=next;setLines(next);
   }
-
+  function addToCart(item: DesktopSellableItem) {
+    applyCart(addCartItem(cartRef.current,item),true);
+  }
   function inc(key: string) {
-    setLines((prev) => prev.map((l) => l.key === key ? { ...l, quantity: l.quantity + 1 } : l));
+    applyCart(cartRef.current.map(l=>l.key===key?{...l,quantity:l.quantity+1}:l),true);
   }
   function dec(key: string) {
-    setLines((prev) =>
-      prev
-        .map((l) => l.key === key ? { ...l, quantity: l.quantity - 1 } : l)
-        .filter((l) => l.quantity > 0),
-    );
+    applyCart(cartRef.current.map(l=>l.key===key?{...l,quantity:l.quantity-1}:l).filter(l=>l.quantity>0),false);
   }
   function removeLine(key: string) {
-    setLines((prev) => removeCartLine(prev, key));
+    applyCart(removeCartLine(cartRef.current,key),false);
   }
-  function clearCart() {
-    setLines([]);
-  }
+  function clearCart() {applyCart([],false);}
 
   function focusSearch() {
     const el = document.getElementById("pos-product-search") as HTMLInputElement | null;
@@ -207,6 +206,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
       flash("Add items to the cart before charging.");
       return;
     }
+    const stockError=desktopCartStockError(cartRef.current,items);if(stockError){flash(stockError);return;}
     setCaptureOutcome(null);
     setPriceReview(null);setQuoteFailure(null);setQuoteRevision(n=>n+1);
     setCheckoutOpen(true);
@@ -255,7 +255,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [checkoutOpen, customerOpen, helpOpen, query, lines.length,captureOutcome],
+    [checkoutOpen, customerOpen, helpOpen, query, lines.length,captureOutcome,items],
   );
   useKeyboardShortcuts(shortcutMap, { enabled: true });
 
@@ -293,6 +293,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         });
       }
     } catch (e) {
+      if(e instanceof DesktopStockLimitError){flash(e.message);setCheckoutOpen(false);return;}
       setCaptureOutcome({kind:"NEEDS_REVIEW",errorCode:"CAPTURE_UNCONFIRMED",errorMessage:"Sale outcome is unconfirmed. Check sales history and local queue before recording another sale."});
     } finally {
       captureLock.current=false;
