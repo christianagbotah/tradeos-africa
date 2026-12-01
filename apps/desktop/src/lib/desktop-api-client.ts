@@ -1,3 +1,4 @@
+import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 /**
  * Real TradeOS API client for the desktop application.
@@ -500,6 +501,10 @@ export class DesktopApiClient {
   }
   getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
     return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
+  }
+  async lookupDeviceReceiptEvidence(actor:CustomerActor,branchId:string,ids:readonly string[]):Promise<DeviceReceiptEvidenceResponse>{
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/sync/device-receipt-evidence",{method:"POST",body:JSON.stringify({businessId:actor.businessId,branchId,clientMutationIds:ids})});
+    return parseDeviceReceiptEvidence(raw,actor.businessId,branchId,ids);
   }
   private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
     const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;

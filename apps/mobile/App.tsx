@@ -303,6 +303,7 @@ function MobileWorkspace() {
                   snapshot={snapshot}
                   onSync={() => { void sync(); }}
                   onGoToSell={() => setScreen("sell")}
+                  onLookupHeldReceipts={()=>runtime.getHeldReceiptEvidence()}
                   onReversal={recordSaleReversal} onFeedback={setFeedback}
                 />
               ) : null}
