@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatMoney } from "@tradeos/contracts";
 import type { SellableItem } from "../../../lib/catalog-read-model";
+import {itemStockError} from "../../../lib/pos-stock-guard";
 import { searchPosCatalog } from "../../../lib/pos-catalog-search";
 import {
   quickServeStorageKey, cleanQuickServeFavourites, quickServeGroups, visibleQuickServeGroups, QUICK_SERVE_GROUP_PAGE,
@@ -101,8 +102,7 @@ export function QuickServe({
               <div className={styles.portions} role="group"
                 aria-label={group.name + " portion and price options"}>
                 {group.options.map((item) => {
-                  const soldOut = item.trackStock && item.availableStock !== null &&
-                    item.availableStock <= 0;
+                  const soldOut=itemStockError(item)!==null;
                   const selectedQty = lines.find((line) => line.sellable.key === item.key)?.quantity ?? 0;
                   return <div key={item.key} className={styles.portionRow}>
                     <button
@@ -115,7 +115,7 @@ export function QuickServe({
                       <strong className={styles.portionPrice}>{formatMoney(item.priceMinor, currencyCode)}</strong>
                       <small className={styles.portionLabel}>{item.unitLabel}</small>
                       {selectedQty > 0 ? <span className={styles.portionAdded}>{selectedQty} added</span> : null}
-                      {soldOut ? <span className={styles.soldOut}>Sold out</span> : null}
+                      {soldOut ? <span className={styles.soldOut}>{item.availableStock===null?"Stock unavailable":"Insufficient stock"}</span> : null}
                     </button>
                     <button
                       type="button"

@@ -13,7 +13,7 @@ describe("voice payment review must not authorize payment",()=>{
     expect(assistant).toContain('draft.paymentState!=="UNSPECIFIED"||draft.tenderedMinor!==null');
     expect(assistant).toContain("This is only a transcription");
     expect(assistant).toContain("Checkout calculates authoritative prices");
-    expect(pos).toContain("setVoicePaymentSuggestion(lines.length===0?suggestion:null)");
+    expect(pos).toContain("setVoicePaymentSuggestion(prior.length===0?suggestion:null)");
     expect(pos).toContain("setVoicePaymentSuggestion(null)");
     expect(pos).toContain("initialVoicePaymentSuggestion={voicePaymentSuggestion}");
   });

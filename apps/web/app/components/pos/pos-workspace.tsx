@@ -2,8 +2,9 @@
 
 import { confirmAction } from "../ui/action-dialog";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {registerUpdateDraft} from "../../../lib/update-safety";
+import {cartStockError,addStockLine} from "../../../lib/pos-stock-guard";
 import {cartSubtotalPreviewMinor} from "../../../lib/cart-preview";
 import { formatMoney } from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
@@ -21,6 +22,8 @@ import type { VoicePayment,VoiceCheckoutSuggestion } from "../../../lib/voice-tr
 export function PosWorkspace() {
   const { catalog, inventory, customers, session, role, queue, bump } = useWorkspace();
   const [lines, setLines] = useState<CartLine[]>([]);
+  const cartRef=useRef<CartLine[]>([]);
+  const [stockNotice,setStockNotice]=useState<string|null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -60,52 +63,42 @@ export function PosWorkspace() {
     [catalog, inventory],
   );
 
-  const handlePick = useCallback((item: SellableItem) => {
-    setVoicePaymentSuggestion(null);
-    setLines((prev) => {
-      const existing = prev.find((l) => l.sellable.key === item.key);
-      if (existing) {
-        return prev.map((l) => (l.sellable.key === item.key ? { ...l, quantity: l.quantity + 1 } : l));
-      }
-      return [...prev, { sellable: item, quantity: 1 }];
-    });
-  }, []);
+  const applyCart=useCallback((next:CartLine[],validate:boolean)=>{
+    if(validate){const error=cartStockError(next,sellable);if(error){setStockNotice(error);return false;}}
+    cartRef.current=next;setLines(next);setStockNotice(null);setVoicePaymentSuggestion(null);return true;
+  },[sellable]);
+  const handlePick=useCallback((item:SellableItem)=>{
+    applyCart(addStockLine(cartRef.current,item),true);
+  },[applyCart]);
 
   const handleInc = useCallback((key: string) => {
-    setVoicePaymentSuggestion(null);
-    setLines((prev) => prev.map((l) => (l.sellable.key === key ? { ...l, quantity: l.quantity + 1 } : l)));
-  }, []);
+    applyCart(cartRef.current.map(l=>l.sellable.key===key?{...l,quantity:l.quantity+1}:l),true);
+  }, [applyCart]);
 
   const handleDec = useCallback((key: string) => {
-    setVoicePaymentSuggestion(null);
-    setLines((prev) =>
-      prev
-        .map((l) => (l.sellable.key === key ? { ...l, quantity: l.quantity - 1 } : l))
-        .filter((l) => l.quantity > 0),
-    );
-  }, []);
+    applyCart(cartRef.current.map(l=>l.sellable.key===key?{...l,quantity:l.quantity-1}:l).filter(l=>l.quantity>0),false);
+  }, [applyCart]);
 
   const handleRemove = useCallback((key: string) => {
-    setVoicePaymentSuggestion(null);
-    setLines((prev) => prev.filter((l) => l.sellable.key !== key));
-  }, []);
+    applyCart(cartRef.current.filter(l=>l.sellable.key!==key),false);
+  }, [applyCart]);
 
   const handleClear = useCallback(() => {
-    setVoicePaymentSuggestion(null);
-    setLines([]);
-  }, []);
+    applyCart([],false);
+  }, [applyCart]);
 
   const openCheckout = useCallback(() => {
     if(lines.length===0||cartSubtotalPreviewMinor(lines)===null)return;
+    const error=cartStockError(cartRef.current,sellable);if(error){setStockNotice(error);return;}
     setCartOpen(false);
     setCheckoutOpen(true);
-  }, [lines]);
+  }, [lines,sellable]);
 
   const handleComplete = useCallback(() => {
     setVoiceCustomerId(null);
     setVoicePayment("UNSPECIFIED");
     setVoicePaymentSuggestion(null);
-    setLines([]);
+    cartRef.current=[];setLines([]);setStockNotice(null);
     setCheckoutOpen(false);
     setCartOpen(false);
     bump();
@@ -140,6 +133,7 @@ export function PosWorkspace() {
       </header>
 
       {cashOnly ? <PosAttendantCashShift /> : null}
+      {stockNotice||cartStockError(lines,sellable)?<p role="alert" className="tos-callout">{stockNotice??cartStockError(lines,sellable)}</p>:null}
 
       <div role="group" aria-label="Selling mode"
         style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
@@ -247,21 +241,20 @@ export function PosWorkspace() {
             "You have items in your cart. Add the voice-selected items to this cart?")){
             return false;
           }
-          setLines(prev=>{
-            const next=[...prev];
+          const prior=cartRef.current;
+          const next=[...prior];
             for(const line of reviewed){
               const index=next.findIndex(x=>x.sellable.key===line.sellable.key);
               if(index>=0){
                 next[index]={...next[index]!,quantity:next[index]!.quantity+line.quantity};
               } else next.push(line);
             }
-            return next;
-          });
+          if(!applyCart(next,true))return false;
           setVoiceCustomerId(customerId);
           setVoicePayment(payment);
           // Do not reuse a spoken amount for a cart that already contained
           // other products: the amount was dictated for a different total.
-          setVoicePaymentSuggestion(lines.length===0?suggestion:null);
+          setVoicePaymentSuggestion(prior.length===0?suggestion:null);
           setCartOpen(true);
           return true;
         }}
@@ -274,6 +267,7 @@ export function PosWorkspace() {
         initialVoicePaymentSuggestion={voicePaymentSuggestion}
         open={checkoutOpen}
         lines={lines}
+        sellable={sellable}
         currencyCode={currencyCode}
         businessId={session.businessId}
         branchId={session.branchId}

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { type CatalogKind, type SellableItem } from "../../../lib/catalog-read-model";
+import {itemStockError} from "../../../lib/pos-stock-guard";
 import {searchPosCatalog} from "../../../lib/pos-catalog-search";
 import { StatePanel } from "../ui/state-panel";
 import { MoneyValue } from "../business/money-value";
@@ -178,10 +179,7 @@ export function ProductBrowser({ items, currencyCode, onPick, onSpeak, cartQuant
       ) : (
         <div className="tos-product-grid">
           {filtered.map((item) => {
-            const outOfStock =
-              item.trackStock &&
-              item.availableStock !== null &&
-              item.availableStock <= 0;
+            const outOfStock=itemStockError(item)!==null;
             const lowStock =
               item.trackStock &&
               item.availableStock !== null &&
@@ -227,7 +225,7 @@ export function ProductBrowser({ items, currencyCode, onPick, onSpeak, cartQuant
                       }
                     >
                       {outOfStock
-                        ? "Out of stock"
+                        ? (item.availableStock===null?"Stock unavailable":"Insufficient stock")
                         : item.availableStock !== null
                           ? `${item.availableStock} left`
                           : "Stock tracked"}

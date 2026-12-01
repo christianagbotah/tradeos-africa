@@ -93,6 +93,7 @@ export interface SellableItem {
   stockUnitCode: string | null;
   /** Last-known branch stock in stock units, or null when untracked/unknown. */
   availableStock: number | null;
+  stockPerSaleUnit?:number|null;
 }
 
 // --- Defensive mapping -----------------------------------------------------
@@ -241,6 +242,7 @@ export function projectSellableItems(
       priceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
+      stockPerSaleUnit: item.trackStock ? stockFactor(item,unit.code) : null,
       availableStock: item.trackStock ? (inventoryById.get(item.id)?.sellableAvailable ?? inventoryById.get(item.id)?.available ?? null) : null,
     })));
 }
@@ -269,4 +271,33 @@ export function purchasableUnits(item: CatalogItem): CatalogUnit[] {
 /** All units that can hold stock (candidates for stockUnitCode). */
 export function stockableUnits(item: CatalogItem): CatalogUnit[] {
   return item.units.filter((unit) => unit.canStock);
+}
+
+/** Resolve a selling unit into stock units; invalid or contradictory paths
+ * must not be interpreted as unlimited stock. */
+function stockFactor(item:CatalogItem,from:string):number|null{
+ const to=item.stockUnitCode;if(!to)return null;
+ const graph=new Map<string,Array<{unit:string;factor:number}>>();
+ for(const rule of item.conversions){
+  if(!Number.isFinite(rule.factor)||rule.factor<=0)return null;
+  for(const [a,b,f] of [[rule.fromUnitCode,rule.toUnitCode,rule.factor],[rule.toUnitCode,rule.fromUnitCode,1/rule.factor]] as const){
+   const edges=graph.get(a)??[];edges.push({unit:b,factor:f});graph.set(a,edges);
+  }
+ }
+ const known=new Map([[from,1]]),queue=[from];
+ while(queue.length){
+  const u=queue.shift()!,factor=known.get(u)!;
+  for(const edge of graph.get(u)??[]){
+   const f=factor*edge.factor,prior=known.get(edge.unit);
+   if(!Number.isFinite(f)||f<=0)return null;
+   if(prior!==undefined){if(Math.abs(prior-f)>1e-9*Math.max(prior,f))return null;continue;}
+   known.set(edge.unit,f);queue.push(edge.unit);
+  }
+ }
+ return known.get(to)??null;
+}
+export function stockPerUnit(item:SellableItem):number|null{
+ if(!item.stockUnitCode)return null;
+ const f=item.stockPerSaleUnit===undefined&&item.unitCode===item.stockUnitCode?1:item.stockPerSaleUnit;
+ return typeof f==="number"&&Number.isFinite(f)&&f>0?f:null;
 }
