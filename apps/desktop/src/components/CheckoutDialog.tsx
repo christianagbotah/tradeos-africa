@@ -15,6 +15,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import type { DesktopCartLine, DesktopPaymentMethod } from "../lib/types.js";
+import {desktopCartPreview} from "../lib/desktop-price-review.js";
 import {formatMoneyInput,parseMoneyInput,getCurrencyMeta} from "@tradeos/contracts";
 import { fmtMoneyMinor, minorToMajorNumber } from "../lib/format.js";
 import {
@@ -39,6 +40,10 @@ export interface CheckoutDialogProps {
   /** Outcome of the most recent captureSale call. */
   captureOutcome: CheckoutCaptureOutcome | null;
   busy?:boolean;
+  pricingReady?:boolean;
+  pricingMessage?:string;
+  reviewKey?:string;
+  onRefreshPrices?:(()=>void)|undefined;
   currencyCode?:string;
   receiptScope?:string;
   downloadReceipt?:((saleId:string,paper:"A5"|"80mm"|"58mm")=>Promise<Uint8Array>)|undefined;
@@ -66,7 +71,7 @@ export function CheckoutDialog({
   cashier,
   taxRate,
   pendingSale,
-  captureOutcome,busy=false,currencyCode="GHS",receiptScope="",downloadReceipt,
+  captureOutcome,busy=false,pricingReady=true,pricingMessage,reviewKey,onRefreshPrices,currencyCode="GHS",receiptScope="",downloadReceipt,
   onClose,
   onCapture,
   onRetry,
@@ -74,13 +79,13 @@ export function CheckoutDialog({
   const [method, setMethod] = useState<DesktopPaymentMethod>("CASH");
   const [tendered, setTendered] = useState<string>("");
 
-  const subtotalMinor = lines.reduce((s,l)=>s+Math.round(l.displayPriceMinor*l.quantity),0);
+  const subtotalMinor = desktopCartPreview(lines)??NaN;
   const taxMinor = Math.round(subtotalMinor * taxRate);
   const totalMinor = subtotalMinor + taxMinor;
   const tenderedMinor=parseMoneyInput(tendered,currencyCode);
   const changeMinor=(tenderedMinor??0)-totalMinor;
   const validTotal=Number.isSafeInteger(totalMinor)&&totalMinor>=0&&lines.length>0&&lines.every(l=>Number.isSafeInteger(l.displayPriceMinor)&&l.displayPriceMinor>=0&&Number.isFinite(l.quantity)&&l.quantity>0);
-  const canCharge = !busy&&validTotal&&(method !== "CASH" || (tenderedMinor!==null&&tenderedMinor>=totalMinor));
+  const canCharge = !busy&&pricingReady&&validTotal&&(method !== "CASH" || (tenderedMinor!==null&&tenderedMinor>=totalMinor));
   const money=(n:number)=>Number.isSafeInteger(n)?fmtMoneyMinor(n,currencyCode):"—";
 
   useEffect(() => {
@@ -89,6 +94,7 @@ export function CheckoutDialog({
       setTendered("");
     }
   }, [open]);
+  useEffect(()=>{setTendered("");},[reviewKey]);
 
   // Esc closes (the global shortcut hook also handles Esc). Enter charges
   // during the tender phase.
@@ -163,8 +169,10 @@ export function CheckoutDialog({
           <>
             <div className="dsk-dialog__body">
               <div className="dsk-checkout__amount">
-                <div className="dsk-checkout__amount-label">Estimated amount · server confirms final posting</div>
-                <div className="dsk-checkout__amount-val tnum">{money(totalMinor)}</div>
+                <div className="dsk-checkout__amount-label">Amount for review</div>
+                <div className="dsk-checkout__amount-val tnum">{pricingReady?money(totalMinor):"—"}</div>
+                {pricingMessage&&<p role="status">{pricingMessage}</p>}
+                {onRefreshPrices&&<button type="button" className="dsk-btn dsk-btn--outline" onClick={onRefreshPrices}>Refresh prices</button>}
                 {pendingSale ? (
                   <div style={{ marginTop: 6, fontSize: 12, color: "var(--tos-warning)" }}>
                     Offline — sale will sync automatically when back online.
@@ -182,7 +190,7 @@ export function CheckoutDialog({
                         type="button"
                         className="dsk-paymethod"
                         data-active={method === m.id ? "true" : "false"}
-                        disabled={busy} onClick={() => setMethod(m.id)}
+                        disabled={busy||!pricingReady} onClick={() => setMethod(m.id)}
                       >
                         <Icon width={20} height={20} />
                         {m.label}
@@ -199,7 +207,7 @@ export function CheckoutDialog({
                     className="dsk-input dsk-input--mono"
                     inputMode="decimal"
                     placeholder={formatMoneyInput(0,currencyCode)??"0"}
-                    disabled={busy}
+                    disabled={busy||!pricingReady}
                     value={tendered}
                     onChange={(e) => setTendered(e.target.value)}
                     autoFocus
@@ -211,7 +219,7 @@ export function CheckoutDialog({
                         key={i}
                         type="button"
                         className="dsk-checkout__quick tnum"
-                        disabled={busy} onClick={() => setTendered(formatMoneyInput(amt,currencyCode)??"")}
+                        disabled={busy||!pricingReady} onClick={() => setTendered(formatMoneyInput(amt,currencyCode)??"")}
                       >
                         {money(amt)}
                       </button>

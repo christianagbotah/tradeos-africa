@@ -32,7 +32,7 @@ const baseInput = {
 };
 
 describe("buildSaleMutation — server-authoritative shape", () => {
-  it("returns a SALE_CREATE mutation with only itemId/saleUnitCode/quantity per line", () => {
+  it("returns canonical identifiers, quantities and price expectations per line", () => {
     const mutation = buildSaleMutation({
       ...baseInput,
       cart: [makeLine(), makeLine({ key: "item-2:tin", itemId: "item-2", saleUnitCode: "tin", quantity: 1 })],
@@ -49,8 +49,8 @@ describe("buildSaleMutation — server-authoritative shape", () => {
     expect(mutation.payload.currencyCode).toBe("GHS");
     expect(mutation.payload.paymentMethod).toBe("CASH");
     expect(mutation.payload.lines).toEqual([
-      { itemId: "item-1", saleUnitCode: "bag", quantity: 2 },
-      { itemId: "item-2", saleUnitCode: "tin", quantity: 1 },
+      { itemId: "item-1", saleUnitCode: "bag", quantity: 2,expectedUnitPriceMinor:12000 },
+      { itemId: "item-2", saleUnitCode: "tin", quantity: 1,expectedUnitPriceMinor:12000 },
     ]);
   });
 
@@ -72,6 +72,7 @@ describe("buildSaleMutation — server-authoritative shape", () => {
     expect(line.unitPrice).toBeUndefined();
     expect(line.total).toBeUndefined();
     expect(line.displayPriceMinor).toBeUndefined();
+    expect(line.expectedUnitPriceMinor).toBe(12000);
     expect(line.displayName).toBeUndefined();
     expect(line.displaySku).toBeUndefined();
 
@@ -105,6 +106,11 @@ describe("buildSaleMutation — server-authoritative shape", () => {
     expect(mutation.payload.currencyCode).toBe("GHS");
   });
 
+  it("rejects invalid and overflowing reviewed prices",()=>{
+    for(const displayPriceMinor of [NaN,-1,0.5,Number.MAX_SAFE_INTEGER]){
+      expect(()=>buildSaleMutation({...baseInput,cart:[makeLine({displayPriceMinor,quantity:2})]})).toThrow(/review item prices/i);
+    }
+  });
   it("rejects an empty cart", () => {
     expect(() => buildSaleMutation({ ...baseInput, cart: [] })).toThrow(/at least one item/i);
   });

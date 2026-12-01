@@ -44,6 +44,7 @@ import type {
   DesktopCustomerListResponse,
   DesktopInventoryResponse,
 } from "../lib/desktop-api-client.js";
+import {desktopCartPreview,verifiedDesktopQuote} from "../lib/desktop-price-review.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { PosBrowser } from "../components/PosBrowser.js";
 import { PosCart } from "../components/PosCart.js";
@@ -88,6 +89,29 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [captureOutcome, setCaptureOutcome] = useState<CheckoutCaptureOutcome | null>(null);
   const [capturing, setCapturing] = useState(false);
   const captureLock=useRef(false);
+  const [quoteRevision,setQuoteRevision]=useState(0);
+  const [priceReview,setPriceReview]=useState<{key:string;cart:DesktopCartLine[];totalMinor:number}|null>(null);
+  const [quoteFailure,setQuoteFailure]=useState<string|null>(null);
+  const quoteKey=JSON.stringify([ready?.user.id,ready?.membership.businessId,ready?.branch.id,ready?.membership.role,customerId,online,quoteRevision,lines.map(l=>[l.itemId,l.saleUnitCode,l.quantity,l.displayPriceMinor])]);
+  const activeQuote=priceReview?.key===quoteKey?priceReview:null;
+  const needsQuote=online&&!demoMode;
+  const reviewedCart=needsQuote&&activeQuote?activeQuote.cart:lines;
+  const pricingReady=desktopCartPreview(reviewedCart)!==null&&reviewedCart.length>0&&(!needsQuote||!!activeQuote);
+  useEffect(()=>{
+    if(!checkoutOpen||!needsQuote||!runtime||!ready||captureOutcome!==null)return;
+    let active=true;
+    setQuoteFailure(null);
+    setPriceReview(null);
+    const scope=JSON.stringify([ready.user.id,ready.membership.businessId,ready.branch.id,ready.membership.role]);
+    void runtime.api.getSaleQuote(ready.membership.businessId,ready.branch.id,customerId,lines.map(l=>({itemId:l.itemId,unitCode:l.saleUnitCode,quantity:l.quantity}))).then(raw=>{
+      const current=runtime.getCurrentReadyState();
+      if(!current||JSON.stringify([current.user.id,current.membership.businessId,current.branch.id,current.membership.role])!==scope)throw Error("Business session changed.");
+      const quote=verifiedDesktopQuote(raw,lines,ready.branch.id,customerId);
+      if(!quote)throw Error("Inconsistent pricing response.");
+      if(active)setPriceReview({key:quoteKey,...quote});
+    }).catch(()=>{if(active)setQuoteFailure(quoteKey);});
+    return()=>{active=false;};
+  },[checkoutOpen,needsQuote,runtime,quoteKey,captureOutcome]);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Load commerce (live or cached) when ready. Demo mode skips this.
@@ -174,6 +198,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
       return;
     }
     setCaptureOutcome(null);
+    setPriceReview(null);setQuoteFailure(null);setQuoteRevision(n=>n+1);
     setCheckoutOpen(true);
   }
   function closeTop() {
@@ -226,6 +251,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
 
   async function handleCapture(method: DesktopPaymentMethod) {
     if(captureLock.current||captureOutcome!==null||!checkoutOpen)return;
+    if(!pricingReady)return;
     if (demoMode) {
       // Demo mode: fake the sale with a random receipt no.
       const no = `RCP-DEMO-${String(Math.floor(Math.random() * 90000) + 10000)}`;
@@ -240,7 +266,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     setCapturing(true);
     try {
       const result: DesktopSaleCaptureResult = await runtime.captureSale({
-        cart: lines,
+        cart: reviewedCart,
         paymentMethod: method,
         ...(customerId ? { customerId } : {}),
         online,
@@ -383,19 +409,24 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
             onCharge={openCheckout}
             taxRate={TAX_RATE}
             pendingSale={pendingSale || false}
+            currencyCode={ready?.business.currencyCode??"GHS"}
           />
         </div>
       </div>
 
       <CheckoutDialog
         open={checkoutOpen}
-        lines={lines}
+        lines={reviewedCart}
         customerName={customerName}
         cashier={ready?.user.displayName ?? "Operator"}
         taxRate={TAX_RATE}
         pendingSale={pendingSale || false}
         captureOutcome={captureOutcome}
         busy={capturing}
+        pricingReady={pricingReady}
+        pricingMessage={needsQuote?(activeQuote?"Current server quote · revalidated when recorded":quoteFailure===quoteKey?"Current prices could not be verified. Refresh before collecting payment.":"Verifying current prices…"):"Cached prices · changes require review at synchronization"}
+        reviewKey={quoteKey+":"+(activeQuote?.totalMinor??"pending")}
+        onRefreshPrices={needsQuote&&quoteFailure===quoteKey?()=>setQuoteRevision(n=>n+1):undefined}
         currencyCode={ready?.business.currencyCode??"GHS"}
         receiptScope={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]):""}
         downloadReceipt={online&&runtime&&ready&&!demoMode?async(saleId,paper)=>{
