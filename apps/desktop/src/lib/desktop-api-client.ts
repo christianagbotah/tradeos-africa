@@ -465,6 +465,10 @@ export class DesktopApiClient {
     return this.authorizedJson("/v1/sales/"+encodeURIComponent(saleId)+"?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store"});
   }
 
+  getSaleQuote(businessId:string,branchId:string,customerId:string|null,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
+    return this.authorizedJson("/v1/pricing/quote",{method:"POST",cache:"no-store",body:JSON.stringify({businessId,branchId,customerId,lines})});
+  }
+
   getDashboardKpis(businessId: string, branchId: string): Promise<DesktopDashboardKpis> {
     const query = new URLSearchParams({ businessId, branchId });
     return this.authorizedJson<DesktopDashboardKpis>(`/v1/dashboard/kpis?${query.toString()}`, {
