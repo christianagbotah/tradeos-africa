@@ -56,8 +56,10 @@ export function PurchaseOrdersScreen({api,businessId,branchId,role,online,curren
  async function transition(){
   if(!order||!action||!control||!online||lock.current)return;
   lock.current=true;setBusy(true);setError(null);
-  try{const r=await api.changePurchaseOrderStatus(businessId,order.id,action);if(!live.current)return;if(r.order.id!==order.id)throw new Error("Order mismatch.");apply(r.order);onFeedback({tone:"success",title:"Purchase order updated",message:"The server confirmed the new status."});void refresh();}
-  catch{if(live.current)setError("Status update not confirmed. Reload the order.");}
+  try{
+   if(!orderScope(order,businessId,branchId)||order.currencyCode!==currencyCode||typeof order.receiptCount!=="number"||!Number.isSafeInteger(order.receiptCount)||order.receiptCount<0||!Number.isSafeInteger(order.receivedTotalMinor)||order.receivedTotalMinor<0)throw Error("Current order evidence unavailable.");
+   const r=await api.changePurchaseOrderStatus(businessId,order.id,action,{branchId,expectedUpdatedAt:order.updatedAt,expectedCurrencyCode:currencyCode,expectedReceiptCount:order.receiptCount,expectedReceivedTotalMinor:order.receivedTotalMinor});if(!live.current)return;if(r.order.id!==order.id||r.order.status!==(action==="issue"?"ISSUED":"CANCELLED"))throw new Error("Order mismatch.");apply(r.order);onFeedback({tone:"success",title:"Purchase order updated",message:"The server confirmed the new status."});void refresh();}
+  catch{if(live.current){setAction(null);setOrder(null);setError("Status update not confirmed. Reload and review the order before continuing.");}}
   finally{lock.current=false;if(live.current)setBusy(false);}
  }
  async function receive(){

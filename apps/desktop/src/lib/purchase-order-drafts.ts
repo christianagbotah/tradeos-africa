@@ -48,3 +48,9 @@ export function verifySavedPurchaseDraft(order:PurchaseOrder,input:PurchaseDraft
  if((id&&order.id!==id)||order.businessId!==input.businessId||order.branchId!==input.branchId||order.currencyCode!==input.expectedCurrencyCode||order.status!=="DRAFT"||order.supplierId!==input.supplierId||order.notes!==input.notes||order.expectedDeliveryDate!==(input.expectedDeliveryDate??null)||order.lines.length!==input.lines.length||order.lines.some((line,i)=>{const x=input.lines[i];return !x||line.itemId!==x.itemId||line.purchaseUnitCode!==x.purchaseUnitCode||line.quantity!==x.quantity||line.unitCostMinor!==x.unitCostMinor;}))throw Error("Saved draft differs from reviewed request. Reload the original order.");
  return order;
 }
+
+export const canControlPurchaseOrders=(role:string)=>["OWNER","ADMIN","MANAGER"].includes(role);
+export function reviewedPurchaseStatus(order:PurchaseOrder,scope:DocumentScope,action:"issue"|"cancel"){
+ if(order.businessId!==scope.businessId||order.branchId!==scope.branchId||order.currencyCode!==scope.currencyCode||!uuid(order.id)||!Number.isFinite(Date.parse(order.updatedAt))||!Number.isSafeInteger(order.receiptCount)||order.receiptCount<0||!Number.isSafeInteger(order.receivedTotalMinor)||order.receivedTotalMinor<0||order.status==="CANCELLED"||(action==="issue"&&order.status!=="DRAFT"))throw Error("Order action is unavailable. Reload the current order.");
+ return {businessId:scope.businessId,branchId:scope.branchId,expectedCurrencyCode:scope.currencyCode,expectedUpdatedAt:order.updatedAt,expectedReceiptCount:order.receiptCount,expectedReceivedTotalMinor:order.receivedTotalMinor};
+}

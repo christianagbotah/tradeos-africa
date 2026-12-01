@@ -418,8 +418,8 @@ export class MobileApiClient {
   savePurchaseOrder(input:MobilePurchaseOrderInput,revision?:{id:string;expectedUpdatedAt:string}):Promise<{order:MobilePurchaseOrder}>{
     return this.authorizedJson("/v1/purchase-orders"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
   }
-  changePurchaseOrderStatus(businessId:string,id:string,action:"issue"|"cancel"):Promise<{order:MobilePurchaseOrder}>{
-    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"/"+action,{method:"POST",body:JSON.stringify({businessId})});
+  changePurchaseOrderStatus(businessId:string,id:string,action:"issue"|"cancel",review?:{branchId:string;expectedUpdatedAt:string;expectedCurrencyCode:string;expectedReceiptCount:number;expectedReceivedTotalMinor:number}):Promise<{order:MobilePurchaseOrder}>{
+    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"/"+action,{method:"POST",body:JSON.stringify({businessId,...review})});
   }
   createTreasuryAccount(businessId:string,input:MobileAccountDraft):Promise<{account:MobileTreasuryAccount}>{
     return this.authorizedJson("/v1/money-accounts",{method:"POST",body:JSON.stringify({businessId,...input})});

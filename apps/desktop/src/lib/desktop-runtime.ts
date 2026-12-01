@@ -67,6 +67,7 @@ type RuntimeApi = Pick<
   | "getPurchaseReceipt"
   | "getPurchaseCatalog"
   | "savePurchaseDraft"
+  | "changeReviewedPurchaseStatus"
   | "getPurchaseOrders"
   | "getPurchaseOrder"
   | "getCommercialDocuments"

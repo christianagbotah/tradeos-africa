@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import type {DesktopRuntime,DesktopReadyState} from "../lib/desktop-runtime.js";
 import {canReadPurchaseOrders,type OrderSummary,type PurchaseOrder} from "../lib/purchase-order-directory.js";
-import {newPurchaseDraft,buildPurchaseDraft,canDraftPurchaseOrders,type PurchaseDraft,type PurchaseDraftInput,type PurchaseCatalogItem} from "../lib/purchase-order-drafts.js";
+import {newPurchaseDraft,buildPurchaseDraft,canDraftPurchaseOrders,canControlPurchaseOrders,type PurchaseDraft,type PurchaseDraftInput,type PurchaseCatalogItem} from "../lib/purchase-order-drafts.js";
 import type {SupplierContact} from "../lib/supplier-directory.js";
 import {fmtMoneyMinor} from "../lib/format.js";
 import {AccessState} from "../components/AccessState.js";
@@ -23,7 +23,18 @@ function Directory({runtime,ready}:{runtime:DesktopRuntime;ready:DesktopReadySta
  const [draft,setDraft]=useState<PurchaseDraft|null>(null),[supplierRows,setSupplierRows]=useState<SupplierContact[]>([]),[catalog,setCatalog]=useState<PurchaseCatalogItem[]>([]),[itemSearch,setItemSearch]=useState(""),[saving,setSaving]=useState(false),[preparing,setPreparing]=useState(false),[frozen,setFrozen]=useState<PurchaseDraftInput|null>(null),[notice,setNotice]=useState("");
  const listSeq=useRef(0),detailSeq=useRef(0),saveLock=useRef(false),live=useRef(true);
  useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
- const canDraft=canDraftPurchaseOrders(actor.role);
+ const canDraft=canDraftPurchaseOrders(actor.role),canControl=canControlPurchaseOrders(actor.role);
+ const [action,setAction]=useState<"issue"|"cancel"|null>(null),[statusUncertain,setStatusUncertain]=useState(false);
+ async function changeStatus(){
+  if(!detail||!action||!canControl||!current()||saveLock.current||statusUncertain)return;
+  saveLock.current=true;setSaving(true);setError("");setNotice("");
+  try{
+   const next=await runtime.api.changeReviewedPurchaseStatus(actor,scope,detail,action);
+   if(!live.current||!current())return;
+   ++listSeq.current;++detailSeq.current;setDetail(next);setRows(old=>[next,...(old??[]).filter(x=>x.id!==next.id)].slice(0,100));setAction(null);setStatusUncertain(false);setNotice("Order status confirmed: "+next.status);setRevision(n=>n+1);
+  }catch{if(live.current){setStatusUncertain(true);setError("Status change not confirmed. Reload the order and review current delivery evidence.");}}
+  finally{saveLock.current=false;if(live.current)setSaving(false);}
+ }
  async function startDraft(order?:PurchaseOrder){
   if(!canDraft||saveLock.current||!current())return;
   saveLock.current=true;setPreparing(true);setError("");setNotice("");
@@ -55,16 +66,16 @@ function Directory({runtime,ready}:{runtime:DesktopRuntime;ready:DesktopReadySta
  },[runtime,key,revision]);
  useEffect(()=>()=>{++detailSeq.current;},[]);
  async function open(id:string){
-  const n=++detailSeq.current;setDetail(null);setDetailLoading(true);setError("");
+  const n=++detailSeq.current;setDetail(null);setAction(null);setStatusUncertain(false);setDetailLoading(true);setError("");
   try{const result=await runtime.api.getPurchaseOrder(actor,scope,id);if(n===detailSeq.current&&current())setDetail(result);}
   catch{if(n===detailSeq.current)setError("Delivery evidence could not be reconciled. Refresh the order.");}
   finally{if(n===detailSeq.current)setDetailLoading(false);}
  }
- function refresh(){++detailSeq.current;setDetail(null);setDetailLoading(false);setRevision(n=>n+1);}
+ function refresh(){++detailSeq.current;setAction(null);setStatusUncertain(false);setDetail(null);setDetailLoading(false);setRevision(n=>n+1);}
  const filtered=(rows??[]).filter(r=>(status==="ALL"||r.status===status)&&(r.orderNumber+" "+r.supplierName).toLowerCase().includes(query.trim().toLowerCase()));
  const money=(n:number)=>fmtMoneyMinor(n,scope.currencyCode);
  return <div className="dsk-screen">
- <div className="dsk-screen__head"><div><div className="dsk-screen__eyebrow">{ready.branch.name} · Procurement</div><h1 className="dsk-screen__title">Purchase orders</h1><p className="dsk-screen__subtitle">Review supplier orders and posted delivery evidence. This view does not receive stock or create liabilities.</p></div><div className="dsk-cmdbar">{canDraft&&<button type="button" className="dsk-btn dsk-btn--gold" disabled={!!draft||preparing||saving} onClick={()=>void startDraft()}>New order</button>}<button type="button" className="dsk-btn dsk-btn--outline" disabled={loading||!!draft||preparing||saving} onClick={refresh}><IconRefresh width={16} height={16}/>Refresh</button></div></div>
+ <div className="dsk-screen__head"><div><div className="dsk-screen__eyebrow">{ready.branch.name} · Procurement</div><h1 className="dsk-screen__title">Purchase orders</h1><p className="dsk-screen__subtitle">Review supplier orders and posted delivery evidence. This view does not receive stock or create liabilities.</p></div><div className="dsk-cmdbar">{canDraft&&<button type="button" className="dsk-btn dsk-btn--gold" disabled={!!draft||!!action||preparing||saving} onClick={()=>void startDraft()}>New order</button>}<button type="button" className="dsk-btn dsk-btn--outline" disabled={loading||!!draft||preparing||saving} onClick={refresh}><IconRefresh width={16} height={16}/>Refresh</button></div></div>
  <div className="dsk-cmdbar"><div className="dsk-cmdbar__search"><IconSearch className="dsk-cmdbar__search-icon"/><input type="search" className="dsk-cmdbar__search-input" aria-label="Search purchase orders" placeholder="Order number or supplier" value={query} onChange={e=>setQuery(e.target.value)} maxLength={160}/></div><label>Status <select value={status} onChange={e=>setStatus(e.target.value)}><option value="ALL">All</option><option value="DRAFT">Draft</option><option value="ISSUED">Issued</option><option value="CANCELLED">Cancelled</option></select></label></div>
  {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}{preparing&&<p role="status">Verifying supplier and purchase catalog…</p>}
  {draft&&<section className="dsk-card"><h3>{draft.revision?"Revise draft order":"New purchase order"}</h3><p>Draft only. No inventory, payable or payment is posted until the separate receiving process.</p><form onSubmit={e=>{e.preventDefault();void saveDraft();}}>
@@ -76,7 +87,8 @@ function Directory({runtime,ready}:{runtime:DesktopRuntime;ready:DesktopReadySta
  <div style={{maxHeight:220,overflowY:"auto"}}>{catalog.filter(i=>!draft.lines.some(l=>l.itemId===i.id)&&(i.name+" "+(i.sku??"")).toLowerCase().includes(itemSearch.trim().toLowerCase())).slice(0,30).map(i=><div className="dsk-cmdbar" key={i.id}><strong>{i.name}</strong>{i.units.map(u=><button key={u.code} type="button" className="dsk-btn dsk-btn--outline" disabled={draft.lines.length>=50} onClick={()=>change({lines:[...draft.lines,{itemId:i.id,purchaseUnitCode:u.code,quantity:"1",cost:""}]})}>{u.label}</button>)}</div>)}</div>
  </fieldset><p>Server calculates the final order total. {draft.lines.length}/50 items.</p><div className="dsk-cmdbar"><button type="submit" className="dsk-btn dsk-btn--gold" disabled={saving||!!(frozen&&draft.revision)}>{saving?"Saving…":frozen?"Retry identical request":"Save draft"}</button><button type="button" className="dsk-btn dsk-btn--outline" disabled={saving} onClick={()=>{setDraft(null);setFrozen(null);refresh();}}>{frozen?"Close and refresh":"Cancel"}</button></div></form></section>}
  {detailLoading&&<p role="status">Verifying order and posted deliveries…</p>}
- {detail&&!draft&&<section className="dsk-card" id="desktop-po-detail"><div className="dsk-card__head"><div><h3>{detail.orderNumber} · {detail.supplierName}</h3><p>{detail.status} · {detail.fulfillmentStatus.replaceAll("_"," ")} · Expected: {detail.expectedDeliveryDate??"Not specified"}</p></div><div className="dsk-cmdbar">{canDraft&&detail.status==="DRAFT"&&<button type="button" className="dsk-btn dsk-btn--gold" disabled={preparing||saving} onClick={()=>void startDraft(detail)}>Edit draft</button>}<button type="button" className="dsk-btn dsk-btn--outline" disabled={preparing||saving} onClick={()=>{++detailSeq.current;setDetail(null);}}>Close</button></div></div>
+ {detail&&!draft&&<section className="dsk-card" id="desktop-po-detail"><div className="dsk-card__head"><div><h3>{detail.orderNumber} · {detail.supplierName}</h3><p>{detail.status} · {detail.fulfillmentStatus.replaceAll("_"," ")} · Expected: {detail.expectedDeliveryDate??"Not specified"}</p></div><div className="dsk-cmdbar">{canDraft&&!action&&!statusUncertain&&detail.status==="DRAFT"&&<button type="button" className="dsk-btn dsk-btn--gold" disabled={preparing||saving} onClick={()=>void startDraft(detail)}>Edit draft</button>}<button type="button" className="dsk-btn dsk-btn--outline" disabled={preparing||saving} onClick={()=>{++detailSeq.current;setDetail(null);setAction(null);setStatusUncertain(false);}}>Close</button></div></div>
+ {canControl&&<div className="dsk-cmdbar">{statusUncertain?<button type="button" className="dsk-btn dsk-btn--outline" onClick={()=>void open(detail.id)}>Reload order</button>:action?<><p role="alert">{action==="issue"?"Issue this reviewed order? Issued lines cannot be edited.":"Cancel outstanding fulfillment? Existing posted receipts and financial history remain."} {detail.orderNumber} · {money(detail.totalMinor)} · {detail.receiptCount} posted deliveries</p><button type="button" className="dsk-btn dsk-btn--gold" disabled={saving} onClick={()=>void changeStatus()}>{saving?"Submitting…":"Confirm "+action}</button><button type="button" className="dsk-btn dsk-btn--outline" disabled={saving} onClick={()=>setAction(null)}>Keep unchanged</button></>:<>{detail.status==="DRAFT"&&<button type="button" className="dsk-btn dsk-btn--gold" disabled={saving||preparing} onClick={()=>setAction("issue")}>Issue order</button>}{detail.status!=="CANCELLED"&&<button type="button" className="dsk-btn dsk-btn--outline" disabled={saving||preparing} onClick={()=>setAction("cancel")}>Cancel order</button>}</>}</div>}
  <p>{detail.supplierPhone??""} {detail.supplierEmail??""} {detail.supplierAddress??""}</p>
  <p>Ordered total <strong>{money(detail.totalMinor)}</strong> · Posted receipts <strong>{money(detail.receivedTotalMinor)}</strong> · Price variance <strong>{money(detail.priceVarianceMinor)}</strong></p>
  <p>{detail.canReceive?"Outstanding quantities remain on this issued order. Use the authorized receiving workflow to record delivery.":"No receiving action is available for this order."} Price variance compares actual receiving cost against ordered cost; it is not a payment balance.</p>
