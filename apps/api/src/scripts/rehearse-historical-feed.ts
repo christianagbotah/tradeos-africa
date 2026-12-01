@@ -10,7 +10,7 @@ if(process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github
 const pool=createPool();
 try{
  const scope=await pool.query<{db:string;migrations:number}>("SELECT current_database() AS db,(SELECT count(*)::int FROM lightworld_schema_migrations WHERE state='APPLIED') AS migrations");
- assert.deepEqual(scope.rows,[{db:"tradeos_upgrade_restored_ci",migrations:82}]);
+ assert.deepEqual(scope.rows,[{db:"tradeos_upgrade_restored_ci",migrations:83}]);
  const before=await pool.query<{event_type:string;aggregate_type:string;count:number}>(`SELECT event_type,aggregate_type,count(*)::int AS count FROM outbox_events WHERE published_at IS NULL GROUP BY 1,2 ORDER BY 1,2`);
  assert.deepEqual(before.rows,[{event_type:"PURCHASE_RECEIVED",aggregate_type:"PURCHASE",count:1},{event_type:"SALE_COMPLETED",aggregate_type:"SALE",count:1}]);
  assert.equal((await pool.query("SELECT count(*)::int AS n FROM business_event_feed")).rows[0].n,0);
