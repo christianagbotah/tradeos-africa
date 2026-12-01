@@ -1,4 +1,5 @@
 import {parseSupplierDirectory,parseSupplierDetail,parseSupplierSaved,canManageSupplierContact,canManageSupplierTerms,type SupplierContactInput,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
+import {parsePurchaseReceipts,parsePurchaseReceipt,type ReceiptScope,type PurchaseReceiptRow,type PurchaseReceiptDetail} from "./purchase-receipts.js";
 import {parsePurchaseOrders,parsePurchaseOrder,type OrderSummary,type PurchaseOrder} from "./purchase-order-directory.js";
 import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
 import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
@@ -516,6 +517,14 @@ export class DesktopApiClient {
   async getSupplierDetail(actor:CustomerActor,id:string):Promise<SupplierDetail>{
     if(!uuid(id))throw Error("Invalid supplier reference.");
     return parseSupplierDetail(await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"}),actor.businessId,id);
+  }
+  async getPurchaseReceipts(actor:CustomerActor,scope:ReceiptScope):Promise<PurchaseReceiptRow[]>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase receipt scope.");
+    return parsePurchaseReceipts(await this.scopedCustomerJson<unknown>(actor,"/v1/purchases?"+new URLSearchParams({...scope,limit:"100"}),{method:"GET"}),scope);
+  }
+  async getPurchaseReceipt(actor:CustomerActor,scope:ReceiptScope,id:string):Promise<PurchaseReceiptDetail>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid purchase receipt scope.");
+    return parsePurchaseReceipt(await this.scopedCustomerJson<unknown>(actor,"/v1/purchases/"+encodeURIComponent(id)+"?"+new URLSearchParams(scope),{method:"GET"}),scope,id);
   }
   async getPurchaseOrders(actor:CustomerActor,scope:DocumentScope):Promise<OrderSummary[]>{
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase order scope.");
