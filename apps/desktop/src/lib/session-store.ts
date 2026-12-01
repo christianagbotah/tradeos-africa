@@ -121,6 +121,7 @@ async function resolveSecureBackend(): Promise<SecureStoreBackend | null> {
       //    manager via the Rust `get_vault_secret` Tauri command.
       const { invoke } = await import(/* @vite-ignore */ "@tauri-apps/api/core");
       const vaultSecret: string = await invoke("get_vault_secret");
+      const milestone = async (phase: string) => { try { await invoke("report_desktop_startup", { phase }); } catch { /* diagnostics cannot block secure storage */ } };
 
       // 2. Resolve the Stronghold snapshot path via appDataDir().
       const { appDataDir } = await import(/* @vite-ignore */ "@tauri-apps/api/path");
@@ -129,7 +130,9 @@ async function resolveSecureBackend(): Promise<SecureStoreBackend | null> {
 
       // 3. Load the Stronghold instance with the real API.
       const { Stronghold } = await import(/* @vite-ignore */ "@tauri-apps/plugin-stronghold");
+      await milestone("snapshot_begin");
       const stronghold = await Stronghold.load(snapshotPath, vaultSecret);
+      await milestone("snapshot_open");
 
       // 4. Load or create the named client.
       let client: import("@tauri-apps/plugin-stronghold").Client;
@@ -141,6 +144,7 @@ async function resolveSecureBackend(): Promise<SecureStoreBackend | null> {
 
       // 5. Use the client's Store for token persistence.
       const store = client.getStore();
+      await milestone("snapshot_ready");
 
       return {
         async getTokens(): Promise<SessionTokens | null> {
@@ -160,6 +164,7 @@ async function resolveSecureBackend(): Promise<SecureStoreBackend | null> {
         },
       };
     } catch {
+      try { const { invoke } = await import("@tauri-apps/api/core"); await invoke("report_desktop_startup", { phase: "snapshot_failed" }); } catch { /* no secret-bearing logs */ }
       // Stronghold or OS credential store unavailable — surface as "no
       // backend" so the caller refuses to persist rather than silently
       // downgrading to localStorage.

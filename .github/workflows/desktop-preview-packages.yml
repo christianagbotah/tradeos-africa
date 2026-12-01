@@ -88,6 +88,7 @@ jobs:
           if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing native executable' }
           $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stderr.txt'
           $stdout = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stdout.txt'
+          $started = Get-Date
           $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
           try {
             $visible = $false
@@ -98,11 +99,26 @@ jobs:
               if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'TradeOS Africa') { $visible = $true }
             }
             if (!$visible) { throw 'TradeOS main window was not observed' }
+            if (!(Select-String -LiteralPath $stderr -Pattern '^TRADEOS_STARTUP snapshot_ready$' -Quiet)) { throw 'Secure storage startup did not complete' }
             Write-Host 'Native TradeOS window remained open for 30 seconds.'
           } finally {
             $app.Refresh()
             if (!$app.HasExited) { Stop-Process -Id $app.Id }
-            if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 30 }
+            if (Test-Path -LiteralPath $stderr) {
+              $lines = Get-Content -LiteralPath $stderr
+              $lines | Where-Object { $_ -match '^TRADEOS_STARTUP [a-z_]+$' } | Select-Object -Last 30 | Write-Host
+            }
+            # Synthetic hosted runner only: extract named fault metadata, not memory dumps or raw messages.
+            Start-Sleep -Seconds 3
+            $events = @(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=$started} -ErrorAction SilentlyContinue)
+            foreach ($event in $events) {
+              [xml]$xml = $event.ToXml()
+              $fields = @{}
+              foreach ($field in $xml.Event.EventData.Data) { $fields[[string]$field.Name] = [string]$field.'#text' }
+              if ($fields.AppName -eq 'tradeos-desktop.exe' -or $fields.AppName -eq 'msedgewebview2.exe') {
+                Write-Host "Windows fault: $($fields.AppName) module=$($fields.ModuleName) exception=$($fields.ExceptionCode) offset=$($fields.FaultingOffset)"
+              }
+            }
           }
 
       - name: Archive unsigned preview bundles

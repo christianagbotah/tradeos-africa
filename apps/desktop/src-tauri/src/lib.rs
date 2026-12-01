@@ -85,8 +85,21 @@ fn resolve_stronghold_salt(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
 ///
 /// Returns the secret as a hex string. On first launch, generates a random
 /// 32-byte secret and stores it in the OS credential manager.
+// Serialize keyring operations and keep blocking OS calls off the WebView UI thread.
+static VAULT_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
-fn get_vault_secret(app: tauri::AppHandle) -> Result<String, String> {
+async fn get_vault_secret(app: tauri::AppHandle) -> Result<String, String> {
+    eprintln!("TRADEOS_STARTUP credential_begin");
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = VAULT_ACCESS.lock().map_err(|_| "Credential store unavailable".to_string())?;
+        load_or_create_vault_secret(&app)
+    }).await.map_err(|_| "Credential worker failed".to_string())?;
+    eprintln!("TRADEOS_STARTUP credential_{}", if result.is_ok() { "ready" } else { "failed" });
+    result
+}
+
+fn load_or_create_vault_secret(app: &tauri::AppHandle) -> Result<String, String> {
     if !cfg!(any(target_os = "windows", target_os = "macos")) {
         return Err("Native secure credential storage is unsupported on this platform.".into());
     }
@@ -126,6 +139,7 @@ fn get_vault_secret(app: tauri::AppHandle) -> Result<String, String> {
 /// Tauri command: delete the per-installation vault secret (full credential wipe).
 #[tauri::command]
 fn delete_vault_secret() -> Result<(), String> {
+    let _guard = VAULT_ACCESS.lock().map_err(|_| "Credential store unavailable".to_string())?;
     if !cfg!(any(target_os = "windows", target_os = "macos")) {
         return Err("Native secure credential storage is unsupported on this platform.".into());
     }
@@ -184,8 +198,21 @@ mod payment_url_tests {
     }
 }
 
+// Fixed diagnostic milestones only; never accept arbitrary text or record secrets.
+#[tauri::command]
+fn report_desktop_startup(phase: String) -> Result<(), String> {
+    match phase.as_str() {
+        "snapshot_begin" | "snapshot_open" | "snapshot_ready" | "snapshot_failed" => {
+            eprintln!("TRADEOS_STARTUP {}", phase);
+            Ok(())
+        }
+        _ => Err("Unknown startup phase".into()),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> tauri::Result<()> {
+    eprintln!("TRADEOS_STARTUP builder_begin");
     // The salt is resolved at startup and stored in a thread-local so the
     // Stronghold KDF closure can access it without an AppHandle reference.
     use std::sync::OnceLock;
@@ -194,9 +221,11 @@ pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .setup(|app| {
+            eprintln!("TRADEOS_STARTUP setup_begin");
             match resolve_stronghold_salt(&app.handle()) {
                 Ok(salt) => {
                     let _ = SALT.set(salt);
+                    eprintln!("TRADEOS_STARTUP salt_ready");
                     Ok(())
                 }
                 Err(e) => {
@@ -232,11 +261,13 @@ pub fn run() -> tauri::Result<()> {
                 ..Default::default()
             };
 
+            eprintln!("TRADEOS_STARTUP kdf_begin");
             let key = hash_raw(password.as_ref(), &salt, &config)
                 .expect("failed to derive Stronghold key via Argon2id");
+            eprintln!("TRADEOS_STARTUP kdf_ready");
             key.to_vec()
         })
         .build())
-        .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret, open_verified_payment_page])
+        .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret, open_verified_payment_page, report_desktop_startup])
         .run(tauri::generate_context!())
 }
