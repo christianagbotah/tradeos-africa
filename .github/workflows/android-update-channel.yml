@@ -1,6 +1,12 @@
 name: Publish signed Android update-channel preview
 on:
   workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: Publish publicly after signed artifact verification (explicit approval required)
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -97,7 +103,8 @@ jobs:
           if-no-files-found: error
   publish:
     needs: android
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.publish_preview == true
+    environment: android-preview-signing
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -113,6 +120,8 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -eu
+          # Reject a stale candidate rather than publishing it as the newest build.
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)" = "$SHA"
           (cd signed-preview && sha256sum -c SHA256SUMS.txt)
           build=$(cat signed-preview/BUILD.txt)
           [[ "$build" =~ ^[0-9]+$ ]]
