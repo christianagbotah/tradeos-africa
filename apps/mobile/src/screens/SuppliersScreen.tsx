@@ -78,7 +78,7 @@ export function SuppliersScreen({api,userId,businessId,branchId,role,currencyCod
  const selectedAccount=eligible.some(a=>a.id===account)?account:preferredAccount(eligible,defaults,branchId,method);
  function prepare(){
   if(!supplier||!mode)return;
-  try{setReview(mode==="receive"?purchaseInput(supplier.supplier,lines,catalog,businessId,reference,method,selectedAccount??undefined):supplierPayment(supplier.supplier,amount,method==="SUPPLIER_CREDIT"?"CASH":method,selectedAccount??"",reference));setError(null);}
+  try{setReview(mode==="receive"?purchaseInput(supplier.supplier,lines,catalog,businessId,reference,method,selectedAccount??undefined,currencyCode):supplierPayment(supplier.supplier,amount,method==="SUPPLIER_CREDIT"?"CASH":method,selectedAccount??"",reference,currencyCode));setError(null);}
   catch(e){setError((e as Error).message);}
  }
  async function submit(){

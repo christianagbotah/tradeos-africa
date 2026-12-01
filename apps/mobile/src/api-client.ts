@@ -411,8 +411,8 @@ export class MobileApiClient {
   getPurchaseOrders(businessId:string,branchId:string):Promise<{orders:MobilePurchaseOrderSummary[]}>{
     return this.authorizedJson("/v1/purchase-orders?"+new URLSearchParams({businessId,branchId,limit:"100"}).toString(),{method:"GET"});
   }
-  getPurchaseOrder(businessId:string,id:string):Promise<{order:MobilePurchaseOrder}>{
-    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId}).toString(),{method:"GET"});
+  getPurchaseOrder(businessId:string,id:string,branchId?:string):Promise<{order:MobilePurchaseOrder}>{
+    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId,...(branchId?{branchId}:{})}).toString(),{method:"GET"});
   }
   savePurchaseOrder(input:MobilePurchaseOrderInput,revision?:{id:string;expectedUpdatedAt:string}):Promise<{order:MobilePurchaseOrder}>{
     return this.authorizedJson("/v1/purchase-orders"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
