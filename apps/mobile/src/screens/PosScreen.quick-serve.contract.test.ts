@@ -43,7 +43,10 @@ describe("native food vendor quick-sale UX",()=>{
     expect(source).toContain('PAYMENT_METHODS.filter(method=>!attendantOnly || method.value==="CASH").map');
     expect(source).toContain('const canSell = SALE_ROLES.has(ready.membership.role);');
     expect(source).toContain("disabled={!canSell||!canSubmitMobileSale(snapshot)||");
-    expect(source).toContain("disabled={!canSell || !canSubmitMobileSale(snapshot)}");
+    expect(source).toContain("disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady}");
+    expect(source).toContain("Apply reviewed prices");
+    expect(source).toContain("onCheckout(quickServe,priceKey,activeQuote?.raw)");
+    expect(source).toContain("Review prices before collecting");
     expect(source).toContain("Synchronizing…");
     expect(appModel).toContain("state.cart.length>0&&!state.checkoutBusy&&!state.syncing");
   });

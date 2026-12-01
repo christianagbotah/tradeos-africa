@@ -22,3 +22,11 @@ export function verifyMobileQuote(raw:unknown,cart:readonly MobileCartLine[],bra
  }
  return total===raw.totalMinor?{cart:reviewed,totalMinor:total,changed}:null;
 }
+
+export function mobileCheckoutQuoteReady(snapshot:MobileAppSnapshot,key:string|null,raw:unknown):boolean{
+ if(mobilePriceReviewKey(snapshot)!==key)return false;
+ if(snapshot.online!==true)return key===null;
+ if(!key||snapshot.bootstrap?.status!=="READY")return false;
+ const reviewed=verifyMobileQuote(raw,snapshot.cart,snapshot.bootstrap.branch.id);
+ return !!reviewed&&!reviewed.changed;
+}

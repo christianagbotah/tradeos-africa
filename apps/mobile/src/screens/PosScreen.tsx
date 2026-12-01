@@ -46,7 +46,7 @@ export type PosScreenProps = {
   onQuantity: (key: string, quantity: number) => void;
   onRemove: (key: string) => void;
   onPayment: (method: MobileImmediatePaymentMethod) => void;
-  onCheckout: (quickServe:boolean,reviewKey:string|null) => void;
+  onCheckout: (quickServe:boolean,reviewKey:string|null,quote:unknown) => void;
   getOwnCashShift?: (businessId:string,branchId:string)=>Promise<MobileOwnCashShiftStatus>;
   onOwnCashShift?: (status:MobileOwnCashShiftStatus,countedMinor:number,note:string)=>Promise<void>;
 };
@@ -86,6 +86,7 @@ export function PosScreen({
     if(!priceKey||!pricingApi||current?.status!=="READY")return;
     if(!SALE_ROLES.has(current.membership.role)||snapshot.checkoutBusy)return;
     let active=true;
+    setQuote(null);setQuoteError(null);
     const timer=setTimeout(()=>{void pricingApi.getPosPriceQuote(current.user.id,current.business.id,current.branch.id,snapshot.cart.map(l=>({itemId:l.itemId,unitCode:l.unitCode,quantity:l.quantity}))).then(raw=>{
       const review=verifyMobileQuote(raw,snapshot.cart,current.branch.id);
       if(!review)throw Error("Inconsistent pricing response");
@@ -341,7 +342,7 @@ export function PosScreen({
           disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Charge sale"
-          onPress={()=>onCheckout(quickServe,priceKey)}
+          onPress={()=>onCheckout(quickServe,priceKey,activeQuote?.raw)}
         >
           {snapshot.checkoutBusy ? "Saving sale…" : snapshot.syncing ? "Synchronizing…" : `Charge · ${formatMoney(total, currencyCode)}`}
         </Button>
@@ -364,6 +365,7 @@ export function PosScreen({
         <View style={styles.quickStickyTotal}>
           <View style={styles.flex}><Text style={styles.quickTotalCaption}>{snapshot.online===true?(reviewedPriceReady?"Reviewed cash total":"Review prices before collecting"):"Estimated cash total"}</Text>
           <Text style={styles.quickTotal}>{reviewedPriceReady?formatMoney(total,currencyCode):"—"}</Text></View>
+          {!reviewedPriceReady&&snapshot.online===true?<Button variant="secondary" accessibilityLabel="Review current prices" onPress={()=>scrollRef.current?.scrollTo({y:0,animated:false})}>Review prices</Button>:null}
           <Button variant="secondary" accessibilityLabel="Review current cart" disabled={!snapshot.cart.length} onPress={reviewCart}>Cart · {snapshot.cart.length}</Button>
         </View>
         <Button variant="gold" fullWidth
@@ -371,7 +373,7 @@ export function PosScreen({
             snapshot.paymentMethod!=="CASH"}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Cash received, record this sale"
-          onPress={()=>onCheckout(quickServe,priceKey)}>
+          onPress={()=>onCheckout(quickServe,priceKey,activeQuote?.raw)}>
           {snapshot.checkoutBusy?"Saving locally…":snapshot.syncing?"Synchronizing…":"Cash received · Record sale"}
         </Button>
         <Text style={styles.quickStickyNote}>
