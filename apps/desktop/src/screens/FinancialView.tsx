@@ -3,6 +3,7 @@ import type {FinancialSummaryReport} from "@tradeos/contracts";
 import type {DesktopReadyState,DesktopRuntime} from "../lib/desktop-runtime.js";
 import type {ScreenId} from "../lib/types.js";
 import {canReadDesktopReports,canReadAllBranches,financialRanges,verifiedFinancialView,type FinancialRange} from "../lib/financial-view.js";
+import {CreditForecastPanel} from "./CreditForecastPanel.js";
 import {fmtMoneyMinor} from "../lib/format.js";
 import {StatCard} from "../components/StatCard.js";
 import {IconTrendUp,IconWallet,IconPackage,IconArrowLeftRight,IconRefresh,IconSell} from "../components/icons.js";
@@ -11,6 +12,7 @@ function Row({name,value,currency}:{name:string;value:number;currency:string}){
 }
 export function FinancialView({runtime,ready,online,dashboard,onNavigate}:{runtime:DesktopRuntime;ready:DesktopReadyState;online:boolean;dashboard:boolean;onNavigate:(id:ScreenId)=>void}){
  const allowed=canReadDesktopReports(ready.membership.role),allAllowed=canReadAllBranches(ready.membership.role);
+ const [tab,setTab]=useState<"financial"|"credit"|"forecast">("financial");
  const [range,setRange]=useState<FinancialRange>(dashboard?"today":"month"),[all,setAll]=useState(false),[revision,setRevision]=useState(0);
  const [result,setResult]=useState<{key:string;report:FinancialSummaryReport}|null>(null),[failure,setFailure]=useState<string|null>(null);
  const scope=all&&allAllowed?null:ready.branch.id,businessId=ready.business.id,currency=ready.business.currencyCode;
@@ -19,7 +21,7 @@ export function FinancialView({runtime,ready,online,dashboard,onNavigate}:{runti
  const seq=useRef(0);
  useEffect(()=>{
   const token=++seq.current;
-  if(!allowed||!online)return;
+  if(!allowed||!online||tab!=="financial")return;
   setResult(null);setFailure(null);
   void runtime.api.getFinancialReport(ready.user.id,businessId,scope,ready.membership.role,range).then(raw=>{
    const active=runtime.getCurrentReadyState();
@@ -27,15 +29,16 @@ export function FinancialView({runtime,ready,online,dashboard,onNavigate}:{runti
    if(seq.current===token)setResult({key,report:raw});
   }).catch(()=>{if(seq.current===token)setFailure(key);});
   return()=>{++seq.current;};
- },[runtime,key,allowed,online]);
+ },[runtime,key,allowed,online,tab]);
  const report=allowed&&online&&result?.key===key?result.report:null;
  const formatDate=(value:string,timezone:string)=>new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:timezone}).format(new Date(value));
  return <div className="dsk-screen">
   <div className="dsk-screen__head"><div><div className="dsk-screen__eyebrow">Verified financial overview</div><h1 className="dsk-screen__title">{dashboard?"Dashboard":"Reports & analytics"}</h1><p className="dsk-screen__subtitle">{scope?ready.branch.name:"All branches"} · {currency==="GHS"?"₵":currency}</p></div><div className="dsk-screen__actions">{dashboard&&<button className="dsk-btn dsk-btn--gold" onClick={()=>onNavigate("pos")}><IconSell width={16} height={16}/>New sale</button>}<button className="dsk-btn dsk-btn--outline" disabled={!allowed||!online} onClick={()=>setRevision(n=>n+1)}><IconRefresh width={16} height={16}/>Refresh</button></div></div>
   {dashboard&&<div className="dsk-cmdbar"><span>Local queue: {ready.queue.pending} pending · {ready.queue.blocked} blocked · {ready.queue.failed} need review</span><div className="dsk-cmdbar__spacer"/><button className="dsk-btn dsk-btn--outline" onClick={()=>onNavigate("sales")}>Sales</button><button className="dsk-btn dsk-btn--outline" onClick={()=>onNavigate("inventory")}>Inventory</button>{allowed&&<button className="dsk-btn dsk-btn--outline" onClick={()=>onNavigate("reports")}>Reports</button>}</div>}
   {!allowed?<p>Financial reports are restricted to authorized management and accounting roles.</p>:!online?<p>Connect online to retrieve verified ledger reports. No sample or stale financial figures are substituted.</p>:<>
-   {!dashboard&&<div className="dsk-cmdbar"><label>Period <select aria-label="Report period" value={range} onChange={e=>{const value=financialRanges.find(x=>x[0]===e.target.value);if(value)setRange(value[0]);}}>{financialRanges.map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>{allAllowed&&<label>Scope <select aria-label="Report branch scope" value={all?"all":"branch"} onChange={e=>setAll(e.target.value==="all")}><option value="branch">Current branch</option><option value="all">All branches</option></select></label>}</div>}
-   {failure===key?<p role="alert">Could not verify the financial report. Refresh to try again.</p>:!report?<p role="status">Loading verified report…</p>:<>
+   {!dashboard&&<div className="dsk-cmdbar">{(["financial","credit","forecast"] as const).map(t=><button type="button" key={t} className="dsk-btn dsk-btn--outline" aria-pressed={tab===t} onClick={()=>setTab(t)}>{t==="financial"?"Financial summary":t==="credit"?"Credit aging":"Cash forecast"}</button>)}</div>}
+   {!dashboard&&<div className="dsk-cmdbar">{tab==="financial"&&<label>Period <select aria-label="Report period" value={range} onChange={e=>{const value=financialRanges.find(x=>x[0]===e.target.value);if(value)setRange(value[0]);}}>{financialRanges.map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>}{allAllowed&&<label>Scope <select aria-label="Report branch scope" value={all?"all":"branch"} onChange={e=>setAll(e.target.value==="all")}><option value="branch">Current branch</option><option value="all">All branches</option></select></label>}</div>}
+   {tab!=="financial"?<CreditForecastPanel key={actorKey+":"+scope+":"+tab+":"+revision} runtime={runtime} ready={ready} scope={scope} kind={tab}/>:failure===key?<p role="alert">Could not verify the financial report. Refresh to try again.</p>:!report?<p role="status">Loading verified report…</p>:<>
     <p className="dsk-text-muted">Period: {formatDate(report.period.from,report.period.timezone)} – {formatDate(report.period.to,report.period.timezone)} · {report.period.timezone}</p>
     <div className="dsk-statgrid">
      <StatCard label="Net revenue" value={fmtMoneyMinor(report.flow.netRevenueMinor,currency)} icon={<IconTrendUp/>} tone="positive" hint="After recorded returns, tax separate"/>
