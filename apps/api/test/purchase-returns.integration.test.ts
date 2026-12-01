@@ -35,6 +35,12 @@ describe("purchase returns", () => {
   const detail = async()=>app.inject({method:"GET",url:`/v1/purchases/${purchaseId}?businessId=${businessId}`,headers});
   const originalDetail = await detail();
   expect(originalDetail.statusCode).toBe(200);
+  const exact=await app.inject({method:"GET",url:`/v1/purchases/${purchaseId}?businessId=${businessId}&branchId=${branchId}`,headers});
+  expect(exact.statusCode,exact.body).toBe(200);
+  expect(exact.headers["cache-control"]).toContain("no-store");
+  expect(exact.json()).toEqual(originalDetail.json());
+  expect((await app.inject({method:"GET",url:`/v1/purchases/${purchaseId}?businessId=${businessId}&branchId=00000000-0000-4000-8000-000000000000`,headers})).statusCode).toBe(404);
+  expect((await app.inject({method:"GET",url:`/v1/purchases/${purchaseId}?businessId=${businessId}&branchId=invalid`,headers})).statusCode).toBe(400);
   expect(originalDetail.json().returnTotals).toMatchObject({count:0,recoveryMinor:0,receiptMinor:30000,receiptLessRecoveryMinor:30000});
   expect(originalDetail.json().lines[0]).toMatchObject({purchaseQuantity:2,stockQuantity:1500,returnedQuantity:0,remainingQuantity:2});
   const purchaseLineId = originalDetail.json().lines[0].id;
