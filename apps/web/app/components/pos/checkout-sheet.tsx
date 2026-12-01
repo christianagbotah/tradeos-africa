@@ -95,6 +95,7 @@ export function CheckoutSheet({
 }: CheckoutSheetProps) {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [hubtelSelected,setHubtelSelected] = useState(false);
+  const [momoReceiptKey,setMomoReceiptKey]=useState<string|null>(null);
   const [hubtelAvailable,setHubtelAvailable] = useState(false);
   const [preferredGateway,setPreferredGateway]=useState("HUBTEL");
   const gatewayLabel:Record<string,string>={
@@ -182,12 +183,15 @@ export function CheckoutSheet({
     activeCustomer:Boolean(customer?.active),
     availableCreditMinor,
   });
+  const directMomo=paymentMethod==="MOMO"&&!hubtelSelected;
+  const reviewedMomoKey=JSON.stringify([businessId,branchId,currencyCode,quoteKey,totalMinor,amountToCollect,creditMinor,selectedApprovals,online,reviewVersion]);
+  const momoConfirmed=directMomo&&momoReceiptKey===reviewedMomoKey;
   const stockError=cartStockError(lines,sellable);
   const canQuickCash=!stockError&&quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
     !hubtelSelected&&paymentMethod==="CASH"&&!splitWithCredit&&!customer&&
     Number.isSafeInteger(totalMinor)&&totalMinor>=0;
   const canCharge = !stockError&&quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
-    (!hubtelSelected||(online&&hubtelAvailable))&&
+    (!hubtelSelected||(online&&hubtelAvailable))&&(!directMomo||momoConfirmed)&&
     splitValid&&creditReady&&(paymentMethod!=="CUSTOMER_CREDIT"||online)&&
     (paymentMethod!=="CASH" || (cashReceivedMinor!==null &&
       cashReceivedMinor>=amountToCollect));
@@ -206,6 +210,7 @@ export function CheckoutSheet({
       setPaymentMethod(electronicVoice?
         (voiceMethod==="CARD"?"CARD":"MOMO"):voiceMethod);
       setHubtelSelected(electronicVoice);
+      setMomoReceiptKey(null);
       setCashReceivedMinor(null);
       setQuickManual(false);
       submittingRef.current=false;
@@ -285,10 +290,11 @@ export function CheckoutSheet({
   },[open,online,businessId,cashOnly]);
   if (!open) return null;
 
-  function chooseTender(next:"CASH"|"MOMO"|"CARD"|"CUSTOMER_CREDIT"){
+  function chooseTender(next:"CASH"|"MOMO"|"CARD"|"CUSTOMER_CREDIT",electronic=false){
     if (cashOnly && next !== "CASH") return;
     setPaymentMethod(next);
-    setHubtelSelected(next==="MOMO"||next==="CARD");
+    setHubtelSelected(electronic&&(next==="MOMO"||next==="CARD"));
+    setMomoReceiptKey(null);
     setCashReceivedMinor(null);setPaidNowMinor(null);
     setSplitWithCredit(false);setVoiceSuggestion(null);
     setVoiceAmountCopied(false);
@@ -318,6 +324,7 @@ export function CheckoutSheet({
       if (!canCharge || busy) return;
     } else if (!exactMode || busy) return;
     if (submittingRef.current) return;
+    if(directMomo&&!momoConfirmed){setError("Confirm the exact direct MoMo amount was received before recording the sale.");return;}
     submittingRef.current=true;
     if(online&&!quoteReady){
       submittingRef.current=false;
@@ -363,7 +370,7 @@ export function CheckoutSheet({
           itemId: l.sellable.itemId,
           saleUnitCode: l.sellable.unitCode,
           quantity: l.quantity,
-          ...(online||(paymentMethod==="CASH"&&!splitWithCredit)?{expectedUnitPriceMinor:lineNetMinor(l,i)}:{}),
+          ...(online||((paymentMethod==="CASH"||directMomo)&&!splitWithCredit)?{expectedUnitPriceMinor:lineNetMinor(l,i)}:{}),
           ...(selectedApprovals[l.sellable.key]?{
             priceApprovalId:selectedApprovals[l.sellable.key],
           }:{}),
@@ -754,8 +761,14 @@ export function CheckoutSheet({
                     </span>
                   </button>
                   {!cashOnly ? <button type="button" className="tos-pay-card"
-                    aria-pressed={hubtelSelected}
+                    aria-pressed={directMomo}
                     onClick={()=>chooseTender("MOMO")}>
+                    <span className="tos-pay-card__icon-wrap" aria-hidden="true"><IconSmartphone className="tos-pay-card__icon"/></span>
+                    <span className="tos-pay-card__text"><span className="tos-pay-card__label">MoMo</span><span className="tos-pay-card__sub">Direct wallet transfer</span></span>
+                  </button>:null}
+                  {!cashOnly ? <button type="button" className="tos-pay-card"
+                    aria-pressed={hubtelSelected}
+                    onClick={()=>chooseTender("MOMO",true)}>
                     <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                       <IconSmartphone className="tos-pay-card__icon"/>
                     </span>
@@ -763,7 +776,8 @@ export function CheckoutSheet({
                       <span className="tos-pay-card__label">Electronic</span>
                     </span>
                   </button> : null}
-                  {!cashOnly ?
+                </div>
+                  {!cashOnly ? <div className="tos-pay-cards" role="group" aria-label="Customer credit">
                   <button type="button" className="tos-pay-card"
                     aria-pressed={!hubtelSelected&&paymentMethod==="CUSTOMER_CREDIT"}
                     onClick={()=>chooseTender("CUSTOMER_CREDIT")}>
@@ -773,8 +787,7 @@ export function CheckoutSheet({
                     <span className="tos-pay-card__text">
                       <span className="tos-pay-card__label">Pay later</span>
                     </span>
-                  </button> : null}
-                </div>
+                  </button></div> : null}
                 {hubtelSelected && !cashOnly?<section className="tos-section"
                   aria-label="Electronic payment type">
                   <div className="tos-section__head">
@@ -785,7 +798,7 @@ export function CheckoutSheet({
                       aria-label="Electronic payment type">
                       <button type="button" className="tos-pay-card"
                         aria-pressed={paymentMethod==="MOMO"}
-                        onClick={()=>chooseTender("MOMO")}>
+                        onClick={()=>chooseTender("MOMO",true)}>
                         <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                           <IconSmartphone className="tos-pay-card__icon"/>
                         </span>
@@ -796,7 +809,7 @@ export function CheckoutSheet({
                       </button>
                       <button type="button" className="tos-pay-card"
                         aria-pressed={paymentMethod==="CARD"}
-                        onClick={()=>chooseTender("CARD")}>
+                        onClick={()=>chooseTender("CARD",true)}>
                         <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                           <IconCreditCard className="tos-pay-card__icon"/>
                         </span>
@@ -898,6 +911,14 @@ export function CheckoutSheet({
                 verification. Use Sales to resume; never create duplicate payments.
               </p>:null}
 
+              {directMomo?<section className="tos-section" aria-label="Direct mobile money receipt">
+                <p style={{lineHeight:1.5}}>The customer transfers money directly to your business MoMo wallet. TradeOS does not send a payment request in this mode.</p>
+                <label style={{display:"flex",gap:10,alignItems:"flex-start",fontWeight:650}}>
+                  <input type="checkbox" disabled={busy||!quoteReady||!approvalValid||!Number.isSafeInteger(amountToCollect)||amountToCollect<=0}
+                    checked={momoConfirmed} onChange={e=>setMomoReceiptKey(e.target.checked?reviewedMomoKey:null)}/>
+                  <span>I confirm that <strong>{formatMoney(amountToCollect,currencyCode)}</strong> has arrived in the business MoMo wallet.</span>
+                </label>
+              </section>:null}
               {paymentMethod === "CASH" ? (
                 <>
                   <MoneyInput
@@ -937,7 +958,7 @@ export function CheckoutSheet({
 
               {(error??stockError) ? (
                 <div className="tos-banner tos-banner--danger" role="alert">
-                  <span className="tos-banner__title">{error}</span>
+                  <span className="tos-banner__title">{error??stockError}</span>
                 </div>
               ) : null}
               </>}
@@ -955,7 +976,7 @@ export function CheckoutSheet({
               loading={busy}
               disabled={!canCharge}
             >
-              {hubtelSelected?`Request Hubtel payment ${formatMoney(totalMinor,currencyCode)}`:`Charge ${formatMoney(totalMinor,currencyCode)}`}
+              {hubtelSelected?`Request ${gatewayName} payment ${formatMoney(totalMinor,currencyCode)}`:directMomo?`Record MoMo ${formatMoney(amountToCollect,currencyCode)}`:`Charge ${formatMoney(totalMinor,currencyCode)}`}
             </Button>
           </div>
         ) : null}
