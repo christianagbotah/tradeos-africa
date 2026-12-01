@@ -15,6 +15,7 @@ export type MobileSellableItem = {
   trackStock: boolean;
   stockUnitCode: string | null;
   availableStock: number | null;
+  stockPerSaleUnit?:number|null;
 };
 
 export type MobileCartLine = MobileSellableItem & { quantity: number };
@@ -59,6 +60,7 @@ export function projectSellableItems(catalog: readonly MobileCatalogItem[], inve
       priceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
+      stockPerSaleUnit: item.trackStock ? stockFactor(item,unit.code) : null,
       availableStock: item.trackStock ? lastKnownSellableStock(inventoryByItem.get(item.id),item.stockUnitCode) : null,
     })));
 }
@@ -87,24 +89,64 @@ export function filterSellableItems(items: readonly MobileSellableItem[], query:
   });
 }
 
-/** Presentation guard only. Preserve Quick Serve's existing known-stock check;
- * Standard POS continues to defer inventory policy to authoritative sale processing. */
+/** Resolve product-specific selling-unit conversion, including reciprocal paths. */
+function stockFactor(item:MobileCatalogItem,from:string):number|null{
+ const to=item.stockUnitCode;if(!to)return null;if(from===to)return 1;
+ const edges=new Map<string,Map<string,number>>();
+ for(const r of item.conversions){
+  if(!Number.isFinite(r.factor)||r.factor<=0)return null;
+  for(const [a,b,f] of [[r.fromUnitCode,r.toUnitCode,r.factor],[r.toUnitCode,r.fromUnitCode,1/r.factor]] as const){
+   const m=edges.get(a)??new Map<string,number>();m.set(b,f);edges.set(a,m);
+  }
+ }
+ const queue=[{unit:from,factor:1}],visited=new Set([from]);
+ while(queue.length){const current=queue.shift()!;for(const [unit,f] of edges.get(current.unit)??[]){
+  if(visited.has(unit))continue;const factor=current.factor*f;if(!Number.isFinite(factor)||factor<=0)return null;
+  if(unit===to)return factor;visited.add(unit);queue.push({unit,factor});
+ }}
+ return null;
+}
+function factorFor(item:MobileSellableItem):number|null{
+ if(!item.stockUnitCode)return null;
+ if(item.unitCode===item.stockUnitCode)return 1;
+ const f=item.stockPerSaleUnit;return typeof f==="number"&&Number.isFinite(f)&&f>0?f:null;
+}
+/** All quantities for an item share one stock pool, even when selling different units.
+ * Missing tracked-stock evidence fails closed; non-stock services remain sellable. */
+export function cartStockError(cart:readonly MobileCartLine[],fresh?:readonly MobileSellableItem[]):string|null{
+ const demand=new Map<string,{used:number;available:number;name:string;unit:string}>();
+ for(const l of cart){
+  const item=fresh?fresh.find(x=>x.key===l.key&&x.itemId===l.itemId&&x.unitCode===l.unitCode):l;
+  if(!item)return l.name+" is no longer available for sale. Refresh the catalog.";
+  if(!item.trackStock)continue;
+  const f=factorFor(item),a=item.availableStock;
+  if(f===null||a===null||!Number.isFinite(a))return item.name+": stock cannot be verified. Refresh stock before selling.";
+  const used=l.quantity*f;
+  if(!Number.isFinite(used)||used<=0)return item.name+": invalid stock quantity.";
+  const old=demand.get(item.itemId),available=Math.min(old?.available??a,a),total=(old?.used??0)+used;
+  if(total>available+1e-9)return item.name+": only "+Math.max(0,available)+" "+item.stockUnitCode+" available. Reduce the quantity.";
+  demand.set(item.itemId,{used:total,available,name:item.name,unit:item.stockUnitCode!});
+ }
+ return null;
+}
+function requireStock(cart:readonly MobileCartLine[]){const error=cartStockError(cart);if(error)throw new Error(error);}
+/** Standard and Quick Serve both prevent adding unavailable stock. */
 export function canAddPosItem(item: MobileSellableItem, canSell: boolean, checkoutBusy: boolean, quickServe: boolean): boolean {
-  return canSell && !checkoutBusy && !(quickServe && item.trackStock &&
-    item.availableStock !== null && item.availableStock <= 0);
+  return canSell && !checkoutBusy && cartStockError([{...item,quantity:1}])===null;
 }
 
 export function addCartItem(cart: readonly MobileCartLine[], item: MobileSellableItem): MobileCartLine[] {
   assertSellable(item);
   const existing = cart.find((line) => line.key === item.key);
-  if (!existing) return [...cart, { ...item, quantity: 1 }];
-  return cart.map((line) => line.key === item.key ? { ...line, ...item, quantity: line.quantity + 1 } : line);
+  const next=existing?cart.map(line=>line.key===item.key?{...line,...item,quantity:line.quantity+1}:line):[...cart,{...item,quantity:1}];
+  requireStock(next);return next;
 }
 
 export function setCartQuantity(cart: readonly MobileCartLine[], key: string, quantity: number): MobileCartLine[] {
   assertQuantity(quantity);
   if (!cart.some((line) => line.key === key)) throw new Error("Cart line was not found.");
-  return cart.map((line) => line.key === key ? { ...line, quantity } : line);
+  const next=cart.map(line=>line.key===key?{...line,quantity}:line);
+  const old=cart.find(l=>l.key===key)!;if(quantity>old.quantity)requireStock(next);return next;
 }
 
 export function removeCartLine(cart: readonly MobileCartLine[], key: string): MobileCartLine[] {
@@ -135,6 +177,7 @@ export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutatio
     if (!line.itemId.trim() || !line.unitCode.trim()) throw new Error("Every sale line needs an item and sale unit.");
   }
 
+  requireStock(input.cart);
   if(!validMobileCartPreview(input.cart))throw new Error("Review item prices and quantities before recording the sale.");
   return {
     clientId: input.clientId,

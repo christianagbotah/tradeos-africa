@@ -573,3 +573,12 @@ it("fails closed if a business context no longer matches the verified membership
  expect(runtime.getCurrentReadyState()).toBeNull();
  expect(api.pushes).toHaveLength(0);
 });
+
+it("rejects refreshed insufficient stock before writing an offline mutation",async()=>{
+ const {runtime,api}=await readyHarness();
+ const cart=addCartItem([],projectSellableItems(api.catalog.items,api.inventory.items)[0]!);
+ api.inventory.items[0]!.available=0;
+ await expect(runtime.createSale(cart,"CASH",true)).rejects.toThrow(/only 0/);
+ expect((await runtime.queue.getSnapshot()).pending).toHaveLength(0);
+ expect(api.pushes).toHaveLength(0);
+});

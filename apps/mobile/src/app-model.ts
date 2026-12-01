@@ -11,6 +11,7 @@ import {
 } from "./runtime";
 import {
   addCartItem,
+  cartStockError,
   validMobileCartPreview,
   removeCartLine,
   setCartQuantity as updateCartQuantity,
@@ -46,7 +47,7 @@ export type MobileAppSnapshot = {
  * synchronization must finish before another sale can be captured. */
 export function canSubmitMobileSale(state: MobileAppSnapshot): boolean {
   return state.phase==="READY"&&state.bootstrap?.status==="READY"&&
-    state.cart.length>0&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart);
+    state.cart.length>0&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart)&&cartStockError(state.cart,state.commerce?.items)===null;
 }
 
 const emptyQueue: QueueState = { pending: 0, blocked: 0, failed: 0 };
@@ -157,13 +158,18 @@ export class MobileAppModel {
 
   addCart(item: MobileSellableItem): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
-    this.state = { ...this.state, cart: addCartItem(this.state.cart, item), saleNotice: null, error: null };
+    try{const cart=addCartItem(this.state.cart,item);const error=cartStockError(cart,this.state.commerce?.items);if(error)throw Error(error);
+      this.state={...this.state,cart,saleNotice:null,error:null};
+    }catch(error){this.state={...this.state,error:error instanceof Error?error.message:"Stock limit reached."};}
     return this.snapshot;
   }
 
   setCartQuantity(key: string, quantity: number): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
-    this.state = { ...this.state, cart: updateCartQuantity(this.state.cart, key, quantity), saleNotice: null, error: null };
+    try{const cart=updateCartQuantity(this.state.cart,key,quantity);const previous=this.state.cart.find(l=>l.key===key);const error=cartStockError(cart,this.state.commerce?.items);
+      if(previous&&quantity>previous.quantity&&error)throw Error(error);
+      this.state={...this.state,cart,saleNotice:null,error:null};
+    }catch(error){this.state={...this.state,error:error instanceof Error?error.message:"Stock limit reached."};}
     return this.snapshot;
   }
 

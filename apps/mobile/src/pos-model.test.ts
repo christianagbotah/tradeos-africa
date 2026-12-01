@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addCartItem,
   canAddPosItem,
+  cartStockError,
   buildSaleMutation,
   displayCartTotalMinor,
   validMobileCartPreview,
@@ -94,7 +95,7 @@ describe("mobile POS sellable projection", () => {
     expect(items[0]?.availableStock).toBe(0);
     expect(items[1]?.availableStock).toBe(0);
     expect(canAddPosItem(items[0]!,true,false,true)).toBe(false);
-    expect(canAddPosItem(items[0]!,true,false,false)).toBe(true);
+    expect(canAddPosItem(items[0]!,true,false,false)).toBe(false);
     expect(lastKnownSellableStock({...physical,reservedForPickup:10,sellableAvailable:18},"bag")).toBe(18);
     expect(lastKnownSellableStock(physical,"bag")).toBe(28);
     expect(lastKnownSellableStock(physical,"ton")).toBeNull();
@@ -306,4 +307,19 @@ describe("mobile POS presentation guards", () => {
     expect(canAddPosItem({...item!, availableStock:null}, true, false, true)).toBe(true);
     expect(canAddPosItem(service!, true, false, true)).toBe(true);
   });
+});
+
+it("blocks zero, unknown and over-limit stock before a sale enters the queue",()=>{
+ const [bag,tonne,service]=projectSellableItems(catalog,[{...inventory[0]!,available:3}]);
+ let cart=addCartItem([],bag!);cart=setCartQuantity(cart,bag!.key,3);
+ expect(()=>addCartItem(cart,bag!)).toThrow(/only 3/);
+ expect(()=>setCartQuantity(cart,bag!.key,4)).toThrow(/only 3/);
+ expect(()=>addCartItem([],tonne!)).toThrow(/only 3/);
+ expect(()=>addCartItem([],{...bag!,availableStock:0})).toThrow(/only 0/);
+ expect(()=>addCartItem([],{...bag!,availableStock:null})).toThrow(/cannot be verified/);
+ expect(addCartItem([],service!)).toHaveLength(1);
+ const [largeBag,largeTonne]=projectSellableItems(catalog,inventory);
+ const combined=addCartItem(addCartItem([],largeBag!),largeTonne!);
+ expect(()=>setCartQuantity(combined,largeBag!.key,9)).toThrow(/only 28/);
+ expect(cartStockError(cart,[{...bag!,availableStock:2}])).toMatch(/only 2/);
 });

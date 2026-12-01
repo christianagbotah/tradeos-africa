@@ -16,6 +16,7 @@ import {
 } from "./api-client";
 import {
   buildSaleMutation,
+  cartStockError,
   projectSellableItems,
   type MobileCartLine,
   type MobileImmediatePaymentMethod,
@@ -254,6 +255,22 @@ export class MobileRuntime {
     if(this.saleBusy)throw new MobileRuntimeError("A sale is already being recorded.");
     this.saleBusy=true;
     try{
+    // Online: re-read real stock immediately before queueing. Offline:
+    // block repeat sales of items with unresolved local sale evidence.
+    // The server still atomically checks stock under its catalog locks.
+    const stockError=cartStockError(cart);if(stockError)throw new MobileRuntimeError(stockError);
+    if(online&&cart.some(l=>l.trackStock)){
+      const [catalog,inventory]=await Promise.all([this.options.api.getCatalog(ready.business.id),this.options.api.getInventory(ready.business.id,ready.branch.id)]);
+      const fresh=projectSellableItems(catalog.items,inventory.items);
+      const error=cartStockError(cart,fresh);if(error)throw new MobileRuntimeError(error);
+      if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+    }
+    if(cart.some(l=>l.trackStock)){
+      const pending=await this.queue.getSnapshot();
+      const earlier=[...pending.pending,...pending.failed.map(f=>f.mutation)].filter(m=>m.businessId===ready.business.id&&m.branchId===ready.branch.id&&m.mutationType==="SALE_CREATE");
+      const ids=new Set(cart.filter(l=>l.trackStock).map(l=>l.itemId));
+      if(earlier.some(m=>{const lines=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;return !Array.isArray(lines)||lines.some(l=>!!l.itemId&&ids.has(l.itemId));}))throw new MobileRuntimeError("An earlier sale of this product is awaiting synchronization or review. Resolve it before selling more.");
+    }
     const clientMutationId = this.options.createMutationId();
     const mutation = buildSaleMutation({
       clientId: await this.options.persistence.getOrCreateDeviceKey(),

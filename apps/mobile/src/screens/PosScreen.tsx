@@ -18,7 +18,7 @@ import type {
   MobileImmediatePaymentMethod,
   MobileSellableItem,
 } from "../pos-model";
-import { canAddPosItem, displayCartTotalMinor, validMobileCartPreview, filterSellableItems, visibleQuickServeGroups, QUICK_SERVE_PAGE_SIZE } from "../pos-model";
+import { canAddPosItem, cartStockError, displayCartTotalMinor, validMobileCartPreview, filterSellableItems, visibleQuickServeGroups, QUICK_SERVE_PAGE_SIZE } from "../pos-model";
 import {PdfDeliveryPanel} from "./PdfDeliveryPanel";
 import type {MobileApiClient,MobileOwnCashShiftStatus} from "../api-client";
 import {PosCashShiftPanel} from "./PosCashShiftPanel";
@@ -128,6 +128,7 @@ export function PosScreen({
           {activeQuote.review.changed?<>{activeQuote.review.cart.filter((l,i)=>l.priceMinor!==snapshot.cart[i]?.priceMinor).map(l=><Text key={l.key} style={styles.sectionCopy}>{l.name} · {l.unitLabel} · {formatMoney(l.priceMinor,currencyCode)}</Text>)}<Text style={styles.quickTotal}>{formatMoney(activeQuote.review.totalMinor,currencyCode)}</Text><Button variant="secondary" accessibilityLabel="Apply reviewed selling prices" disabled={snapshot.checkoutBusy||snapshot.syncing} onPress={()=>{if(priceKey)onApplyPriceReview(priceKey,activeQuote.raw);}}>Apply reviewed prices</Button></>:null}
         </>:quoteFailed?<><Text style={styles.sectionCopy}>Current prices could not be verified. Refresh before collecting payment.</Text><Button variant="secondary" accessibilityLabel="Refresh current selling prices" onPress={()=>setQuoteRetry(n=>n+1)}>Refresh prices</Button></>:<Text style={styles.sectionCopy}>Verifying current prices…</Text>}
       </Card>:null}
+      {snapshot.cart.length>0&&cartStockError(snapshot.cart,snapshot.commerce?.items)?<Banner tone="warning" title="Stock limit" message={cartStockError(snapshot.cart,snapshot.commerce?.items)!}/>:null}
       {!validPreview?<Banner tone="warning" title="Review cart" message="A price or quantity is invalid. Correct the cart before recording a sale."/>:null}
       <View style={styles.modeRow}>
         <Pressable accessibilityRole="button" accessibilityLabel="Standard POS mode"
