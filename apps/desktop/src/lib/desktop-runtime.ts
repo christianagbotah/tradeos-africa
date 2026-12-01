@@ -30,6 +30,7 @@ import {
   type DesktopMembership,
   type DesktopUser,
 } from "./desktop-api-client.js";
+import {canRecordDesktopReceipt,eligibleReceivingAccounts,validCustomerRecord,type CustomerReceiptInput} from "./customer-directory.js";
 import {lastKnownSellableStock} from "./stock-evidence.js";
 import { buildSaleMutation } from "./sale-mutation.js";
 import type {
@@ -52,6 +53,7 @@ type RuntimeApi = Pick<
   | "createCustomerContact"
   | "updateCustomerContact"
   | "updateCustomerCredit"
+  | "getReceivingAccounts"
   | "getSales"
   | "getPostedSales"
   | "getPostedSale"
@@ -330,6 +332,35 @@ export class DesktopRuntime {
     return completedSale
       ?{clientMutationId,outcome:"SYNCED",queue,completedSale}
       :{clientMutationId,outcome:"NEEDS_REVIEW",queue,errorCode:"COMPLETION_UNVERIFIED",errorMessage:"Completed sale and final amount could not be verified. Check sales history and sync evidence before recording another sale."};
+    }finally{this.saleBusy=false;}
+  }
+
+  async recordCustomerReceipt(input:CustomerReceiptInput,online:boolean){
+    this.assertIdle();this.saleBusy=true;
+    try{
+      const ready=this.requireReady();
+      if(!online||!canRecordDesktopReceipt(ready.membership.role))throw new DesktopRuntimeError("An authorized online workspace is required.");
+      if(!Number.isSafeInteger(input.amountMinor)||input.amountMinor<=0)throw new DesktopRuntimeError("Enter a positive receipt amount.");
+      const actor={userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId};
+      const [detail,rawAccounts]=await Promise.all([this.api.getCustomerDetails(actor,input.customerId),this.api.getReceivingAccounts(actor,ready.branch.id)]);
+      if(!validCustomerRecord(detail.customer)||detail.customer.id!==input.customerId||!detail.customer.active)throw new DesktopRuntimeError("Select an active verified customer.");
+      if(!eligibleReceivingAccounts(rawAccounts,ready.business.id,ready.branch.id,ready.business.currencyCode).some(a=>a.id===input.moneyAccountId&&a.method===input.method))throw new DesktopRuntimeError("Select a current receiving account for this branch and payment method.");
+      const prior=await this.queue.getSnapshot();
+      const same=(m:{businessId:string;mutationType:string;payload:unknown})=>m.businessId===ready.business.id&&m.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!!m.payload&&typeof m.payload==="object"&&(m.payload as Record<string,unknown>).customerId===input.customerId;
+      if(prior.pending.some(same)||prior.failed.some(f=>same(f.mutation)))throw new DesktopRuntimeError("A receipt for this customer needs synchronization or review. Do not enter a replacement.");
+      const clientMutationId=this.options.createMutationId();
+      const mutation={clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:"CUSTOMER_PAYMENT_CREATE" as const,occurredAt:this.options.now(),payload:{...input}};
+      try{
+        if(!await this.queue.enqueue(mutation))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
+        try{await this.flushCurrent(ready,true);}catch{/* Durable pending receipt retains its original ID. */}
+        const snapshot=await this.queue.getSnapshot();
+        const queue=await this.queue.getState(ready.business.id,ready.branch.id);
+        if(this.sameScope(this.current,ready))this.current={...ready,queue};
+        if(snapshot.failed.some(f=>f.mutation.clientMutationId===clientMutationId))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
+        if(snapshot.pending.some(m=>m.clientMutationId===clientMutationId))return {clientMutationId,outcome:"PENDING" as const};
+        const payment=this.queue.getCompletedCustomerPayment(clientMutationId,ready.business.id,ready.branch.id);
+        return payment?{clientMutationId,outcome:"SYNCED" as const,payment}:{clientMutationId,outcome:"NEEDS_REVIEW" as const};
+      }catch{return {clientMutationId,outcome:"NEEDS_REVIEW" as const};}
     }finally{this.saleBusy=false;}
   }
 

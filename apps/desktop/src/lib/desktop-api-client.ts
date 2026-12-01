@@ -462,6 +462,9 @@ export class DesktopApiClient {
   updateCustomerCredit(actor:CustomerActor,id:string,input:{creditLimitMinor:number|null;creditTermsDays:number;expectedUpdatedAt:string}):Promise<{customer:CustomerRecord}>{
     return this.scopedCustomerJson(actor,"/v1/customers/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({businessId:actor.businessId,creditLimitMinor:input.creditLimitMinor,creditTermsDays:input.creditTermsDays,expectedUpdatedAt:input.expectedUpdatedAt})});
   }
+  getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
+    return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
+  }
   private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
     const session=await this.options.sessionStore.getTokens();
     if(!session)throw new NoSessionError();

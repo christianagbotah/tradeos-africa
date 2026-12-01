@@ -5,6 +5,8 @@ import type {
   SyncResponse,
 } from "@tradeos/contracts";
 
+export type CompletedCustomerPayment={paymentId:string;customerId:string;amountMinor:number;balanceMinor:number};
+
 export type QueuedMutation<TPayload = unknown> = ClientMutation<TPayload>;
 
 export type FailedMutation<TPayload = unknown, TResult = unknown> = {
@@ -88,7 +90,11 @@ export type FlushOptions = {
 export class OfflineMutationQueue {
   // Bounded process-local evidence, recorded only after the APPLIED result
   // and durable queue write. Absence from pending is not proof of posting.
-  private readonly acknowledged=new Map<string,{businessId:string;branchId:string|undefined;completedSaleId?:string;completedSaleTotalMinor?:number}>();
+  private readonly acknowledged=new Map<string,{businessId:string;branchId:string|undefined;completedSaleId?:string;completedSaleTotalMinor?:number;customerPayment?:CompletedCustomerPayment}>();
+  getCompletedCustomerPayment(id:string,businessId:string,branchId:string|undefined):CompletedCustomerPayment|undefined{
+    const evidence=this.acknowledged.get(id);
+    return evidence?.businessId===businessId&&evidence.branchId===branchId&&evidence.customerPayment?{...evidence.customerPayment}:undefined;
+  }
   getCompletedSale(id:string,businessId:string,branchId:string|undefined):{saleId:string;totalMinor:number}|undefined{
     const evidence=this.acknowledged.get(id);
     if(evidence?.businessId!==businessId||evidence.branchId!==branchId||
@@ -224,7 +230,11 @@ export class OfflineMutationQueue {
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sale.saleId)?sale.saleId:undefined;
         const completedSaleTotalMinor=completedSaleId&&typeof sale?.totalMinor==="number"&&
           Number.isSafeInteger(sale.totalMinor)&&sale.totalMinor>=0?sale.totalMinor:undefined;
+        const payload=m.payload&&typeof m.payload==="object"?m.payload as Record<string,unknown>:null;
+        const uuid=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+        const customerPayment=m.mutationType==="CUSTOMER_PAYMENT_CREATE"&&sale?.status==="SUCCEEDED"&&uuid(sale.paymentId)&&uuid(sale.customerId)&&sale.customerId===payload?.customerId&&typeof sale.amountMinor==="number"&&Number.isSafeInteger(sale.amountMinor)&&sale.amountMinor>0&&sale.amountMinor===payload?.amountMinor&&typeof sale.balanceMinor==="number"&&Number.isSafeInteger(sale.balanceMinor)?{paymentId:sale.paymentId,customerId:sale.customerId,amountMinor:sale.amountMinor,balanceMinor:sale.balanceMinor}:undefined;
         this.acknowledged.set(m.clientMutationId,{businessId:m.businessId,branchId:m.branchId,
+          ...(customerPayment?{customerPayment}:{}),
           ...(completedSaleId?{completedSaleId}:{}),
           ...(completedSaleTotalMinor!==undefined?{completedSaleTotalMinor}:{})});
       }

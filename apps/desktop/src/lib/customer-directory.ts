@@ -51,3 +51,17 @@ export function normalizeCreditControl(input:{enabled:boolean;limit:string;terms
  if(!/^\d+$/.test(terms)||!Number.isSafeInteger(Number(terms))||Number(terms)>3650)throw Error("Credit terms must be 0–3650 whole days.");
  return {creditLimitMinor:minor,creditTermsDays:Number(terms)};
 }
+
+export type ReceivingAccount={id:string;businessId:string;branchId:string|null;name:string;method:string;currencyCode:string;active:boolean};
+export type CustomerReceiptInput={customerId:string;amountMinor:number;method:string;moneyAccountId:string};
+export const canRecordDesktopReceipt=(role:string)=>["OWNER","ADMIN","MANAGER","CASHIER","ACCOUNTANT"].includes(role);
+export function receiptAmount(value:string,currency:string):number{
+ const normalized=value.trim();
+ const minor=/^\d+(?:\.\d+)?$/.test(normalized)?parseMoneyInput(normalized,currency):null;
+ if(minor===null||!Number.isSafeInteger(minor)||minor<=0)throw Error("Enter a positive amount in the business currency.");
+ return minor;
+}
+export function eligibleReceivingAccounts(raw:unknown,businessId:string,branchId:string,currency:string):ReceivingAccount[]{
+ if(!object(raw)||!Array.isArray(raw.accounts))throw Error("Receiving accounts could not be verified.");
+ return raw.accounts.filter((a):a is ReceivingAccount=>object(a)&&uuid(a.id)&&a.businessId===businessId&&(a.branchId===null||a.branchId===branchId)&&text(a.name)&&typeof a.method==="string"&&["CASH","MOMO","BANK","CARD","OTHER"].includes(a.method)&&a.currencyCode===currency&&a.active===true);
+}
