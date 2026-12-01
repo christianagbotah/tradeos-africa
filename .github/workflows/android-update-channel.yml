@@ -152,6 +152,8 @@ jobs:
           ' <<< "$release" >/dev/null
           id=$(jq -er '.id|select(type=="number" and .>0)' <<< "$release")
           # Publish that exact reviewed release ID, rather than resolving a tag again.
+          # Recheck after the draft upload; leave it unpublished if main advanced.
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)" = "$SHA"
           published=$(gh api --method PATCH "repos/$REPO/releases/$id" -F draft=false)
           jq -e --arg tag "$tag" --arg sha "$SHA" --argjson id "$id" '.id==$id and .draft==false and .prerelease==true and .tag_name==$tag and .target_commitish==$sha' <<< "$published" >/dev/null
           gh api "repos/$REPO/git/ref/tags/$tag" | jq -e --arg sha "$SHA" '.object.type=="commit" and .object.sha==$sha' >/dev/null
