@@ -2,6 +2,7 @@ import {useEffect,useState} from "react";
 import type {CreditAgingReport,CreditAgingSide,CashForecastResponse} from "@tradeos/contracts";
 import type {DesktopRuntime,DesktopReadyState} from "../lib/desktop-runtime.js";
 import {verifiedCreditAging,verifiedCashForecast} from "../lib/financial-view.js";
+import {ReportCsvButton} from "./ReportCsvButton.js";
 import {fmtMoneyMinor} from "../lib/format.js";
 const agingRows=[["Not due","notDueMinor"],["1–30 days overdue","overdue1To30DaysMinor"],["31–60 days overdue","overdue31To60DaysMinor"],["61–90 days overdue","overdue61To90DaysMinor"],["Over 90 days overdue","overdueOver90DaysMinor"],["Due within 7 days","dueWithin7DaysMinor"],["Due within 30 days (includes 7 days)","dueWithin30DaysMinor"]] as const;
 function Aging({title,side,currency}:{title:string;side:CreditAgingSide;currency:string}){
@@ -23,6 +24,7 @@ export function CreditForecastPanel({runtime,ready,scope,kind}:{runtime:DesktopR
  },[runtime,ready,b,scope,currency,kind,days]);
  const data=result?.days===days?result.data:null;
  return <>
+  {data&&!error&&<ReportCsvButton report={data} runtime={runtime} ready={ready} scope={scope}/>}
   {kind==="forecast"&&<div className="dsk-cmdbar"><label>Forecast horizon <select aria-label="Forecast horizon" value={days} onChange={e=>{const n=Number(e.target.value);if(n===7||n===14||n===30)setDays(n);}}><option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option></select></label></div>}
   {error?<p role="alert">Could not verify the report. Refresh to try again.</p>:!data?<p role="status">Loading verified report…</p>:"receivables" in data?<><p>Current credit snapshot · {data.generatedAt}</p><Aging title="Customer receivables" side={data.receivables} currency={currency}/><Aging title="Supplier payables" side={data.payables} currency={currency}/></>:<>
    <p className="dsk-text-muted">Forecast estimate, not guaranteed collections. Confidence: {data.confidence.level} · {data.confidence.historyDaysAvailable} historical days.</p>
