@@ -142,7 +142,7 @@ CREATE TABLE hosted_gateway_live_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id uuid NOT NULL REFERENCES businesses(id),
   attempt_id uuid NOT NULL,
-  event_type text NOT NULL CHECK(event_type IN ('PREPARED','INITIATING','READY','OUTCOME_UNKNOWN','UNPAID','REVIEW_REQUIRED','RECONCILED')),
+  event_type text NOT NULL CHECK(event_type IN ('PREPARED','INITIATING','READY','OUTCOME_UNKNOWN','VERIFY_REQUESTED','UNPAID','REVIEW_REQUIRED','RECONCILED')),
   occurred_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY(business_id,attempt_id) REFERENCES hosted_gateway_live_attempts(business_id,id)
 );

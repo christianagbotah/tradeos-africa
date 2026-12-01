@@ -23,7 +23,7 @@ export async function getHostedLiveAdmission(db:Db,businessId:string,branchId:st
   "JOIN money_accounts m ON m.business_id=a.business_id AND m.id=a.clearing_account_id "+
   "JOIN platform_users reviewer ON reviewer.id=a.reviewed_by_platform_user_id JOIN platform_users approver ON approver.id=a.approved_by_platform_user_id "+
   "WHERE a.business_id=$1 AND a.branch_id=$2 AND a.provider_code=$3 AND a.payment_method=$4 "+
-  "AND b.status='ACTIVE' AND b.country_code='GH' AND b.currency_code='GHS' AND br.is_active "+
+  "AND reviewer.is_active AND approver.is_active AND reviewer.role IN ('SUPER_ADMIN','PLATFORM_ADMIN') AND approver.role IN ('SUPER_ADMIN','PLATFORM_ADMIN') AND b.status='ACTIVE' AND b.country_code='GH' AND b.currency_code='GHS' AND br.is_active "+
   "AND c.status='VERIFIED' AND c.verified_at IS NOT NULL AND c.activation_requested_at IS NOT NULL AND c.revision=a.credential_revision "+
   "AND m.active AND m.method=a.payment_method AND m.kind='OTHER' AND m.provider=a.provider_code AND m.currency_code='GHS' AND (m.branch_id IS NULL OR m.branch_id=a.branch_id) "+
   "AND NOT EXISTS(SELECT 1 FROM hosted_gateway_live_revocations r WHERE r.admission_id=a.id)",
