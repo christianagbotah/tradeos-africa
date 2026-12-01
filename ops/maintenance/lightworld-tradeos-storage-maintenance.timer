@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly bounded TradeOS storage maintenance
+[Timer]
+OnCalendar=Sun *-*-* 04:43:00 UTC
+RandomizedDelaySec=15min
+Persistent=false
+[Install]
+WantedBy=timers.target

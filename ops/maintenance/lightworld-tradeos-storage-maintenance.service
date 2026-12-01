@@ -1,0 +1,10 @@
+[Unit]
+Description=TradeOS bounded generated runner retention and release inventory
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lightworld-tradeos-storage-maintenance
+TimeoutStartSec=120
+Nice=15
+IOSchedulingClass=idle
+Environment=HOME=/root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
