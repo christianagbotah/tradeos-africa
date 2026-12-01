@@ -158,6 +158,18 @@ export interface DesktopSale {
 export interface DesktopSaleListResponse {
   items: DesktopSale[];
 }
+export type PostedSaleSummary={
+ id:string;status:string;currencyCode:string;totalMinor:number;
+ refundTotalMinor:number;refundSettledMinor:number;refundPendingMinor:number;refundFailedMinor:number;
+ createdAt:string;completedAt:string|null;customer:{name:string|null;phone:string|null}|null;cashierName:string|null;
+ payments:Array<{method:string;amountMinor:number;status:string}>;
+};
+export type PostedSaleDetail={
+ id:string;businessId:string;branchId:string;status:string;currencyCode:string;totalMinor:number;
+ createdAt:string;completedAt:string|null;customer:{id:string;name:string|null;phone:string|null}|null;cashierName:string|null;
+ lines:Array<{id:string;itemName:string;quantity:number;saleUnitCode:string;unitNetMinor:number;lineTotalMinor:number;quantityReturned:number}>;
+ payments:Array<{id:string;method:string;amountMinor:number;status:string;refundedMinor:number}>;
+};
 
 export interface DesktopDashboardKpis {
   todaySalesMinor: number;
@@ -441,6 +453,16 @@ export class DesktopApiClient {
     return this.authorizedJson<DesktopSaleListResponse>(`/v1/sales?${query.toString()}`, {
       method: "GET",
     });
+  }
+
+  getPostedSales(businessId:string,branchId:string,search:string):Promise<{sales:PostedSaleSummary[]}>{
+    const query=new URLSearchParams({businessId,branchId,limit:"100"});
+    if(search.trim())query.set("query",search.trim());
+    return this.authorizedJson("/v1/sales?"+query,{method:"GET",cache:"no-store"});
+  }
+
+  getPostedSale(businessId:string,saleId:string):Promise<{sale:PostedSaleDetail}>{
+    return this.authorizedJson("/v1/sales/"+encodeURIComponent(saleId)+"?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store"});
   }
 
   getDashboardKpis(businessId: string, branchId: string): Promise<DesktopDashboardKpis> {

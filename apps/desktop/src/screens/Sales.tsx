@@ -9,14 +9,15 @@
  *   - SIGNED OUT: renders an AccessState.
  *   - READY: loads sales from the API; on failure renders an AccessState.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { DesktopSaleRow, ScreenId } from "../lib/types.js";
 import { SAMPLE_SALES } from "../lib/sample-data.js";
-import type { DesktopSaleListResponse } from "../lib/desktop-api-client.js";
 import type { DesktopRuntime, DesktopReadyState } from "../lib/desktop-runtime.js";
 import { fmtMoneyMinor, fmtDateTime } from "../lib/format.js";
 import { EmptyState } from "../components/EmptyState.js";
 import { AccessState } from "../components/AccessState.js";
+import {PostedSales} from "./PostedSales.js";
+import {canReadPostedSales} from "../lib/posted-sales.js";
 import { DemoBanner } from "../components/DemoBanner.js";
 import {
   IconReceipt,
@@ -59,77 +60,18 @@ export interface SalesProps {
   onNavigate: (id: ScreenId) => void;
 }
 
-export function Sales({ runtime, ready, online, demoMode, onSignIn }: SalesProps) {
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<SaleStatusFilter>("all");
-  const [selected, setSelected] = useState<DesktopSaleRow | null>(null);
-  const [sales, setSales] = useState<readonly DesktopSaleRow[]>(demoMode ? SAMPLE_SALES : []);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (demoMode || !runtime || !ready) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    runtime.api.getSales(ready.membership.businessId, ready.branch.id)
-      .then((res: DesktopSaleListResponse) => {
-        if (cancelled) return;
-        setSales(res.items);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [demoMode, runtime, ready, online]);
-
-  const rows = useMemo(() => {
-    return sales.filter((s) => {
-      const matchesQuery =
-        !query ||
-        s.receiptNo.toLowerCase().includes(query.toLowerCase()) ||
-        s.customerName.toLowerCase().includes(query.toLowerCase());
-      const matchesStatus = status === "all" || s.status === status;
-      return matchesQuery && matchesStatus;
-    });
-  }, [sales, query, status]);
-
-  if (demoMode) {
-    return <SalesBody demoMode sales={rows} query={query} onQueryChange={setQuery} status={status} onStatusChange={setStatus} selected={selected} onSelect={setSelected} />;
-  }
-  if (!ready || !runtime) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="sign-in-required" onSignIn={onSignIn} />
-      </div>
-    );
-  }
-  if (loading && sales.length === 0) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <div className="dsk-empty" style={{ minHeight: "320px" }}>
-          <div className="dsk-empty__title">Loading sales\u2026</div>
-        </div>
-      </div>
-    );
-  }
-  if (error && sales.length === 0) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="api-unavailable" detail={error} />
-      </div>
-    );
-  }
-  return <SalesBody sales={rows} query={query} onQueryChange={setQuery} status={status} onStatusChange={setStatus} selected={selected} onSelect={setSelected} />;
+export function Sales({runtime,ready,online,demoMode,onSignIn}:SalesProps){
+ if(demoMode)return <DemoSales/>;
+ if(!runtime||!ready)return <div className="dsk-screen"><ScreenHeader/><AccessState kind="sign-in-required" onSignIn={onSignIn}/></div>;
+ if(!canReadPostedSales(ready.membership.role))return <div className="dsk-screen"><ScreenHeader/><p>Your role does not have access to branch-wide sales history.</p></div>;
+ if(!online)return <div className="dsk-screen"><ScreenHeader/><p>Connect online to view posted sales. Pending local sales remain in the sync queue.</p></div>;
+ return <PostedSales key={JSON.stringify([ready.user.id,ready.membership.businessId,ready.branch.id,ready.membership.role])} runtime={runtime} ready={ready}/>;
+}
+function DemoSales(){
+ const [query,setQuery]=useState(""),[status,setStatus]=useState<SaleStatusFilter>("all");
+ const [selected,setSelected]=useState<DesktopSaleRow|null>(null);
+ const rows=useMemo(()=>SAMPLE_SALES.filter(s=>(!query||s.receiptNo.toLowerCase().includes(query.toLowerCase())||s.customerName.toLowerCase().includes(query.toLowerCase()))&&(status==="all"||s.status===status)),[query,status]);
+ return <SalesBody demoMode sales={rows} query={query} onQueryChange={setQuery} status={status} onStatusChange={setStatus} selected={selected} onSelect={setSelected}/>;
 }
 
 function ScreenHeader() {
