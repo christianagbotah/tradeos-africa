@@ -23,3 +23,9 @@ describe("native treasury configuration",()=>{
   expect(()=>resolutionInput({...r,status:"RESOLVED"},"Checked","OWNER","br")).toThrow();
  });
 });
+
+it("uses actual currency precision for signed statement and cash counts",()=>{
+ expect(reconciliationInput({...account,currencyCode:"XOF"},"500","CASH_COUNT",cutoff,cutoff,"","OWNER","b","br","XOF",now)).toMatchObject({payload:{observedBalanceMinor:500}});
+ expect(()=>reconciliationInput({...account,currencyCode:"XOF"},"1.25","CASH_COUNT",cutoff,cutoff,"","OWNER","b","br","XOF",now)).toThrow();
+ expect(reconciliationInput({...account,currencyCode:"TND",method:"BANK",kind:"BANK_ACCOUNT"},"-1.234","STATEMENT",cutoff,cutoff,"","ACCOUNTANT","b","br","TND",now)).toMatchObject({payload:{observedBalanceMinor:-1234}});
+});

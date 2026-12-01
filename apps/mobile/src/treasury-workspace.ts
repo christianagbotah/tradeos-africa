@@ -15,7 +15,7 @@ export function reconciliationInput(account:MobileTreasuryAccount,observed:strin
  if(!Number.isFinite(a)||!Number.isFinite(b)||a>b||b>now||note.length>1000)throw new Error("Enter a valid reconciliation period ending no later than now.");
  const raw=observed.trim(),negative=raw.startsWith("-");
  if(negative&&type==="CASH_COUNT")throw new Error("Cash count cannot be negative.");
- const observedBalanceMinor=parseMinorAmount(negative?raw.slice(1):raw,true)*(negative?-1:1);
+ const observedBalanceMinor=parseMinorAmount(negative?raw.slice(1):raw,true,currencyCode)*(negative?-1:1);
  return {type:"MONEY_RECONCILIATION_CREATE",payload:{moneyAccountId:account.id,type,periodStart:new Date(a).toISOString(),periodEnd:new Date(b).toISOString(),observedBalanceMinor,note:note.trim()}};
 }
 export function resolutionInput(row:MobileReconciliation,note:string,role:string,branchId:string):TreasuryTransaction{
