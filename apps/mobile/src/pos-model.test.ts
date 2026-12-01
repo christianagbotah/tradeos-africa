@@ -4,6 +4,7 @@ import {
   canAddPosItem,
   buildSaleMutation,
   displayCartTotalMinor,
+  validMobileCartPreview,
   filterSellableItems,
   groupMobileQuickServeItems,
   visibleQuickServeGroups,
@@ -161,7 +162,7 @@ describe("mobile POS cart", () => {
 });
 
 describe("mobile POS SALE_CREATE mutation", () => {
-  it("builds the server-authoritative sale shape without client prices or totals", () => {
+  it("builds server-authoritative sales with reviewed price expectations but no override or total", () => {
     const [bag, , trip] = projectSellableItems(catalog, inventory);
     let cart: MobileCartLine[] = [];
     cart = addCartItem(cart, bag!);
@@ -190,13 +191,14 @@ describe("mobile POS SALE_CREATE mutation", () => {
         currencyCode: "GHS",
         paymentMethod: "MOMO",
         lines: [
-          { itemId: "item-1", saleUnitCode: "bag", quantity: 1 },
-          { itemId: "item-2", saleUnitCode: "trip", quantity: 2 },
+          { itemId: "item-1", saleUnitCode: "bag", quantity: 1,expectedUnitPriceMinor:12000 },
+          { itemId: "item-2", saleUnitCode: "trip", quantity: 2,expectedUnitPriceMinor:3500 },
         ],
       },
     });
     const serialized = JSON.stringify(mutation);
-    expect(serialized).not.toContain("priceMinor");
+    expect(serialized).not.toContain('"priceMinor"');
+    expect(serialized).toContain('"expectedUnitPriceMinor"');
     expect(serialized).not.toContain("totalMinor");
   });
 
@@ -211,6 +213,11 @@ describe("mobile POS SALE_CREATE mutation", () => {
     const [bag] = projectSellableItems(catalog, inventory);
     const badCart = [{ ...addCartItem([], bag!)[0]!, quantity: -1 }];
     expect(() => buildSaleMutation({ ...base, paymentMethod: "CASH", cart: badCart })).toThrow(/greater than zero/i);
+    for(const priceMinor of [NaN,-1,2.5,Number.MAX_SAFE_INTEGER]){
+      const cart=[{...addCartItem([],bag!)[0]!,priceMinor,quantity:2}];
+      expect(validMobileCartPreview(cart)).toBe(false);
+      expect(()=>buildSaleMutation({...base,paymentMethod:"CASH",cart})).toThrow(/review item prices/i);
+    }
     expect(() => buildSaleMutation({ ...base, paymentMethod: "CUSTOMER_CREDIT" as never, cart: addCartItem([], bag!) })).toThrow(/payment method/i);
   });
 });

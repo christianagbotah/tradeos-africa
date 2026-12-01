@@ -288,7 +288,7 @@ describe("MobileRuntime commerce", () => {
     await expect(second.runtime.loadCommerce(false)).rejects.toThrow(/connect.*once|online.*catalog/i);
   });
 
-  it("durably captures an offline immediate-payment sale with no price fields", async () => {
+  it("durably captures an offline sale with a reviewed price expectation but no price override", async () => {
     const { runtime, api } = await readyHarness();
     const commerce = await runtime.loadCommerce(true);
     const cart = addCartItem([], commerce.items[0]!);
@@ -301,7 +301,8 @@ describe("MobileRuntime commerce", () => {
     const snapshot = await runtime.queue.getSnapshot();
     expect(snapshot.pending).toHaveLength(1);
     expect(snapshot.pending[0]).toMatchObject({ businessId: business1, branchId: branch1, mutationType: "SALE_CREATE" });
-    expect(JSON.stringify(snapshot.pending[0])).not.toContain("priceMinor");
+    expect(JSON.stringify(snapshot.pending[0])).not.toContain('"priceMinor"');
+    expect(snapshot.pending[0]?.payload).toMatchObject({lines:[{expectedUnitPriceMinor:12000}]});
     expect(JSON.stringify(snapshot.pending[0])).not.toContain("totalMinor");
   });
 
@@ -314,7 +315,7 @@ describe("MobileRuntime commerce", () => {
     expect(result).toMatchObject({ outcome: "SYNCED", queue: { pending: 0, failed: 0 } });
     expect(api.pushes).toHaveLength(1);
     expect(api.pushes[0]!.mutations[0]!.payload).toEqual({
-      currencyCode: "GHS", paymentMethod: "MOMO", lines: [{ itemId: "item-1", saleUnitCode: "bag", quantity: 1 }],
+      currencyCode: "GHS", paymentMethod: "MOMO", lines: [{ itemId: "item-1", saleUnitCode: "bag", quantity: 1,expectedUnitPriceMinor:12000 }],
     });
   });
 

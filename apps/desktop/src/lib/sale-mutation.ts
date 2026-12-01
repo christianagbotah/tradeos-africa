@@ -13,12 +13,13 @@
  *     currencyCode: "GHS",
  *     customerId?: "uuid",
  *     paymentMethod: "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER",
- *     lines: [{ itemId, saleUnitCode, quantity }, ...]
+ *     lines: [{ itemId, saleUnitCode, quantity, expectedUnitPriceMinor }, ...]
  *   }
  *
- * No `priceMinor`, no `totalMinor`, no `unitPrice` — those are server-derived.
+ * Expected price is a comparison guard only. No price override or total is sent.
  */
 
+import {desktopCartPreview} from "./desktop-price-review.js";
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
 import type { DesktopCartLine, DesktopPaymentMethod } from "./types.js";
 
@@ -46,14 +47,13 @@ export interface DesktopSaleMutationInput {
 
 /**
  * Server-authoritative SALE_CREATE mutation shape. The payload contains only
- * `{ currencyCode, customerId?, paymentMethod, lines: [{itemId, saleUnitCode, quantity}] }`.
- * No client-side prices/totals are sent.
+ * IDs, quantities and reviewed price expectations. Server derives all prices and totals.
  */
 export type DesktopSaleMutation = QueuedMutation & {
   payload: {
     currencyCode: string;
     paymentMethod: DesktopPaymentMethod;
-    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number }>;
+    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number;expectedUnitPriceMinor:number }>;
   } & ({ customerId: string } | { customerId?: undefined });
 };
 
@@ -78,11 +78,13 @@ export function buildSaleMutation(input: DesktopSaleMutationInput): DesktopSaleM
     }
   }
 
+  if(desktopCartPreview(input.cart)===null)throw Error("Review item prices and quantities before recording the sale.");
   const currencyCode = input.currencyCode.toUpperCase();
   const lines = input.cart.map((line) => ({
     itemId: line.itemId,
     saleUnitCode: line.saleUnitCode,
     quantity: line.quantity,
+    expectedUnitPriceMinor:line.displayPriceMinor,
   }));
 
   // customerId is included only when provided (walk-in is the default).

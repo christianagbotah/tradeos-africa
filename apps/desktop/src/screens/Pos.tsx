@@ -44,6 +44,7 @@ import type {
   DesktopCustomerListResponse,
   DesktopInventoryResponse,
 } from "../lib/desktop-api-client.js";
+import {desktopCartPreview,verifiedDesktopQuote} from "../lib/desktop-price-review.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { PosBrowser } from "../components/PosBrowser.js";
 import { PosCart } from "../components/PosCart.js";
@@ -87,6 +88,30 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [toast, setToast] = useState<string | null>(null);
   const [captureOutcome, setCaptureOutcome] = useState<CheckoutCaptureOutcome | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const captureLock=useRef(false);
+  const [quoteRevision,setQuoteRevision]=useState(0);
+  const [priceReview,setPriceReview]=useState<{key:string;cart:DesktopCartLine[];totalMinor:number}|null>(null);
+  const [quoteFailure,setQuoteFailure]=useState<string|null>(null);
+  const quoteKey=JSON.stringify([ready?.user.id,ready?.membership.businessId,ready?.branch.id,ready?.membership.role,customerId,online,quoteRevision,lines.map(l=>[l.itemId,l.saleUnitCode,l.quantity,l.displayPriceMinor])]);
+  const activeQuote=priceReview?.key===quoteKey?priceReview:null;
+  const needsQuote=online&&!demoMode;
+  const reviewedCart=needsQuote&&activeQuote?activeQuote.cart:lines;
+  const pricingReady=desktopCartPreview(reviewedCart)!==null&&reviewedCart.length>0&&(!needsQuote||!!activeQuote);
+  useEffect(()=>{
+    if(!checkoutOpen||!needsQuote||!runtime||!ready||captureOutcome!==null)return;
+    let active=true;
+    setQuoteFailure(null);
+    setPriceReview(null);
+    const scope=JSON.stringify([ready.user.id,ready.membership.businessId,ready.branch.id,ready.membership.role]);
+    void runtime.api.getSaleQuote(ready.membership.businessId,ready.branch.id,customerId,lines.map(l=>({itemId:l.itemId,unitCode:l.saleUnitCode,quantity:l.quantity}))).then(raw=>{
+      const current=runtime.getCurrentReadyState();
+      if(!current||JSON.stringify([current.user.id,current.membership.businessId,current.branch.id,current.membership.role])!==scope)throw Error("Business session changed.");
+      const quote=verifiedDesktopQuote(raw,lines,ready.branch.id,customerId);
+      if(!quote)throw Error("Inconsistent pricing response.");
+      if(active)setPriceReview({key:quoteKey,...quote});
+    }).catch(()=>{if(active)setQuoteFailure(quoteKey);});
+    return()=>{active=false;};
+  },[checkoutOpen,needsQuote,runtime,quoteKey,captureOutcome]);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Load commerce (live or cached) when ready. Demo mode skips this.
@@ -167,16 +192,18 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     setCustomerOpen(true);
   }
   function openCheckout() {
+    if(checkoutOpen||captureLock.current)return;
     if (lines.length === 0) {
       flash("Add items to the cart before charging.");
       return;
     }
     setCaptureOutcome(null);
+    setPriceReview(null);setQuoteFailure(null);setQuoteRevision(n=>n+1);
     setCheckoutOpen(true);
   }
   function closeTop() {
     if (checkoutOpen) {
-      setCheckoutOpen(false);
+      handleCheckoutClose();
       return;
     }
     if (customerOpen) {
@@ -218,31 +245,34 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [checkoutOpen, customerOpen, helpOpen, query, lines.length],
+    [checkoutOpen, customerOpen, helpOpen, query, lines.length,captureOutcome],
   );
   useKeyboardShortcuts(shortcutMap, { enabled: true });
 
   async function handleCapture(method: DesktopPaymentMethod) {
+    if(captureLock.current||captureOutcome!==null||!checkoutOpen)return;
+    if(!pricingReady)return;
     if (demoMode) {
       // Demo mode: fake the sale with a random receipt no.
       const no = `RCP-DEMO-${String(Math.floor(Math.random() * 90000) + 10000)}`;
-      setCaptureOutcome({ kind: "SYNCED", receiptNo: no });
+      setCaptureOutcome({ kind: "DEMO", receiptNo: no });
       if (method === "CASH") {
         // No cash drawer in demo mode.
       }
       return;
     }
     if (!runtime || !ready) return;
+    captureLock.current=true;
     setCapturing(true);
     try {
       const result: DesktopSaleCaptureResult = await runtime.captureSale({
-        cart: lines,
+        cart: reviewedCart,
         paymentMethod: method,
         ...(customerId ? { customerId } : {}),
         online,
       });
-      if (result.outcome === "SYNCED") {
-        setCaptureOutcome({ kind: "SYNCED", receiptNo: `RCP-${result.clientMutationId.slice(0, 8).toUpperCase()}` });
+      if (result.outcome === "SYNCED"&&result.completedSale) {
+        setCaptureOutcome({kind:"SYNCED",saleId:result.completedSale.saleId,totalMinor:result.completedSale.totalMinor});
       } else if (result.outcome === "PENDING") {
         setCaptureOutcome({ kind: "PENDING" });
       } else {
@@ -253,24 +283,26 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         });
       }
     } catch (e) {
-      flash(e instanceof Error ? e.message : String(e));
+      setCaptureOutcome({kind:"NEEDS_REVIEW",errorCode:"CAPTURE_UNCONFIRMED",errorMessage:"Sale outcome is unconfirmed. Check sales history and local queue before recording another sale."});
     } finally {
+      captureLock.current=false;
       setCapturing(false);
     }
   }
 
   async function handleRetry() {
     if (!runtime) return;
-    setCaptureOutcome(null);
+    if(captureLock.current)return;
     try {
       await runtime.flush(online);
-      // Re-capture is not automatic — the user can press Charge again.
+      flash("Synchronization checked. Review sale history and the sync panel; do not re-charge this order.");
     } catch (e) {
       flash(e instanceof Error ? e.message : String(e));
     }
   }
 
   function handleCheckoutClose() {
+    if(captureLock.current)return;
     setCheckoutOpen(false);
     // If the dialog closed from the success/pending/needs-review panel,
     // start a fresh sale.
@@ -363,6 +395,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
             categories={categories}
             onAdd={addToCart}
             isSample={demoMode}
+            currencyCode={ready?.business.currencyCode??"GHS"}
           />
         </div>
         <div className="dsk-pos__right">
@@ -377,18 +410,33 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
             onCharge={openCheckout}
             taxRate={TAX_RATE}
             pendingSale={pendingSale || false}
+            currencyCode={ready?.business.currencyCode??"GHS"}
           />
         </div>
       </div>
 
       <CheckoutDialog
         open={checkoutOpen}
-        lines={lines}
+        lines={reviewedCart}
         customerName={customerName}
         cashier={ready?.user.displayName ?? "Operator"}
         taxRate={TAX_RATE}
         pendingSale={pendingSale || false}
         captureOutcome={captureOutcome}
+        busy={capturing}
+        pricingReady={pricingReady}
+        pricingMessage={needsQuote?(activeQuote?"Current server quote · revalidated when recorded":quoteFailure===quoteKey?"Current prices could not be verified. Refresh before collecting payment.":"Verifying current prices…"):"Cached prices · changes require review at synchronization"}
+        reviewKey={quoteKey+":"+(activeQuote?.totalMinor??"pending")}
+        onRefreshPrices={needsQuote&&quoteFailure===quoteKey?()=>setQuoteRevision(n=>n+1):undefined}
+        currencyCode={ready?.business.currencyCode??"GHS"}
+        receiptScope={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]):""}
+        downloadReceipt={online&&runtime&&ready&&!demoMode?async(saleId,paper)=>{
+          const scope=JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]);
+          const bytes=await runtime.api.downloadReceiptPdf(ready.business.id,ready.branch.id,saleId,paper);
+          const current=runtime.getCurrentReadyState();
+          if(!current||JSON.stringify([current.user.id,current.business.id,current.branch.id])!==scope)throw new Error("Business session changed during receipt delivery.");
+          return bytes;
+        }:undefined}
         onClose={handleCheckoutClose}
         onCapture={(method) => void handleCapture(method)}
         onRetry={() => void handleRetry()}

@@ -109,6 +109,8 @@ export interface DesktopInventoryItem {
   name: string;
   stockUnitCode: string;
   available: number;
+  reservedForPickup?:number;
+  sellableAvailable?:number;
   quarantine: number;
   damaged: number;
   waste: number;
@@ -158,6 +160,18 @@ export interface DesktopSale {
 export interface DesktopSaleListResponse {
   items: DesktopSale[];
 }
+export type PostedSaleSummary={
+ id:string;status:string;currencyCode:string;totalMinor:number;
+ refundTotalMinor:number;refundSettledMinor:number;refundPendingMinor:number;refundFailedMinor:number;
+ createdAt:string;completedAt:string|null;customer:{name:string|null;phone:string|null}|null;cashierName:string|null;
+ payments:Array<{method:string;amountMinor:number;status:string}>;
+};
+export type PostedSaleDetail={
+ id:string;businessId:string;branchId:string;status:string;currencyCode:string;totalMinor:number;
+ createdAt:string;completedAt:string|null;customer:{id:string;name:string|null;phone:string|null}|null;cashierName:string|null;
+ lines:Array<{id:string;itemName:string;quantity:number;saleUnitCode:string;unitNetMinor:number;lineTotalMinor:number;quantityReturned:number}>;
+ payments:Array<{id:string;method:string;amountMinor:number;status:string;refundedMinor:number}>;
+};
 
 export interface DesktopDashboardKpis {
   todaySalesMinor: number;
@@ -443,6 +457,20 @@ export class DesktopApiClient {
     });
   }
 
+  getPostedSales(businessId:string,branchId:string,search:string):Promise<{sales:PostedSaleSummary[]}>{
+    const query=new URLSearchParams({businessId,branchId,limit:"100"});
+    if(search.trim())query.set("query",search.trim());
+    return this.authorizedJson("/v1/sales?"+query,{method:"GET",cache:"no-store"});
+  }
+
+  getPostedSale(businessId:string,saleId:string):Promise<{sale:PostedSaleDetail}>{
+    return this.authorizedJson("/v1/sales/"+encodeURIComponent(saleId)+"?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store"});
+  }
+
+  getSaleQuote(businessId:string,branchId:string,customerId:string|null,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
+    return this.authorizedJson("/v1/pricing/quote",{method:"POST",cache:"no-store",body:JSON.stringify({businessId,branchId,customerId,lines})});
+  }
+
   getDashboardKpis(businessId: string, branchId: string): Promise<DesktopDashboardKpis> {
     const query = new URLSearchParams({ businessId, branchId });
     return this.authorizedJson<DesktopDashboardKpis>(`/v1/dashboard/kpis?${query.toString()}`, {
@@ -471,6 +499,38 @@ export class DesktopApiClient {
       method: "POST",
       body: JSON.stringify(request),
     });
+  }
+
+  /** Download a server-issued PDF under one unchanged authenticated session. */
+  async downloadReceiptPdf(businessId:string,branchId:string,saleId:string,paper:"A5"|"80mm"|"58mm"):Promise<Uint8Array>{
+    if(!this.baseUrl.startsWith("https://"))throw new Error("Receipt delivery requires HTTPS.");
+    if(![businessId,branchId,saleId].every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))throw new Error("Invalid receipt scope.");
+    if(!["A5","80mm","58mm"].includes(paper))throw new Error("Unsupported paper size.");
+    const session=await this.options.sessionStore.getTokens();
+    if(!session)throw new NoSessionError();
+    const response=await this.fetchAuthorized("/v1/sales/"+encodeURIComponent(saleId)+"/receipt.pdf?"+new URLSearchParams({businessId,branchId,paper}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw new Error("The server could not release a verified receipt PDF.");
+    if(response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/pdf")throw new Error("The server did not return a PDF.");
+    const limit=6_000_000;
+    if(Number(response.headers.get("content-length")??0)>limit)throw new Error("Receipt PDF exceeds the size limit.");
+    const reader=response.body?.getReader();
+    if(!reader)throw new Error("Receipt PDF is empty.");
+    const chunks:Uint8Array[]=[];let size=0;
+    try{
+      while(true){
+        const next=await reader.read();if(next.done)break;
+        size+=next.value.byteLength;
+        if(size>limit){await reader.cancel();throw new Error("Receipt PDF exceeds the size limit.");}
+        chunks.push(next.value);
+      }
+    }finally{reader.releaseLock();}
+    const bytes=new Uint8Array(size);let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    if(size<100||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid receipt PDF.");
+    const active=await this.options.sessionStore.getTokens();
+    if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError();
+    return bytes;
   }
 
   // -- Internals ----------------------------------------------------------

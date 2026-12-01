@@ -7,6 +7,7 @@
  * tagged.
  */
 import type { DesktopSellableItem } from "../lib/types.js";
+import {desktopStockState} from "../lib/stock-evidence.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { IconSearch, IconPlus, IconBox } from "./icons.js";
 
@@ -19,6 +20,7 @@ export interface PosBrowserProps {
   categories: readonly string[];
   onAdd: (item: DesktopSellableItem) => void;
   isSample: boolean;
+  currencyCode?:string;
 }
 
 export function PosBrowser({
@@ -29,7 +31,7 @@ export function PosBrowser({
   onCategoryChange,
   categories,
   onAdd,
-  isSample,
+  isSample,currencyCode="GHS",
 }: PosBrowserProps) {
   const filtered = items.filter((p) => {
     const matchesQuery =
@@ -92,9 +94,10 @@ export function PosBrowser({
       ) : (
         <div className="dsk-browser__grid">
           {filtered.map((p) => {
-            const stock = p.availableStock ?? 0;
-            const outOfStock = p.trackStock && stock === 0;
-            const lowStock = p.trackStock && stock > 0 && stock <= 12;
+            const stock = p.availableStock;
+            const state=desktopStockState(stock,null);
+            const outOfStock = p.trackStock && state==="OUT";
+            const lowStock = false; // No configured reorder threshold in this projection.
             const stockTone = outOfStock ? "dsk-product__stock--out" : lowStock ? "dsk-product__stock--low" : "";
             return (
               <button
@@ -102,18 +105,18 @@ export function PosBrowser({
                 type="button"
                 className="dsk-product"
                 onClick={() => onAdd(p)}
-                aria-label={`Add ${p.name} to cart`}
+                aria-label={`Add ${p.name}, ${p.unitLabel} to cart`}
                 disabled={outOfStock}
               >
                 <div className="dsk-product__img" aria-hidden>
                   <IconBox width={22} height={22} />
                 </div>
                 <div className="dsk-product__name">{p.name}</div>
-                <div className="dsk-product__sku">{p.sku ?? p.unitCode}</div>
+                <div className="dsk-product__sku">{p.sku?p.sku+" · ":""}{p.unitLabel}</div>
                 <div className="dsk-product__foot">
-                  <span className="dsk-product__price tnum">{fmtMoneyMinor(p.displayPriceMinor)}</span>
+                  <span className="dsk-product__price tnum">{fmtMoneyMinor(p.displayPriceMinor,currencyCode)}</span>
                   <span className={`dsk-product__stock ${stockTone}`}>
-                    {outOfStock ? "Out of stock" : p.trackStock ? `${stock} ${p.unitLabel}` : "—"}
+                    {outOfStock ? "No sellable stock" : p.trackStock ? state==="UNKNOWN"?"Stock unknown":`${stock} ${p.stockUnitCode??(isSample?p.unitLabel:"stock units")} sellable · last known` : "—"}
                   </span>
                 </div>
                 <span className="dsk-product__add" aria-hidden>

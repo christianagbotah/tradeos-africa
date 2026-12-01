@@ -10,6 +10,7 @@ import {
 } from "./runtime";
 import {
   addCartItem,
+  validMobileCartPreview,
   removeCartLine,
   setCartQuantity as updateCartQuantity,
   type MobileCartLine,
@@ -44,7 +45,7 @@ export type MobileAppSnapshot = {
  * synchronization must finish before another sale can be captured. */
 export function canSubmitMobileSale(state: MobileAppSnapshot): boolean {
   return state.phase==="READY"&&state.bootstrap?.status==="READY"&&
-    state.cart.length>0&&!state.checkoutBusy&&!state.syncing;
+    state.cart.length>0&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart);
 }
 
 const emptyQueue: QueueState = { pending: 0, blocked: 0, failed: 0 };

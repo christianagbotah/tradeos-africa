@@ -93,6 +93,17 @@ async function syncSale(f:Awaited<ReturnType<typeof fixture>>,headers:{
   return res.json().mutationResults[0];
 }
 describe("customer rate and one-use discount approval",()=>{
+  it("rejects a stale reviewed walk-in price without posting a sale, then accepts the updated price",async()=>{
+    const f=await fixture("stale-cached-price");
+    await pool.query("UPDATE catalog_item_units SET default_sale_price_minor=1500 WHERE business_id=$1 AND item_id=$2 AND unit_code='piece'",[f.businessId,f.itemId]);
+    const wrong=await syncSale(f,f.employee.headers,[{itemId:f.itemId,saleUnitCode:"piece",quantity:1,expectedUnitPriceMinor:1000}],null);
+    expect(wrong).toMatchObject({status:"REJECTED",errorCode:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"});
+    const before=(await pool.query("SELECT (SELECT count(*)::int FROM sales WHERE business_id=$1) AS sales,(SELECT count(*)::int FROM payments WHERE business_id=$1) AS payments,(SELECT count(*)::int FROM cashbook_entries WHERE business_id=$1 AND entry_type='SALE_RECEIPT') AS receipts",[f.businessId])).rows[0];
+    expect(before).toEqual({sales:0,payments:0,receipts:0});
+    const current=await syncSale(f,f.employee.headers,[{itemId:f.itemId,saleUnitCode:"piece",quantity:1,expectedUnitPriceMinor:1500}],null);
+    expect(current.status,current.errorMessage).toBe("APPLIED");
+    expect(current.result).toMatchObject({status:"COMPLETED",totalMinor:1500});
+  });
   it("applies a manager-set special price only to the right customer and business",async()=>{
     const f=await fixture("rates");
     const put=await app.inject({method:"PUT",url:"/v1/pricing/customer-rates",

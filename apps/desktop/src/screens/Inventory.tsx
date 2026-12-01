@@ -16,6 +16,7 @@ import type { DesktopInventoryRow, ScreenId } from "../lib/types.js";
 import { SAMPLE_INVENTORY } from "../lib/sample-data.js";
 import type { DesktopInventoryResponse } from "../lib/desktop-api-client.js";
 import type { DesktopRuntime, DesktopReadyState } from "../lib/desktop-runtime.js";
+import {desktopStockState,lastKnownSellableStock,recordedStockValueMinor,totalRecordedStockValueMinor} from "../lib/stock-evidence.js";
 import { fmtMoneyMinor, fmtNumber } from "../lib/format.js";
 import { EmptyState } from "../components/EmptyState.js";
 import { AccessState } from "../components/AccessState.js";
@@ -60,6 +61,9 @@ export function Inventory({ runtime, ready, online, demoMode, onSignIn }: Invent
           stockUnitCode: item.stockUnitCode,
           category: null,
           onHand: item.available,
+          sellableStock:lastKnownSellableStock(item,item.stockUnitCode),
+          ...(item.reservedForPickup===undefined?{}:{reservedForPickup:item.reservedForPickup}),
+          recordedValueMinor:recordedStockValueMinor(item.inventoryValueMinor),
           reorderLevel: null,
           unitCostMinor: item.averageStockUnitCostMinor,
           unitPriceMinor: null,
@@ -85,18 +89,15 @@ export function Inventory({ runtime, ready, online, demoMode, onSignIn }: Invent
         (r.sku ?? "").toLowerCase().includes(query.toLowerCase());
       const matchesStock =
         stock === "all" ||
-        (stock === "low" && r.onHand > 0 && (r.reorderLevel === null || r.onHand <= r.reorderLevel)) ||
-        (stock === "out" && r.onHand === 0);
+        (stock === "low" && rowState(r,demoMode)==="LOW") ||
+        (stock === "out" && rowState(r,demoMode)==="OUT");
       return matchesQuery && matchesStock;
     });
-  }, [rows, query, stock]);
+  }, [rows, query, stock,demoMode]);
 
-  const totalValueMinor = useMemo(
-    () => rows.reduce((s, r) => s + r.onHand * (r.unitCostMinor ?? 0), 0),
-    [rows],
-  );
-  const lowCount = rows.filter((r) => r.onHand > 0 && (r.reorderLevel === null || r.onHand <= (r.reorderLevel ?? 0))).length;
-  const outCount = rows.filter((r) => r.onHand === 0).length;
+  const totalValueMinor = useMemo(()=>totalRecordedStockValueMinor(rows.map(r=>rowValue(r,demoMode))),[rows,demoMode]);
+  const lowCount = rows.filter(r=>rowState(r,demoMode)==="LOW").length;
+  const outCount = rows.filter(r=>rowState(r,demoMode)==="OUT").length;
 
   if (demoMode) {
     return <InventoryBody demoMode rows={filtered} query={query} onQueryChange={setQuery} stock={stock} onStockChange={setStock} totalValueMinor={totalValueMinor} lowCount={lowCount} outCount={outCount} skuCount={rows.length} />;
@@ -127,9 +128,15 @@ export function Inventory({ runtime, ready, online, demoMode, onSignIn }: Invent
       </div>
     );
   }
-  return <InventoryBody rows={filtered} query={query} onQueryChange={setQuery} stock={stock} onStockChange={setStock} totalValueMinor={totalValueMinor} lowCount={lowCount} outCount={outCount} skuCount={rows.length} />;
+  return <InventoryBody currencyCode={ready.business.currencyCode} rows={filtered} query={query} onQueryChange={setQuery} stock={stock} onStockChange={setStock} totalValueMinor={totalValueMinor} lowCount={lowCount} outCount={outCount} skuCount={rows.length} />;
 }
 
+function rowValue(row:DesktopInventoryRow,demoMode=false):number|null{
+ return demoMode?recordedStockValueMinor(Math.round(row.onHand*(row.unitCostMinor??0))):row.recordedValueMinor??null;
+}
+function rowState(row:DesktopInventoryRow,demoMode=false){
+ return desktopStockState(demoMode?row.onHand:row.sellableStock??null,row.reorderLevel);
+}
 function ScreenHeader() {
   return (
     <div className="dsk-screen__head">
@@ -152,7 +159,7 @@ function ScreenHeader() {
 }
 
 function InventoryBody({
-  demoMode,
+  demoMode,currencyCode="GHS",
   rows,
   query,
   onQueryChange,
@@ -164,12 +171,13 @@ function InventoryBody({
   skuCount,
 }: {
   demoMode?: boolean;
+  currencyCode?:string;
   rows: readonly DesktopInventoryRow[];
   query: string;
   onQueryChange: (v: string) => void;
   stock: StockFilter;
   onStockChange: (v: StockFilter) => void;
-  totalValueMinor: number;
+  totalValueMinor: number|null;
   lowCount: number;
   outCount: number;
   skuCount: number;
@@ -181,19 +189,19 @@ function InventoryBody({
 
       <div className="dsk-metricgrid">
         <div className="dsk-metric">
-          <div className="dsk-metric__label">Stock value (cost)</div>
-          <div className="dsk-metric__val tnum">{fmtMoneyMinor(totalValueMinor)}</div>
+          <div className="dsk-metric__label">Recorded stock value</div>
+          <div className="dsk-metric__val tnum">{totalValueMinor===null?"—":fmtMoneyMinor(totalValueMinor,currencyCode)}</div>
           <div className="dsk-metric__sub">{skuCount} SKUs</div>
         </div>
         <div className="dsk-metric">
           <div className="dsk-metric__label">Low stock</div>
           <div className="dsk-metric__val tnum" style={{ color: "var(--tos-warning)" }}>{lowCount}</div>
-          <div className="dsk-metric__sub">At or below reorder level</div>
+          <div className="dsk-metric__sub">At or below configured reorder level (when supplied)</div>
         </div>
         <div className="dsk-metric">
-          <div className="dsk-metric__label">Out of stock</div>
+          <div className="dsk-metric__label">No sellable stock</div>
           <div className="dsk-metric__val tnum" style={{ color: "var(--tos-danger)" }}>{outCount}</div>
-          <div className="dsk-metric__sub">Reorder immediately</div>
+          <div className="dsk-metric__sub">Review stock and reservations</div>
         </div>
       </div>
 
@@ -247,7 +255,8 @@ function InventoryBody({
             <thead>
               <tr>
                 <th>Item</th>
-                <th data-ctr>On hand</th>
+                <th data-ctr>Physical available</th>
+                <th data-ctr>Sellable / held</th>
                 <th>Unit</th>
                 <th data-num>Unit cost</th>
                 <th data-num>Value</th>
@@ -256,18 +265,19 @@ function InventoryBody({
             </thead>
             <tbody>
               {rows.map((r) => {
-                const isOut = r.onHand === 0;
-                const isLow = r.onHand > 0 && (r.reorderLevel === null || r.onHand <= (r.reorderLevel ?? 0));
+                const state=rowState(r,demoMode),value=rowValue(r,demoMode);
+                const isOut=state==="OUT",isLow=state==="LOW";
                 return (
                   <tr key={r.id}>
                     <td>
                       <div className="dsk-table__cell-main">{r.name}</div>
                       <div className="dsk-table__cell-sub">{r.sku ?? r.stockUnitCode}</div>
                     </td>
-                    <td data-ctr className="tnum dsk-text-strong">{fmtNumber(r.onHand)}</td>
+                    <td data-ctr className="tnum dsk-text-strong">{Number.isFinite(r.onHand)?fmtNumber(r.onHand):"—"}</td>
+                    <td data-ctr>{demoMode?fmtNumber(r.onHand):r.sellableStock===null||r.sellableStock===undefined?"Unknown":fmtNumber(r.sellableStock)}{!demoMode&&typeof r.reservedForPickup==="number"&&r.reservedForPickup>0?<small> · held {fmtNumber(r.reservedForPickup)}</small>:null}</td>
                     <td className="dsk-text-muted">{r.stockUnitCode}</td>
-                    <td data-num className="tnum">{r.unitCostMinor !== null ? fmtMoneyMinor(r.unitCostMinor) : "—"}</td>
-                    <td data-num className="tnum dsk-text-strong">{fmtMoneyMinor(r.onHand * (r.unitCostMinor ?? 0))}</td>
+                    <td data-num className="tnum">{r.unitCostMinor !== null ? fmtMoneyMinor(Math.round(r.unitCostMinor),currencyCode) : "—"}</td>
+                    <td data-num className="tnum dsk-text-strong">{value===null?"—":fmtMoneyMinor(value,currencyCode)}</td>
                     <td>
                       {isOut ? (
                         <span className="dsk-badge dsk-badge--danger">
@@ -277,8 +287,8 @@ function InventoryBody({
                         <span className="dsk-badge dsk-badge--warning">
                           <IconAlert width={11} height={11} /> Low
                         </span>
-                      ) : (
-                        <span className="dsk-badge dsk-badge--positive">In stock</span>
+                      ) : state==="UNKNOWN"?<span className="dsk-badge">Unknown</span>:(
+                        <span className="dsk-badge dsk-badge--positive">Sellable</span>
                       )}
                     </td>
                   </tr>
