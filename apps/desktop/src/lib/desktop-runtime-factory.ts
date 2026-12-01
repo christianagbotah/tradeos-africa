@@ -1,9 +1,9 @@
 /**
  * Factory: build a DesktopRuntime wired to the current runtime environment.
  *
- * In browser dev mode, the session store is localStorage-backed and the
- * StringStorage is localStorage-backed. In a Tauri native bundle, both
- * resolve to the Tauri store plugin (loaded lazily).
+ * Browser dev mode uses localStorage. Native credentials use Stronghold;
+ * non-secret workspace and queue state uses the native store with explicit
+ * durable writes and non-destructive legacy migration.
  *
  * The factory is split out of App.tsx so it can be reused by tests with
  * in-memory backends.
@@ -15,9 +15,9 @@ import {
   AsyncQueueSnapshotStorage,
   DesktopPersistence,
   MemoryStringStorage,
-  resolveStringStorage,
   type StringStorage,
 } from "./desktop-persistence.js";
+import {resolveDesktopStateStorage} from "./desktop-native-state.js";
 import {detectPlatform} from "./tauri-api.js";
 import { resolveSessionStore } from "./session-store.js";
 
@@ -53,7 +53,7 @@ export async function createDesktopRuntime(opts: DesktopRuntimeFactoryOptions = 
   // Tauri runtime — resolveSessionStore() returns a RefusingSessionStore if
   // the native plugin is missing.
   const sessionStore = await resolveSessionStore();
-  const stringStorage = opts.stringStorage ?? resolveStringStorage();
+  const stringStorage = opts.stringStorage ?? await resolveDesktopStateStorage();
   const persistence = new DesktopPersistence(
     stringStorage,
     opts.createUuid ?? (() => crypto.randomUUID()),
