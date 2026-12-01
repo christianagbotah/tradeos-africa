@@ -1,3 +1,4 @@
+import {mobilePriceReviewKey,verifyMobileQuote} from "./mobile-price-review";
 import type { QueueState } from "@tradeos/client-core/sync-runtime";
 import { MobileApiError, SessionExpiredError } from "./api-client";
 import {
@@ -175,6 +176,14 @@ export class MobileAppModel {
   selectPaymentMethod(paymentMethod: MobileImmediatePaymentMethod): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
     this.state = { ...this.state, paymentMethod, saleNotice: null, error: null };
+    return this.snapshot;
+  }
+
+  applyPosPriceReview(key:string,quote:unknown):MobileAppSnapshot{
+    if(this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.bootstrap?.status!=="READY"||mobilePriceReviewKey(this.state)!==key)return this.snapshot;
+    const reviewed=verifyMobileQuote(quote,this.state.cart,this.state.bootstrap.branch.id);
+    if(!reviewed||!reviewed.changed)return this.snapshot;
+    this.state={...this.state,cart:reviewed.cart,saleNotice:null,error:null};
     return this.snapshot;
   }
 
