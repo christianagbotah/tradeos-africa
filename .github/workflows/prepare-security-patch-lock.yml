@@ -1,0 +1,64 @@
+name: Prepare reviewed dependency patch lock
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/prepare-security-patch-lock.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proposal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 04267cfb3802d2c2367d7f1c440013193d9ddbc6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - name: Prepare narrowly scoped dependency security proposals
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 04267cfb3802d2c2367d7f1c440013193d9ddbc6
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          function edit(path, field, name, previous, version) {
+            const p=JSON.parse(fs.readFileSync(path,'utf8'));
+            if(p[field]?.[name]!==previous)throw Error('Unexpected dependency baseline: '+name);
+            p[field][name]=version;
+            fs.writeFileSync(path,JSON.stringify(p,null,2)+'\n');
+          }
+          for(const app of ['web','system-admin'])edit(`apps/${app}/package.json`,'dependencies','next','16.3.8','16.4.1');
+          edit('apps/api/package.json','dependencies','nodemailer','^7.0.13','10.0.6');
+          edit('apps/api/package.json','devDependencies','@types/nodemailer','^7.0.12','8.0.2');
+          edit('apps/desktop/package.json','devDependencies','happy-dom','^20.14.6','21.0.4');
+          const p='pnpm-workspace.yaml';const original=fs.readFileSync(p,'utf8');
+          if(original.trim()!=='packages:\n  - apps/*\n  - packages/*')throw Error('Unexpected workspace baseline');
+          fs.writeFileSync(p,original.trimEnd()+'\n\noverrides:\n  "cross-spawn@7.0.6": "7.1.0"\n  "node-forge@1.4.0": "1.4.1"\n  "ws@7.5.13": "7.5.14"\n  "ws@8.22.0": "8.23.0"\n');
+          NODE
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          pnpm install --lockfile-only --ignore-scripts --frozen-lockfile
+          git diff --stat
+          mkdir -p "$RUNNER_TEMP/security-proposal"
+          for f in apps/web/package.json apps/system-admin/package.json apps/api/package.json apps/desktop/package.json pnpm-workspace.yaml pnpm-lock.yaml; do
+            mkdir -p "$RUNNER_TEMP/security-proposal/$(dirname "$f")"
+            cp "$f" "$RUNNER_TEMP/security-proposal/$f"
+          done
+          (cd "$RUNNER_TEMP/security-proposal" && sha256sum apps/{web,system-admin,api,desktop}/package.json pnpm-workspace.yaml pnpm-lock.yaml > SHA256SUMS)
+          printf '%s\n' "$(git rev-parse HEAD)" > "$RUNNER_TEMP/security-proposal/SOURCE.txt"
+      - name: Production audit of proposal (remaining findings must fail)
+        run: pnpm audit --prod --audit-level high
+      - name: All dependency audit of proposal (remaining findings must fail)
+        if: ${{ !cancelled() }}
+        run: pnpm audit --audit-level high
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: tradeos-dependency-patch-proposal
+          path: ${{ runner.temp }}/security-proposal/
+          if-no-files-found: error
+          retention-days: 14
