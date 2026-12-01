@@ -64,7 +64,7 @@ describe("interactive offline mutation notifications must reflect actual server 
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string}>};
       return new Response(JSON.stringify({
         mutationResults:mutations.map(m=>({
-          clientMutationId:m.clientMutationId,status:"APPLIED",result:{supplierId:"sup-1"}
+          clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"APPLIED",result:{supplierId:"sup-1"}
         }))
       }),{status:200,headers:{"content-type":"application/json"}});
     }));
@@ -81,7 +81,7 @@ describe("interactive offline mutation notifications must reflect actual server 
     vi.stubGlobal("fetch",vi.fn(async (_url:string,init?:RequestInit)=>{
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string}>};
       return new Response(JSON.stringify({
-        mutationResults:mutations.map(m=>({clientMutationId:m.clientMutationId,status:"RECEIVED"}))
+        mutationResults:mutations.map(m=>({clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"RECEIVED"}))
       }),{status:200,headers:{"content-type":"application/json"}});
     }));
     const summary=await queue.flushOrThrow({activeBusinessId:businessId,online:true});
@@ -114,7 +114,7 @@ describe("interactive offline mutation notifications must reflect actual server 
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string}>};
       return new Response(JSON.stringify({
         mutationResults:mutations.map((m,i)=>({
-          clientMutationId:m.clientMutationId,status:i===0?"APPLIED":"RECEIVED",
+          clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:i===0?"APPLIED":"RECEIVED",
         }))
       }),{status:200,headers:{"content-type":"application/json"}});
     }));

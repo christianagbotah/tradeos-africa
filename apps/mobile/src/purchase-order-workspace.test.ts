@@ -29,3 +29,11 @@ it("uses the order currency exponent for editable costs and linked receiving",()
  expect(()=>linkedReceipt({...order,currencyCode:"XOF"},{l:{quantity:"1",cost:"1.234"}},"")).toThrow();
  expect(()=>linkedReceipt({...order,currencyCode:"XXX"},{l:{quantity:"1",cost:"1"}},"")).toThrow();
 });
+
+
+it("rejects corrupt outstanding receipt and return quantities",()=>{
+ const order={id:"po",supplierId:"s",currencyCode:"GHS",status:"ISSUED",canReceive:true,lines:[{id:"l",itemId:"i",purchaseUnitCode:"box",remainingQuantity:3}]} as MobilePurchaseOrder;
+ for(const remainingQuantity of [NaN,Infinity,-1])expect(()=>linkedReceipt({...order,lines:[{...order.lines[0]!,remainingQuantity}]},{l:{quantity:"1",cost:"1"}},"")).toThrow();
+ const detail={purchase:{id:"p",supplierId:"s"},lines:[{id:"l",purchaseQuantity:5,returnedQuantity:3}]} as MobilePurchaseDetail;
+ for(const returnedQuantity of [NaN,Infinity,-1,6])expect(()=>creditNoteReturn({...detail,lines:[{...detail.lines[0]!,returnedQuantity}]},{l:{quantity:"1",sourceLocation:"AVAILABLE"}})).toThrow();
+});

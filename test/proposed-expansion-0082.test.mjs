@@ -6,7 +6,7 @@ import {assessExpansion} from '../ops/release/check-signed-release-readiness.mjs
 import {assessProposed0082,PROPOSED_0082_EXPANSION,REVIEW_SOURCE} from '../ops/release/proposed-expansion-0082.mjs';
 const files=inspectMigrationDirectory(fileURLToPath(new URL('../packages/db/migrations',import.meta.url)));
 const rows=n=>[...files].filter(([name])=>Number(name.slice(0,4))<=n).map(([migration_name,checksum_sha256])=>({migration_name,checksum_sha256,state:'APPLIED'}));
-test('exact signed source and all 22 expansion digests match without granting deployment',()=>{
+test('exact review source and all 22 expansion digests match without granting deployment',()=>{
  assert.equal(files.size,82);
  assert.equal(Object.keys(PROPOSED_0082_EXPANSION).length,22);
  for(const n of [60,82]){
@@ -46,4 +46,10 @@ test('no migration or deployment authorization is conferred by a matched review'
  const result=assessProposed0082(files,rows(60),REVIEW_SOURCE);
  assert.equal(result.authorizedToDeploy,false);
  assert.equal(assessExpansion(files,rows(60)).migrationAction,'HOLD');
+});
+
+
+test("superseded candidate remains ineligible for this review",()=>{
+ assert.equal(assessProposed0082(files,rows(60),"a4bcad9d90e93c023e374588a74423d6fb43a145").proposedAction,"HOLD");
+ assert.equal(assessProposed0082(files,rows(82),"a4bcad9d90e93c023e374588a74423d6fb43a145").authorizedToDeploy,false);
 });

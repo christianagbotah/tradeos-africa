@@ -5,7 +5,7 @@
 import {assessMigrationLedger} from './check-promotion-migrations.mjs';
 import {PROPOSED_0070_EXPANSION} from './proposed-expansion-0070.mjs';
 
-export const REVIEW_SOURCE='a4bcad9d90e93c023e374588a74423d6fb43a145';
+export const REVIEW_SOURCE='04267cfb3802d2c2367d7f1c440013193d9ddbc6';
 export const PROPOSED_0082_EXPANSION=Object.freeze({
  ...PROPOSED_0070_EXPANSION,
  "0071_marketplace_storefronts.sql":"f0a0abe7b1d115b89c553622c2470be68bc10747f1ee44bded62deebb211e13c",
