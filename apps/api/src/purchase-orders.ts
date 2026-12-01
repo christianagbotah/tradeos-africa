@@ -16,7 +16,7 @@ const CONTROL_ROLES:readonly BusinessRole[]=["OWNER","ADMIN","MANAGER"];
 
 interface PurchaseOrderInput {
   businessId?:string;branchId?:string;clientRequestId?:string;
-  supplierId?:string;notes?:string;expectedDeliveryDate?:string;
+  supplierId?:string;notes?:string;expectedDeliveryDate?:string;expectedCurrencyCode?:string;
   lines?:Array<{itemId?:string;purchaseUnitCode?:string;quantity?:number;unitCostMinor?:number}>;
 }
 interface OrderRow {
@@ -249,6 +249,7 @@ export function registerPurchaseOrderRoutes(app:FastifyInstance,pool:DatabasePoo
           "SELECT name,currency_code FROM businesses WHERE id=$1 FOR UPDATE",
           [input.businessId])).rows[0];
         if(!business)throw new PurchaseOrderError("Business not found","BUSINESS_NOT_FOUND",404);
+        if(request.body.expectedCurrencyCode!==undefined&&request.body.expectedCurrencyCode!==business.currency_code)throw new PurchaseOrderError("Business currency changed. Reload the workspace.","PURCHASE_ORDER_CURRENCY_CONFLICT",409);
         const prior=(await tx.query<{id:string;request_fingerprint:string}>(
           "SELECT id,request_fingerprint FROM supplier_purchase_orders "+
           "WHERE business_id=$1 AND client_request_id=$2",
@@ -359,14 +360,15 @@ export function registerPurchaseOrderRoutes(app:FastifyInstance,pool:DatabasePoo
       await withTransaction(pool,async tx=>{
         const row=(await tx.query<{
           id:string;branch_id:string;order_number:string;status:Status;
-          updated_at:Date;
+          updated_at:Date;currency_code:string;
         }>(
-          "SELECT id,branch_id,order_number,status,updated_at "+
+          "SELECT id,branch_id,order_number,status,updated_at,currency_code "+
           "FROM supplier_purchase_orders "+
           "WHERE id=$1 AND business_id=$2 FOR UPDATE",
           [orderId,businessId])).rows[0];
-        if(!row)throw new PurchaseOrderError("Purchase order not found",
+        if(!row||(body.branchId!==undefined&&body.branchId!==row.branch_id))throw new PurchaseOrderError("Purchase order not found",
           "PURCHASE_ORDER_NOT_FOUND",404);
+        if(body.expectedCurrencyCode!==undefined&&body.expectedCurrencyCode!==row.currency_code)throw new PurchaseOrderError("Order currency changed. Reload the order.","PURCHASE_ORDER_CURRENCY_CONFLICT",409);
         if(row.status!=="DRAFT")throw new PurchaseOrderError(
           "Only unissued drafts can be edited","PURCHASE_ORDER_NOT_DRAFT",409);
         if(row.updated_at.toISOString()!==body.expectedUpdatedAt)

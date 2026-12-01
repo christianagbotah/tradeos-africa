@@ -322,3 +322,18 @@ it("returns scoped read-only order evidence and hides a different branch referen
  expect(await tableCount("supplier_purchase_orders",m.businessId)).toBe(1);
  expect(await tableCount("purchases",m.businessId)).toBe(0);
 });
+
+it("rejects desktop draft creation in a stale currency and revision from a different branch",async()=>{
+ const m=await merchant("draft-scope-guard");
+ const wrongCurrency=await request(m,{...payload(m),expectedCurrencyCode:"TND"});
+ expect(wrongCurrency.statusCode).toBe(409);
+ const created=await request(m,{...payload(m),expectedCurrencyCode:"GHS"});
+ expect(created.statusCode,created.body).toBe(201);
+ const order=created.json().order;
+ const edited=await app.inject({method:"PATCH",url:"/v1/purchase-orders/"+order.id,headers:m.headers,payload:{...payload(m),branchId:"00000000-0000-4000-8000-000000000000",expectedUpdatedAt:order.updatedAt}});
+ expect(edited.statusCode).toBe(404);
+ const stale=await app.inject({method:"PATCH",url:"/v1/purchase-orders/"+order.id,headers:m.headers,payload:{...payload(m),expectedCurrencyCode:"TND",expectedUpdatedAt:order.updatedAt}});
+ expect(stale.statusCode).toBe(409);
+ const state=await app.inject({method:"GET",url:"/v1/purchase-orders/"+order.id+"?businessId="+m.businessId,headers:m.headers});
+ expect(state.json().order.updatedAt).toBe(order.updatedAt);
+});
