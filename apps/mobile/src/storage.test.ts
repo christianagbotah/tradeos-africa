@@ -180,3 +180,12 @@ it("preserves empty strings, duplicate IDs and mismatched rejected receipts",asy
   expect(plain.values.get("tradeos.mobile.queue.v1")).toBe(raw);expect(plain.removed).toEqual([]);
  }
 });
+
+it("does not generate a new installation identity while original queued data exists",async()=>{
+ const plain=new MemoryStorage(),secure=new MemoryStorage();
+ const storage=new AsyncQueueSnapshotStorage(plain);
+ await storage.save({pending:[mutation],failed:[]});
+ const persistence=new MobilePersistence(plain,secure,()=>"replacement");
+ await expect(persistence.getOrCreateDeviceKey()).rejects.toThrow(/identity is missing/i);
+ expect(await storage.load()).toEqual({pending:[mutation],failed:[]});
+});

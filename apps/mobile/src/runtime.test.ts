@@ -88,6 +88,10 @@ class FakeApi {
     if (this.commerceError) throw this.commerceError;
     return this.inventory;
   }
+  async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string},request:SyncPushRequest):Promise<SyncResponse>{
+    if(actor.userId!==this.me.user.id||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Wrong workspace");
+    return this.push(request);
+  }
   async push(request: SyncPushRequest): Promise<SyncResponse> {
     this.pushes.push(request);
     if (this.pushError) throw this.pushError;
@@ -119,6 +123,7 @@ function createHarness(api = new FakeApi()) {
   const plain = new MemoryStorage();
   const secure = new MemoryStorage();
   const persistence = new MobilePersistence(plain, secure, () => "77777777-7777-4777-8777-777777777777");
+  plain.values.set("tradeos.mobile.device.v1","mobile-77777777-7777-4777-8777-777777777777");
   const queueStorage = new AsyncQueueSnapshotStorage(plain);
   let mutationCounter = 0;
   const runtime = new MobileRuntime({
@@ -530,4 +535,25 @@ describe("workspace switching",()=>{
     expect(await persistence.loadWorkspaceSelection()).toEqual({businessId:business1,branchId:branch1});
     expect((await runtime.queue.getSnapshot()).pending[0]?.clientMutationId).toBe("current-business");
   });
+});
+
+it("flushes only the current branch and blocks identity transitions during synchronization",async()=>{
+ const {runtime,persistence,api}=createHarness();
+ api.contexts.set(business1,context(business1,"Ama Shop",[{id:branch1,name:"Main",code:"MAIN",timezone:"Africa/Accra",active:true},{id:staleBranch,name:"Second",code:"SECOND",timezone:"Africa/Accra",active:true}]));
+ await persistence.saveSession(session);await runtime.bootstrap();
+ await runtime.queue.enqueue(saleMutation("first",business1,branch1));
+ await runtime.queue.enqueue(saleMutation("second",business1,staleBranch));
+ let release!:()=>void,entered!:()=>void;
+ const started=new Promise<void>(resolve=>{entered=resolve;});
+ const blocked=new Promise<void>(resolve=>{release=resolve;});
+ const original=api.push.bind(api);api.push=async req=>{entered();await blocked;return original(req);};
+ const flush=runtime.flush(true);await started;
+ await expect(runtime.bootstrap()).rejects.toThrow(/wait/i);
+ await expect(runtime.login("test","test")).rejects.toThrow(/wait/i);
+ await expect(runtime.logout()).rejects.toThrow(/wait/i);
+ release();await expect(flush).resolves.toMatchObject({applied:1,pending:1,blocked:1});
+ expect(api.pushes[0]?.mutations.map(m=>m.clientMutationId)).toEqual(["first"]);
+ expect(await runtime.getCurrentBranchPendingCount()).toBe(0);
+ await runtime.switchWorkspace(business1,staleBranch);
+ expect((await runtime.queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(["second"]);
 });

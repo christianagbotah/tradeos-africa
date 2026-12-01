@@ -3,7 +3,6 @@ import {
   type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
-  type SyncTransport,
   type QueuedMutation,
 } from "@tradeos/client-core/sync-runtime";
 import {
@@ -34,8 +33,8 @@ import { MobilePersistence } from "./storage";
 
 type RuntimeApi = Pick<
   MobileApiClient,
-  "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "push" | "logout"
-> & SyncTransport;
+  "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "pushForWorkspace" | "logout"
+>;
 
 export type MobileReadyState = {
   status: "READY";
@@ -110,7 +109,13 @@ export class MobileRuntime {
     });
   }
 
-  async bootstrap(): Promise<MobileBootstrapState> {
+  private async sessionTransition<T>(action:()=>Promise<T>):Promise<T>{
+    if(this.workspaceSwitching||this.transactionBusy())throw new MobileRuntimeBusyError("Wait for the current transaction or synchronization to finish.");
+    this.workspaceSwitching=true;this.current=null;
+    try{return await action();}finally{this.workspaceSwitching=false;}
+  }
+  async bootstrap():Promise<MobileBootstrapState>{return this.sessionTransition(()=>this.bootstrapCore());}
+  private async bootstrapCore():Promise<MobileBootstrapState>{
     const session = await this.options.persistence.loadSession();
     if (!session) return this.signedOut();
 
@@ -134,7 +139,11 @@ export class MobileRuntime {
 
     const saved = await this.options.persistence.loadWorkspaceSelection();
     const membership = memberships.find((candidate) => candidate.businessId === saved?.businessId) ?? memberships[0]!;
+    const verifiedSession=await this.options.persistence.loadSession();
+    if(!verifiedSession)throw new SessionExpiredError();
     const context = await this.options.api.getBusinessContext(membership.businessId);
+    const currentSession=await this.options.persistence.loadSession();
+    if(!currentSession||currentSession.accessToken!==verifiedSession.accessToken||currentSession.refreshToken!==verifiedSession.refreshToken||context.business.id!==membership.businessId||context.business.status!=="ACTIVE"||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)throw new SessionExpiredError("Business membership or session changed. Refresh before continuing.");
     const activeBranches = context.branches.filter((branch) => branch.active);
     const branch = (saved?.businessId === membership.businessId
       ? activeBranches.find((candidate) => candidate.id === saved.branchId)
@@ -154,7 +163,7 @@ export class MobileRuntime {
       membership,
       business: context.business,
       branch,
-      queue: await this.queue.getState(membership.businessId),
+      queue: await this.queue.getState(membership.businessId,branch.id),
     };
     this.current = ready;
     return ready;
@@ -163,8 +172,8 @@ export class MobileRuntime {
   /** Select only a currently authorized business and active visible branch.
    * Never mutate a queued transaction's tenant or branch.
    */
-  async getCurrentBusinessPendingCount():Promise<number>{
-    const ready=this.requireReady();return (await this.queue.getSnapshot()).pending.filter(m=>m.businessId===ready.business.id).length;
+  async getCurrentBranchPendingCount():Promise<number>{
+    const ready=this.requireReady();return (await this.queue.getSnapshot()).pending.filter(m=>m.businessId===ready.business.id&&m.branchId===ready.branch.id).length;
   }
 
   async switchWorkspace(businessId:string,branchId:string):Promise<MobileReadyState>{
@@ -175,8 +184,8 @@ export class MobileRuntime {
     try{
     const session=await this.options.persistence.loadSession();
     if(!session)throw new SessionExpiredError();
-    const pendingHere=()=>this.queue.getSnapshot().then(q=>q.pending.some(m=>m.businessId===previous.business.id));
-    if(await pendingHere())throw new MobileRuntimeError("Sync pending transactions in your current business before switching.");
+    const pendingHere=()=>this.queue.getSnapshot().then(q=>q.pending.some(m=>m.businessId===previous.business.id&&m.branchId===previous.branch.id));
+    if(await pendingHere())throw new MobileRuntimeError("Sync pending transactions in your current branch before switching.");
     const me=await this.options.api.getMe();
     if(me.user.id!==previous.user.id)throw new SessionExpiredError("Account changed. Sign in again.");
     const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
@@ -185,7 +194,7 @@ export class MobileRuntime {
     const branch=context.branches.find(b=>b.id===branchId&&b.active);
     if(context.business.id!==businessId||context.business.status!=="ACTIVE"||!branch||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)
       throw new MobileRuntimeError("The selected workspace is no longer available.");
-    const targetQueue=await this.queue.getState(businessId);
+    const targetQueue=await this.queue.getState(businessId,branchId);
     const active=await this.options.persistence.loadSession();
     if(this.current!==previous||!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)
       throw new MobileRuntimeError("Session changed. Refresh before switching.");
@@ -196,9 +205,8 @@ export class MobileRuntime {
     }finally{this.workspaceSwitching=false;}
   }
 
-  async login(identifier: string, password: string): Promise<MobileBootstrapState> {
-    await this.options.api.login(identifier, password);
-    return this.bootstrap();
+  async login(identifier:string,password:string):Promise<MobileBootstrapState>{
+    return this.sessionTransition(async()=>{await this.options.api.login(identifier,password);return this.bootstrapCore();});
   }
 
   async loadCommerce(online: boolean): Promise<MobileCommerceSnapshot> {
@@ -268,7 +276,7 @@ export class MobileRuntime {
 
     const snapshot = await this.queue.getSnapshot();
     const failed = snapshot.failed.find((entry) => entry.mutation.clientMutationId === clientMutationId);
-    const queue = await this.queue.getState(ready.membership.businessId);
+    const queue = await this.queue.getState(ready.membership.businessId,ready.branch.id);
     if(this.sameReadyScope(this.current,ready))this.current = { ...this.current!, queue };
     if (failed) {
       return {
@@ -471,7 +479,12 @@ export class MobileRuntime {
     const activeBusinessId=ready?.membership.businessId??null;
     this.activeFlushes++;
     try{
-      const summary=await this.queue.flush({activeBusinessId,online,transport:this.options.api});
+      const summary=await this.queue.flush({activeBusinessId,...(ready?{activeBranchId:ready.branch.id}:{}),online,transport:{
+        push:request=>{
+          if(!ready||!this.sameReadyScope(this.current,ready))throw new SessionExpiredError();
+          return this.options.api.pushForWorkspace({userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id,role:ready.membership.role,staffId:ready.membership.staffId},request);
+        },
+      }});
       if(this.sameReadyScope(this.current,ready))this.current={...this.current!,queue:{pending:summary.pending,blocked:summary.blocked,failed:summary.failed}};
       return summary;
     }finally{this.activeFlushes--;}
@@ -491,7 +504,7 @@ export class MobileRuntime {
   }
 
   async getQueueState(): Promise<QueueState> {
-    return this.queue.getState(this.current?.membership.businessId ?? null);
+    return this.queue.getState(this.current?.membership.businessId ?? null,this.current?.branch.id);
   }
 
   async logout(): Promise<void> {
