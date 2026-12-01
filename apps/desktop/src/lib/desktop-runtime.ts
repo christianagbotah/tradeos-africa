@@ -60,6 +60,8 @@ type RuntimeApi = Pick<
   | "getPostedSales"
   | "getPostedSale"
   | "getSaleQuote"
+  | "getSupplierDirectory"
+  | "getSupplierDetail"
   | "getPurchaseOrders"
   | "getPurchaseOrder"
   | "getCommercialDocuments"

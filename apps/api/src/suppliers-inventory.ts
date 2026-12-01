@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
 import { requireBranchScope } from "./auth/branch-scope.js";
-import type { DatabasePool } from "./db.js";
+import {withTransaction,type DatabasePool} from "./db.js";
 import { createSupplier, deleteUnusedSupplier, loadSupplier, SUPPLIER_DELETE_ROLES, SUPPLIER_WRITE_ROLES, SupplierServiceError, updateSupplier } from "./supplier-service.js";
 
 const READ_ROLES: readonly BusinessRole[] = [
@@ -44,6 +44,7 @@ function toSupplierListView(row: SupplierRow) {
 
 export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: DatabasePool): void {
   app.get<{ Querystring: { businessId?: string; query?: string; limit?: string } }>("/v1/suppliers", async (request, reply) => {
+    reply.header("Cache-Control","private, no-store, max-age=0");
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
       const businessId = required(request.query.businessId, "businessId");
@@ -57,7 +58,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
          ORDER BY is_active DESC,name,id LIMIT $4`,
         [businessId,query,`%${query}%`,clampLimit(request.query.limit)],
       );
-      return { suppliers: result.rows.map(toSupplierListView) };
+      return {businessId, suppliers: result.rows.map(toSupplierListView) };
     } catch (error) {
       return sendError(request, reply, error);
     }
@@ -68,11 +69,21 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const auth = await authenticateAccessToken(pool,request.headers.authorization);
       const businessId = required(request.query.businessId,"businessId");
       await requireBusinessRole(pool,auth,businessId,READ_ROLES);
-      const supplier = await loadSupplier(pool,businessId,request.params.supplierId);
-      const balance = await pool.query<{balance:string}>(`SELECT COALESCE(SUM(balance_delta_minor),0) AS balance FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2`,[businessId,supplier.id]);
-      const entries = await pool.query<{id:string;branch_id:string;currency_code:string;balance_delta_minor:string;method:string;provider_reference:string|null;source_type:string;source_id:string;actor_staff_id:string;occurred_at:Date}>(`SELECT id,branch_id,currency_code,balance_delta_minor,method,provider_reference,source_type,source_id,actor_staff_id,occurred_at FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 200`,[businessId,supplier.id]);
-      const obligations = await pool.query<{id:string;purchase_id:string;original_minor:string;open_minor:string;issued_at:Date;due_at:Date}>(`SELECT id,purchase_id,original_minor,open_minor,issued_at,due_at FROM supplier_credit_obligations WHERE business_id=$1 AND supplier_id=$2 ORDER BY (open_minor>0) DESC,due_at,issued_at,id`,[businessId,supplier.id]);
-      return {supplier:{...supplier,balanceMinor:Number(balance.rows[0]!.balance)},obligations:obligations.rows.map(row=>({id:row.id,purchaseId:row.purchase_id,originalMinor:Number(row.original_minor),openMinor:Number(row.open_minor),issuedAt:row.issued_at.toISOString(),dueAt:row.due_at.toISOString()})),ledger:entries.rows.map(row=>({id:row.id,branchId:row.branch_id,currencyCode:row.currency_code,balanceDeltaMinor:Number(row.balance_delta_minor),method:row.method,providerReference:row.provider_reference,sourceType:row.source_type,sourceId:row.source_id,actorStaffId:row.actor_staff_id,occurredAt:row.occurred_at.toISOString()}))};
+      reply.header("Cache-Control","private, no-store, max-age=0");
+      return await withTransaction(pool,async tx=>{
+        await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const member=await tx.query("SELECT 1 FROM business_memberships m JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE' WHERE m.business_id=$1 AND m.user_id=$2 AND m.status='ACTIVE' AND m.role=ANY($3::text[])",[businessId,auth.userId,[...READ_ROLES]]);
+        if(!member.rowCount)throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
+        const supplier=await loadSupplier(tx,businessId,request.params.supplierId);
+        const entries=await tx.query<{id:string;branch_id:string;currency_code:string;balance_delta_minor:string;method:string;provider_reference:string|null;source_type:string;source_id:string;actor_staff_id:string;occurred_at:Date}>(`SELECT id,branch_id,currency_code,balance_delta_minor,method,provider_reference,source_type,source_id,actor_staff_id,occurred_at FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 200`,[businessId,supplier.id]);
+        const obligations=await tx.query<{id:string;purchase_id:string;branch_id:string;currency_code:string;original_minor:string;open_minor:string;issued_at:Date;due_at:Date}>(`SELECT id,purchase_id,branch_id,currency_code,original_minor,open_minor,issued_at,due_at FROM supplier_credit_obligations WHERE business_id=$1 AND supplier_id=$2 ORDER BY (open_minor>0) DESC,due_at,issued_at,id`,[businessId,supplier.id]);
+        const totals=await tx.query<{currency_code:string;balance_minor:string;ledger_count:string;open_minor:string;obligation_count:string}>(`WITH l AS (
+          SELECT currency_code,SUM(balance_delta_minor)::text AS balance_minor,COUNT(*)::text AS ledger_count FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2 GROUP BY currency_code
+        ),o AS (
+          SELECT currency_code,SUM(open_minor)::text AS open_minor,COUNT(*)::text AS obligation_count FROM supplier_credit_obligations WHERE business_id=$1 AND supplier_id=$2 GROUP BY currency_code
+        ) SELECT COALESCE(l.currency_code,o.currency_code) AS currency_code,COALESCE(l.balance_minor,'0') AS balance_minor,COALESCE(l.ledger_count,'0') AS ledger_count,COALESCE(o.open_minor,'0') AS open_minor,COALESCE(o.obligation_count,'0') AS obligation_count FROM l FULL OUTER JOIN o USING(currency_code) ORDER BY 1`,[businessId,supplier.id]);
+        return {businessId,supplier, currencyTotals:totals.rows.map(row=>({currencyCode:row.currency_code,balanceMinor:Number(row.balance_minor),ledgerCount:Number(row.ledger_count),openMinor:Number(row.open_minor),obligationCount:Number(row.obligation_count)})),obligations:obligations.rows.map(row=>({id:row.id,purchaseId:row.purchase_id,branchId:row.branch_id,currencyCode:row.currency_code,originalMinor:Number(row.original_minor),openMinor:Number(row.open_minor),issuedAt:row.issued_at.toISOString(),dueAt:row.due_at.toISOString()})),ledger:entries.rows.map(row=>({id:row.id,branchId:row.branch_id,currencyCode:row.currency_code,balanceDeltaMinor:Number(row.balance_delta_minor),method:row.method,providerReference:row.provider_reference,sourceType:row.source_type,sourceId:row.source_id,actorStaffId:row.actor_staff_id,occurredAt:row.occurred_at.toISOString()}))};
+      });
     } catch(error) {return sendError(request,reply,error);}
   });
 

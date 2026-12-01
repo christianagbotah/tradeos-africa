@@ -234,3 +234,20 @@ async function setRole(businessId: string, role: string): Promise<void> {
 }
 
 function bearer(accessToken: string) { return { authorization: `Bearer ${accessToken}` }; }
+
+it("provides scoped supplier currency evidence without treating a bounded history as a total",async()=>{
+ const owner=await register("supplier-evidence@tradeos.test","supplier-evidence-device");
+ const business=await createBusiness(owner.accessToken);
+ const created=await createSupplier(owner.accessToken,business.businessId,{name:"Evidence supplier"});
+ const itemId=await createPurchaseItem(owner.accessToken,business.businessId);
+ const posted=await sync(owner.accessToken,business,"evidence-receipt","PURCHASE_RECEIVE_CREATE",{supplierId:created.id,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId,purchaseUnitCode:"piece",quantity:1,unitCostMinor:1000}]});
+ expect(posted.status).toBe("APPLIED");
+ const root="/v1/suppliers/"+created.id+"?businessId="+business.businessId;
+ const response=await app.inject({method:"GET",url:root,headers:bearer(owner.accessToken)});
+ expect(response.statusCode,response.body).toBe(200);expect(response.headers["cache-control"]).toContain("no-store");
+ expect(response.json()).toMatchObject({businessId:business.businessId,currencyTotals:[{currencyCode:"GHS",balanceMinor:1000,ledgerCount:1,openMinor:1000,obligationCount:1}],obligations:[{currencyCode:"GHS",branchId:business.branchId,openMinor:1000}]});
+ const other=await register("supplier-evidence-other@tradeos.test","supplier-evidence-other-device");
+ expect((await app.inject({method:"GET",url:root,headers:bearer(other.accessToken)})).statusCode).toBe(403);
+ const listing=await app.inject({method:"GET",url:"/v1/suppliers?businessId="+business.businessId,headers:bearer(owner.accessToken)});
+ expect(listing.json()).toMatchObject({businessId:business.businessId,suppliers:[{id:created.id}]});
+});

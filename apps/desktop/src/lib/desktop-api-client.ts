@@ -1,3 +1,4 @@
+import {parseSupplierDirectory,parseSupplierDetail,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
 import {parsePurchaseOrders,parsePurchaseOrder,type OrderSummary,type PurchaseOrder} from "./purchase-order-directory.js";
 import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
 import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
@@ -503,6 +504,13 @@ export class DesktopApiClient {
   }
   getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
     return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
+  }
+  async getSupplierDirectory(actor:CustomerActor):Promise<SupplierContact[]>{
+    return parseSupplierDirectory(await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers?"+new URLSearchParams({businessId:actor.businessId,limit:"200"}),{method:"GET"}),actor.businessId);
+  }
+  async getSupplierDetail(actor:CustomerActor,id:string):Promise<SupplierDetail>{
+    if(!uuid(id))throw Error("Invalid supplier reference.");
+    return parseSupplierDetail(await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"}),actor.businessId,id);
   }
   async getPurchaseOrders(actor:CustomerActor,scope:DocumentScope):Promise<OrderSummary[]>{
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase order scope.");
