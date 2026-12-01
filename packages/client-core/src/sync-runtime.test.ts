@@ -453,5 +453,12 @@ it("requires exact scoped customer payment identity, amount and balance evidence
   await queue.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{clientMutationId:"mutation-1",status:"APPLIED",serverReceivedAt:"2026-12-01T00:00:00Z",result:evidence}]})});
   expect(queue.getCompletedCustomerPayment("mutation-1",businessId,branchId)).toEqual(valid?{paymentId,customerId,amountMinor:500,balanceMinor:-100}:undefined);
   expect(queue.getCompletedCustomerPayment("mutation-1",businessId,"wrong")).toBeUndefined();
+  expect(queue.hasAppliedAcknowledgement("mutation-1",businessId,branchId)).toBe(valid);
+  expect((await queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(valid?[]:["mutation-1"]);
+  if(!valid){
+   await queue.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{clientMutationId:"mutation-1",status:"APPLIED",serverReceivedAt:"2026-12-01T00:01:00Z",result}]})});
+   expect((await queue.getSnapshot()).pending).toHaveLength(0);
+   expect(queue.getCompletedCustomerPayment("mutation-1",businessId,branchId)?.paymentId).toBe(paymentId);
+  }
  }
 });
