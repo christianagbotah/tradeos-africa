@@ -100,6 +100,7 @@ export interface DesktopSellableItem {
  * validates it.
  */
 export type DesktopPaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER";
+export type DesktopCheckoutMethod="CASH"|"MOMO"|"ELECTRONIC";
 
 // ---------------------------------------------------------------------------
 // Customers / Sales / Inventory (read-only list views)

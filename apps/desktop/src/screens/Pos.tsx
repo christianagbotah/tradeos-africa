@@ -20,7 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   DesktopCartLine,
   DesktopCustomerRow,
-  DesktopPaymentMethod,
+  DesktopCheckoutMethod,
   DesktopSellableItem,
   ScreenId,
 } from "../lib/types.js";
@@ -94,6 +94,15 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [toast, setToast] = useState<string | null>(null);
   const [captureOutcome, setCaptureOutcome] = useState<CheckoutCaptureOutcome | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [provider,setProvider]=useState<{key:string;provider:string;enabled:boolean}|null>(null);
+  const providerKey=JSON.stringify([ready?.user.id,ready?.business.id,ready?.branch.id,ready?.membership.role,ready?.business.currencyCode]);
+  useEffect(()=>{
+    let active=true;setProvider(null);
+    if(checkoutOpen&&online&&!demoMode&&runtime?.api.getPosElectronicReadiness&&ready){
+      void runtime.api.getPosElectronicReadiness({userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId},ready.business.currencyCode).then(r=>{if(active)setProvider({key:providerKey,...r});}).catch(()=>{if(active)setProvider(null);});
+    }
+    return()=>{active=false;};
+  },[checkoutOpen,online,demoMode,runtime,providerKey]);
   const captureLock=useRef(false);
   const [quoteRevision,setQuoteRevision]=useState(0);
   const [priceReview,setPriceReview]=useState<{key:string;cart:DesktopCartLine[];totalMinor:number}|null>(null);
@@ -259,9 +268,9 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   );
   useKeyboardShortcuts(shortcutMap, { enabled: true });
 
-  async function handleCapture(method: DesktopPaymentMethod) {
+  async function handleCapture(method: DesktopCheckoutMethod) {
     if(captureLock.current||captureOutcome!==null||!checkoutOpen)return;
-    if(!pricingReady)return;
+    if(!pricingReady||(method==="ELECTRONIC"&&(!online||provider?.key!==providerKey||!provider.enabled)))return;
     if (demoMode) {
       // Demo mode: fake the sale with a random receipt no.
       const no = `RCP-DEMO-${String(Math.floor(Math.random() * 90000) + 10000)}`;
@@ -281,7 +290,16 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         ...(customerId ? { customerId } : {}),
         online,
       });
-      if (result.outcome === "SYNCED"&&result.completedSale) {
+      if(result.outcome==="SYNCED"&&result.pendingElectronicSale){
+        const original=result.pendingElectronicSale;
+        setCaptureOutcome({kind:"AWAITING_PAYMENT",...original,checkoutUrl:null});
+        const current=()=>{const now=runtime.getCurrentReadyState();return !!now&&JSON.stringify([now.user.id,now.business.id,now.branch.id,now.membership.role,now.business.currencyCode])===providerKey;};
+        try{
+          if(!current()||!runtime.api.preparePosElectronicCheckout)throw Error("Workspace changed.");
+          const url=await runtime.api.preparePosElectronicCheckout({userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId},ready.branch.id,original.saleId,original.totalMinor,crypto.randomUUID());
+          if(current())setCaptureOutcome({kind:"AWAITING_PAYMENT",...original,checkoutUrl:url});
+        }catch{/* The original pending sale stays available for review. */}
+      } else if (result.outcome === "SYNCED"&&result.completedSale) {
         setCaptureOutcome({kind:"SYNCED",saleId:result.completedSale.saleId,totalMinor:result.completedSale.totalMinor});
       } else if (result.outcome === "PENDING") {
         setCaptureOutcome({ kind: "PENDING" });
@@ -434,6 +452,8 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         captureOutcome={captureOutcome}
         busy={capturing}
         pricingReady={pricingReady}
+        electronicReady={online&&provider?.key===providerKey&&provider.enabled}
+        electronicProvider={provider?.key===providerKey?provider.provider:undefined}
         pricingMessage={needsQuote?(activeQuote?"Current server quote · revalidated when recorded":quoteFailure===quoteKey?"Current prices could not be verified. Refresh before collecting payment.":"Verifying current prices…"):"Cached prices · changes require review at synchronization"}
         reviewKey={quoteKey+":"+(activeQuote?.totalMinor??"pending")}
         onRefreshPrices={needsQuote&&quoteFailure===quoteKey?()=>setQuoteRevision(n=>n+1):undefined}

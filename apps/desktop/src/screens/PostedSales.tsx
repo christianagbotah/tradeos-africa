@@ -3,7 +3,8 @@ import type {DesktopRuntime,DesktopReadyState} from "../lib/desktop-runtime.js";
 import type {PostedSaleSummary,PostedSaleDetail} from "../lib/desktop-api-client.js";
 import {validPostedSales,validPostedSale,postedReceiptAvailable,postedSaleDate} from "../lib/posted-sales.js";
 import {fmtMoneyMinor} from "../lib/format.js";
-import {ReceiptDownload} from "../components/CheckoutDialog.js";
+import {collectiblePosSale} from "../lib/desktop-electronic-payment.js";
+import {HostedCheckoutLink,ReceiptDownload} from "../components/CheckoutDialog.js";
 import {IconSearch,IconRefresh,IconClose,IconReceipt} from "../components/icons.js";
 
 export function PostedSales({runtime,ready}:{runtime:DesktopRuntime;ready:DesktopReadyState}){
@@ -12,7 +13,28 @@ export function PostedSales({runtime,ready}:{runtime:DesktopRuntime;ready:Deskto
  const [result,setResult]=useState<{key:string;rows:PostedSaleSummary[]}|null>(null);
  const [failure,setFailure]=useState<{key:string;message:string}|null>(null);
  const [selected,setSelected]=useState<string|null>(null),[detail,setDetail]=useState<PostedSaleDetail|null>(null),[detailError,setDetailError]=useState("");
- const seq=useRef(0),detailSeq=useRef(0);
+ const seq=useRef(0),detailSeq=useRef(0),paymentLock=useRef(false);
+ const [paymentBusy,setPaymentBusy]=useState(false),[paymentLink,setPaymentLink]=useState<string|null>(null),[paymentNotice,setPaymentNotice]=useState("");
+ const paymentAllowed=!!detail&&["OWNER","ADMIN","MANAGER","CASHIER","SALES","STAFF"].includes(ready.membership.role)&&collectiblePosSale(detail,businessId,branchId,detail.id,detail.totalMinor);
+ async function reviewPayment(verify:boolean){
+  if(!detail||!paymentAllowed||paymentLock.current)return;
+  const original=detail,token=detailSeq.current,actor={businessId,userId:ready.user.id,role:ready.membership.role,staffId:ready.membership.staffId};
+  const current=()=>{const now=runtime.getCurrentReadyState();return token===detailSeq.current&&!!now&&now.user.id===actor.userId&&now.business.id===businessId&&now.branch.id===branchId&&now.membership.role===actor.role&&now.membership.staffId===actor.staffId;};
+  paymentLock.current=true;setPaymentBusy(true);setPaymentNotice("");setPaymentLink(null);
+  try{
+   if(!current())throw Error("Workspace changed.");
+   if(verify){
+    if(!runtime.api.verifyPosElectronicPayment)throw Error("Verification unavailable.");
+    const state=await runtime.api.verifyPosElectronicPayment(actor,branchId,original.id,original.totalMinor);
+    if(current()){await open(original.id);setRevision(n=>n+1);setPaymentNotice(state==="PAID"?"Server verified payment. Review the refreshed original sale.":"Payment not confirmed. Do not create a replacement sale.");}
+   }else{
+    if(!runtime.api.preparePosElectronicCheckout)throw Error("Payment recovery unavailable.");
+    const url=await runtime.api.preparePosElectronicCheckout(actor,branchId,original.id,original.totalMinor,crypto.randomUUID());
+    if(current())setPaymentLink(url);
+   }
+  }catch{if(current())setPaymentNotice("Original payment could not be opened or verified. Refresh and review before proceeding.");}
+  finally{paymentLock.current=false;setPaymentBusy(false);}
+ }
  const key=JSON.stringify([query,revision]);
  useEffect(()=>{
   const token=++seq.current;
@@ -26,14 +48,14 @@ export function PostedSales({runtime,ready}:{runtime:DesktopRuntime;ready:Deskto
  },[runtime,businessId,branchId,key,query]);
  useEffect(()=>()=>{++detailSeq.current;},[]);
  async function open(id:string){
-  const token=++detailSeq.current;setSelected(id);setDetail(null);setDetailError("");
+  const token=++detailSeq.current;setSelected(id);setDetail(null);setDetailError("");setPaymentLink(null);setPaymentNotice("");
   try{
    const response=await runtime.api.getPostedSale(businessId,id);
    if(!validPostedSale(response,businessId,branchId,id))throw Error("Invalid sale scope or amount.");
    if(detailSeq.current===token)setDetail(response.sale);
   }catch{if(detailSeq.current===token)setDetailError("Sale detail could not be verified for this branch.");}
  }
- function close(){++detailSeq.current;setSelected(null);setDetail(null);setDetailError("");}
+ function close(){++detailSeq.current;setSelected(null);setDetail(null);setDetailError("");setPaymentLink(null);setPaymentNotice("");}
  function refresh(){close();setRevision(n=>n+1);}
  const rows=result?.key===key?result.rows:null,error=failure?.key===key?failure.message:null;
  const filtered=(rows??[]).filter(r=>status==="all"||r.status===status);
@@ -56,6 +78,8 @@ export function PostedSales({runtime,ready}:{runtime:DesktopRuntime;ready:Deskto
     <div className="dsk-table__wrap"><table className="dsk-table"><thead><tr><th>Item</th><th>Quantity</th><th>Net unit price</th><th>Line total</th></tr></thead><tbody>{detail.lines.map(l=><tr key={l.id}><td>{l.itemName}{l.quantityReturned>0&&<small> · Returned {l.quantityReturned}</small>}</td><td>{l.quantity} {l.saleUnitCode}</td><td>{fmtMoneyMinor(l.unitNetMinor,detail.currencyCode)}</td><td>{fmtMoneyMinor(l.lineTotalMinor,detail.currencyCode)}</td></tr>)}</tbody></table></div>
     <h3>Recorded payments</h3>{detail.payments.map(p=><p key={p.id}>{p.method} · {p.status} · {fmtMoneyMinor(p.amountMinor,detail.currencyCode)}{p.refundedMinor>0?" · Refund recorded "+fmtMoneyMinor(p.refundedMinor,detail.currencyCode):""}</p>)}
     {detail.payments.length===0&&<p>No payment recorded.</p>}
+    {paymentAllowed&&<div><p>Original payment awaits independent verification.</p><button type="button" className="dsk-btn dsk-btn--outline" disabled={paymentBusy} onClick={()=>void reviewPayment(false)}>Prepare original payment page</button><button type="button" className="dsk-btn dsk-btn--outline" disabled={paymentBusy} onClick={()=>void reviewPayment(true)}>Check payment status</button>{paymentLink&&<HostedCheckoutLink url={paymentLink}/>}</div>}
+    {paymentNotice&&<p role="status">{paymentNotice}</p>}
     {postedReceiptAvailable(detail)?<ReceiptDownload key={scope+":"+detail.id} saleId={detail.id} downloadReceipt={async(id,paper)=>{
       const bytes=await runtime.api.downloadReceiptPdf(businessId,branchId,id,paper);
       const current=runtime.getCurrentReadyState();

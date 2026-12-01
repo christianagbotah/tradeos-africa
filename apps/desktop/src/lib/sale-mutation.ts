@@ -21,15 +21,16 @@
 
 import {desktopCartPreview} from "./desktop-price-review.js";
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
-import type { DesktopCartLine, DesktopPaymentMethod } from "./types.js";
+import type { DesktopCartLine, DesktopPaymentMethod, DesktopCheckoutMethod } from "./types.js";
 
 /** Payment methods accepted for immediate desktop checkout. */
-const IMMEDIATE_PAYMENTS: ReadonlySet<DesktopPaymentMethod> = new Set([
+const IMMEDIATE_PAYMENTS: ReadonlySet<DesktopPaymentMethod|DesktopCheckoutMethod> = new Set([
   "CASH",
   "MOMO",
   "CARD",
   "BANK",
   "OTHER",
+  "ELECTRONIC",
 ]);
 
 export interface DesktopSaleMutationInput {
@@ -38,7 +39,7 @@ export interface DesktopSaleMutationInput {
   businessId: string;
   branchId: string;
   currencyCode: string;
-  paymentMethod: DesktopPaymentMethod;
+  paymentMethod: DesktopPaymentMethod|DesktopCheckoutMethod;
   occurredAt: string;
   cart: readonly DesktopCartLine[];
   /** Optional customer id; omitted means walk-in. */
@@ -53,6 +54,7 @@ export type DesktopSaleMutation = QueuedMutation & {
   payload: {
     currencyCode: string;
     paymentMethod: DesktopPaymentMethod;
+    paymentProvider?:"HUBTEL";
     lines: Array<{ itemId: string; saleUnitCode: string; quantity: number;expectedUnitPriceMinor:number }>;
   } & ({ customerId: string } | { customerId?: undefined });
 };
@@ -88,9 +90,12 @@ export function buildSaleMutation(input: DesktopSaleMutationInput): DesktopSaleM
   }));
 
   // customerId is included only when provided (walk-in is the default).
-  const payload: DesktopSaleMutation["payload"] = input.customerId
-    ? { currencyCode, paymentMethod: input.paymentMethod, customerId: input.customerId, lines }
-    : { currencyCode, paymentMethod: input.paymentMethod, lines };
+  if(input.paymentMethod==="ELECTRONIC"&&currencyCode!=="GHS")throw Error("Electronic checkout requires the supported currency.");
+  const payload:DesktopSaleMutation["payload"]={
+    currencyCode,paymentMethod:input.paymentMethod==="ELECTRONIC"?"MOMO":input.paymentMethod,lines,
+    ...(input.customerId?{customerId:input.customerId}:{}),
+    ...(input.paymentMethod==="ELECTRONIC"?{paymentProvider:"HUBTEL" as const}:{})
+  };
 
   return {
     clientId: input.clientId,

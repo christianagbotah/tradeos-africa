@@ -37,6 +37,7 @@ import { buildSaleMutation } from "./sale-mutation.js";
 import type {
   DesktopCartLine,
   DesktopPaymentMethod,
+  DesktopCheckoutMethod,
   DesktopSellableItem,
 } from "./types.js";
 import type { DesktopPersistence } from "./desktop-persistence.js";
@@ -85,7 +86,7 @@ type RuntimeApi = Pick<
   | "push"
   | "pushForWorkspace"
   | "logout"
-> & SyncTransport;
+> & SyncTransport & Partial<Pick<DesktopApiClient,"getPosElectronicReadiness"|"preparePosElectronicCheckout"|"verifyPosElectronicPayment">>;
 
 // ---------------------------------------------------------------------------
 // Bootstrap states
@@ -125,6 +126,7 @@ export type DesktopSaleCaptureResult = {
   clientMutationId: string;
   outcome: "SYNCED" | "PENDING" | "NEEDS_REVIEW";
   completedSale?:{saleId:string;totalMinor:number};
+  pendingElectronicSale?:{saleId:string;totalMinor:number};
   queue: QueueState;
   errorCode?: string;
   errorMessage?: string;
@@ -324,7 +326,7 @@ export class DesktopRuntime {
 
   async captureSale(input: {
     cart: readonly DesktopCartLine[];
-    paymentMethod: DesktopPaymentMethod;
+    paymentMethod: DesktopPaymentMethod|DesktopCheckoutMethod;
     customerId?: string | undefined;
     online: boolean;
   }): Promise<DesktopSaleCaptureResult> {
@@ -336,6 +338,11 @@ export class DesktopRuntime {
       throw new DesktopRuntimeError("Your current role does not have permission to create sales.");
     }
 
+    if(input.paymentMethod==="ELECTRONIC"){
+      if(!input.online||!this.api.getPosElectronicReadiness||!this.api.preparePosElectronicCheckout||ready.business.currencyCode!=="GHS")throw new DesktopStockLimitError("Electronic collection requires an online supported provider.");
+      const provider=await this.api.getPosElectronicReadiness({...this.actor(ready),businessId:ready.business.id},ready.business.currencyCode);
+      if(!provider.enabled||provider.provider!=="HUBTEL"||!this.sameScope(this.current,ready))throw new DesktopStockLimitError("The selected electronic provider is not ready. Choose Cash or direct MoMo.");
+    }
     // No mutation is allocated before stock validation. Online cannot
     // silently fall back to stale stock when the fresh request fails.
     const commerce=await this.loadCommerce(input.online);
@@ -396,6 +403,8 @@ export class DesktopRuntime {
     if (snapshot.pending.some((entry) => entry.clientMutationId === clientMutationId)) {
       return { clientMutationId, outcome: "PENDING", queue };
     }
+    const electronic=this.queue.getElectronicSale(clientMutationId,ready.membership.businessId,ready.branch.id);
+    if(input.paymentMethod==="ELECTRONIC"&&electronic?.status==="AWAITING_PAYMENT")return {clientMutationId,outcome:"SYNCED",queue,pendingElectronicSale:{saleId:electronic.saleId,totalMinor:electronic.totalMinor}};
     const completedSale=this.queue.getCompletedSale(clientMutationId,ready.membership.businessId,ready.branch.id);
     return completedSale
       ?{clientMutationId,outcome:"SYNCED",queue,completedSale}

@@ -14,7 +14,7 @@
  * + cash drawer go through the tauri-api adapter (graceful browser fallback).
  */
 import { useEffect, useRef, useState } from "react";
-import type { DesktopCartLine, DesktopPaymentMethod } from "../lib/types.js";
+import type { DesktopCartLine, DesktopCheckoutMethod } from "../lib/types.js";
 import {desktopCartPreview} from "../lib/desktop-price-review.js";
 import {formatMoneyInput,parseMoneyInput,getCurrencyMeta} from "@tradeos/contracts";
 import { fmtMoneyMinor, minorToMajorNumber } from "../lib/format.js";
@@ -48,20 +48,23 @@ export interface CheckoutDialogProps {
   receiptScope?:string;
   downloadReceipt?:((saleId:string,paper:"A5"|"80mm"|"58mm")=>Promise<Uint8Array>)|undefined;
   onClose: () => void;
-  onCapture: (method: DesktopPaymentMethod) => void;
+  onCapture: (method: DesktopCheckoutMethod) => void;
+  electronicReady?:boolean;
+  electronicProvider?:string;
   onRetry: () => void;
 }
 
 export type CheckoutCaptureOutcome =
   | { kind: "SYNCED"; saleId:string;totalMinor:number }
   | { kind:"DEMO";receiptNo:string }
+  | {kind:"AWAITING_PAYMENT";saleId:string;totalMinor:number;checkoutUrl:string|null}
   | { kind: "PENDING" }
   | { kind: "NEEDS_REVIEW"; errorCode?: string; errorMessage?: string };
 
-const METHODS: ReadonlyArray<{ id: DesktopPaymentMethod; label: string; icon: typeof IconBanknote }> = [
+const METHODS: ReadonlyArray<{ id: DesktopCheckoutMethod; label: string; icon: typeof IconBanknote }> = [
   { id: "CASH", label: "Cash", icon: IconBanknote },
-  { id: "CARD", label: "Card", icon: IconCreditCard },
   { id: "MOMO", label: "MoMo", icon: IconSmartphone },
+  { id: "ELECTRONIC", label: "Electronic", icon: IconCreditCard },
 ];
 
 export function CheckoutDialog({
@@ -74,10 +77,11 @@ export function CheckoutDialog({
   captureOutcome,busy=false,pricingReady=true,pricingMessage,reviewKey,onRefreshPrices,currencyCode="GHS",receiptScope="",downloadReceipt,
   onClose,
   onCapture,
-  onRetry,
+  onRetry,electronicReady=false,electronicProvider,
 }: CheckoutDialogProps) {
-  const [method, setMethod] = useState<DesktopPaymentMethod>("CASH");
+  const [method, setMethod] = useState<DesktopCheckoutMethod>("CASH");
   const [tendered, setTendered] = useState<string>("");
+  const [receivedKey,setReceivedKey]=useState<string|null>(null);
 
   const subtotalMinor = desktopCartPreview(lines)??NaN;
   const taxMinor = Math.round(subtotalMinor * taxRate);
@@ -85,16 +89,18 @@ export function CheckoutDialog({
   const tenderedMinor=parseMoneyInput(tendered,currencyCode);
   const changeMinor=(tenderedMinor??0)-totalMinor;
   const validTotal=Number.isSafeInteger(totalMinor)&&totalMinor>=0&&lines.length>0&&lines.every(l=>Number.isSafeInteger(l.displayPriceMinor)&&l.displayPriceMinor>=0&&Number.isFinite(l.quantity)&&l.quantity>0);
-  const canCharge = !busy&&pricingReady&&validTotal&&(method !== "CASH" || (tenderedMinor!==null&&tenderedMinor>=totalMinor));
+  const momoKey=JSON.stringify([reviewKey,receiptScope,currencyCode,totalMinor,customerName,cashier]);
+  const momoConfirmed=receivedKey===momoKey;
+  const canCharge = !busy&&pricingReady&&validTotal&&(method==="CASH"?(tenderedMinor!==null&&tenderedMinor>=totalMinor):method==="MOMO"?momoConfirmed:electronicReady&&totalMinor>0);
   const money=(n:number)=>Number.isSafeInteger(n)?fmtMoneyMinor(n,currencyCode):"—";
 
   useEffect(() => {
     if (open) {
       setMethod("CASH");
-      setTendered("");
+      setTendered("");setReceivedKey(null);
     }
   }, [open]);
-  useEffect(()=>{setTendered("");},[reviewKey]);
+  useEffect(()=>{setTendered("");setReceivedKey(null);},[reviewKey]);
 
   // Esc closes (the global shortcut hook also handles Esc). Enter charges
   // during the tender phase.
@@ -152,6 +158,7 @@ export function CheckoutDialog({
           <div>
             <h2 id="checkout-title" className="dsk-dialog__title">
               {captureOutcome?.kind === "SYNCED" ? "Sale complete" : captureOutcome?.kind==="DEMO"?"Demo sale only":
+               captureOutcome?.kind === "AWAITING_PAYMENT" ? "Awaiting payment" :
                captureOutcome?.kind === "PENDING" ? "Sale queued" :
                captureOutcome?.kind === "NEEDS_REVIEW" ? "Sale needs review" :
                "Checkout"}
@@ -190,7 +197,7 @@ export function CheckoutDialog({
                         type="button"
                         className="dsk-paymethod"
                         data-active={method === m.id ? "true" : "false"}
-                        disabled={busy||!pricingReady} onClick={() => setMethod(m.id)}
+                        disabled={busy||!pricingReady} onClick={() => {setMethod(m.id);setReceivedKey(null);}}
                       >
                         <Icon width={20} height={20} />
                         {m.label}
@@ -240,11 +247,12 @@ export function CheckoutDialog({
                 <div className="dsk-banner dsk-banner--info">
                   <div className="dsk-banner__body">
                     <div className="dsk-banner__title">
-                      {method === "CARD" ? "Card payment" : "Mobile money payment"}
+                      {method==="ELECTRONIC"?"Electronic collection":"Direct MoMo receipt"}
                     </div>
                     <div className="dsk-banner__text">
-                      Confirm the {method === "CARD" ? "card" : "MoMo"} transaction on the terminal,
-                      then press Charge. The server validates the final amount.
+                      {method==="ELECTRONIC"?(electronicReady?"Hubtel will collect the customer’s payment details and authorization. The sale remains unpaid until independently verified.":(electronicProvider??"The selected provider")+" is not ready for live collection. Choose Cash or direct MoMo."):
+                       "The customer transfers funds directly to your business MoMo wallet. TradeOS does not send a request in this mode."}
+                      {method==="MOMO"&&<label style={{display:"flex",gap:8,marginTop:12}}><input type="checkbox" disabled={busy||!pricingReady||!validTotal} checked={momoConfirmed} onChange={e=>setReceivedKey(e.target.checked?momoKey:null)}/><span>I confirm {money(totalMinor)} has arrived in the business wallet.</span></label>}
                     </div>
                   </div>
                 </div>
@@ -265,7 +273,7 @@ export function CheckoutDialog({
                 disabled={!canCharge}
               >
                 <IconCheck width={16} height={16} />
-                Charge {money(totalMinor)}
+                {method==="ELECTRONIC"?"Prepare payment":method==="MOMO"?"Record MoMo":"Charge"} {money(totalMinor)}
               </button>
             </div>
           </>
@@ -294,6 +302,10 @@ export function CheckoutDialog({
               </button>
             </div>
           </>
+        ) : captureOutcome.kind==="AWAITING_PAYMENT"?(
+          <><div className="dsk-dialog__body"><h3>Payment is not yet confirmed</h3><p>Original sale: {captureOutcome.saleId}</p><p>Amount: {money(captureOutcome.totalMinor)}</p>
+          {captureOutcome.checkoutUrl?<HostedCheckoutLink url={captureOutcome.checkoutUrl}/>:<p>Checkout could not be opened. Review this original sale in Posted sales; do not create another sale.</p>}
+          <p>Return to Posted sales to check the original payment status. No official receipt until completion is verified.</p></div><div className="dsk-dialog__foot"><button type="button" className="dsk-btn dsk-btn--primary" onClick={onClose}>Close for review</button></div></>
         ) : captureOutcome.kind === "PENDING" ? (
           <>
             <div className="dsk-dialog__body">
@@ -390,4 +402,14 @@ export function ReceiptDownload({saleId,downloadReceipt}:{saleId:string;download
   {!downloadReceipt&&<p>Connect online to retrieve the official PDF.</p>}
   {notice&&<p role="status">{notice}</p>}
  </div>;
+}
+
+/** Explicit user navigation; native external browser handoff requires
+ * packaging acceptance, so keep a selectable fallback rather than embedding
+ * an untrusted provider page in the privileged desktop webview. */
+export function HostedCheckoutLink({url}:{url:string}){
+ const [notice,setNotice]=useState("");
+ return <div style={{display:"grid",gap:8}}><label>Secure payment page<input aria-label="Original secure payment page" readOnly className="dsk-input" value={url} onFocus={e=>e.target.select()}/></label>
+ <button type="button" className="dsk-btn dsk-btn--outline" onClick={()=>{void navigator.clipboard.writeText(url).then(()=>setNotice("Payment link copied. Open it in your browser.")).catch(()=>setNotice("Select and copy the original payment link."));}}>Copy payment link</button>
+ <p>Open the secure link in your browser. Do not enter customer credentials into TradeOS.</p>{notice&&<p role="status">{notice}</p>}</div>;
 }

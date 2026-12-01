@@ -149,3 +149,10 @@ describe("buildSaleMutation — server-authoritative shape", () => {
     ).toThrow(/item and sale unit/i);
   });
 });
+
+it("separates direct MoMo receipt from an electronic pending request",()=>{
+ const cart=[makeLine()];
+ expect(buildSaleMutation({...baseInput,cart,paymentMethod:"MOMO"}).payload).not.toHaveProperty("paymentProvider");
+ expect(buildSaleMutation({...baseInput,cart,paymentMethod:"ELECTRONIC"}).payload).toMatchObject({paymentMethod:"MOMO",paymentProvider:"HUBTEL"});
+ expect(()=>buildSaleMutation({...baseInput,cart,paymentMethod:"ELECTRONIC",currencyCode:"USD"})).toThrow(/currency/);
+});

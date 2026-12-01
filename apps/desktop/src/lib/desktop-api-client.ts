@@ -1,3 +1,4 @@
+import {parsePosElectronicReadiness,parsePosHostedCheckout,collectiblePosSale,type PosElectronicReadiness} from "./desktop-electronic-payment.js";
 import {parseSupplierDirectory,parseSupplierDetail,parseSupplierSaved,canManageSupplierContact,canManageSupplierTerms,type SupplierContactInput,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
 import {parsePurchaseCatalog,verifySavedPurchaseDraft,canDraftPurchaseOrders,canControlPurchaseOrders,reviewedPurchaseStatus,type PurchaseCatalogItem,type PurchaseDraftInput} from "./purchase-order-drafts.js";
 import {parsePurchaseReceipts,parsePurchaseReceipt,type ReceiptScope,type PurchaseReceiptRow,type PurchaseReceiptDetail} from "./purchase-receipts.js";
@@ -616,6 +617,25 @@ export class DesktopApiClient {
     return this.authorizedJson("/v1/sales?"+query,{method:"GET",cache:"no-store"});
   }
 
+  async getPosElectronicReadiness(actor:CustomerActor,currencyCode:string):Promise<PosElectronicReadiness>{
+    return parsePosElectronicReadiness(await this.scopedCustomerJson<unknown>(actor,"/v1/payments/hubtel/readiness?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"}),actor.businessId,currencyCode);
+  }
+  async preparePosElectronicCheckout(actor:CustomerActor,branchId:string,saleId:string,amountMinor:number,clientRequestId:string):Promise<string>{
+    if(![actor.businessId,branchId,saleId,clientRequestId].every(uuid))throw Error("Invalid original payment scope.");
+    const path="/v1/sales/"+encodeURIComponent(saleId),query="?"+new URLSearchParams({businessId:actor.businessId});
+    const raw=await this.scopedCustomerJson<{sale:PostedSaleDetail}>(actor,path+query,{method:"GET"});
+    if(!collectiblePosSale(raw.sale,actor.businessId,branchId,saleId,amountMinor))throw Error("Original unpaid sale does not match this branch.");
+    return parsePosHostedCheckout(await this.scopedCustomerJson<unknown>(actor,path+"/hubtel/checkout",{method:"POST",body:JSON.stringify({businessId:actor.businessId,clientRequestId})}),saleId,amountMinor);
+  }
+  async verifyPosElectronicPayment(actor:CustomerActor,branchId:string,saleId:string,amountMinor:number):Promise<"PAID"|"UNPAID"|"REFUND_REVIEW">{
+    if(![actor.businessId,branchId,saleId].every(uuid))throw Error("Invalid original payment scope.");
+    const path="/v1/sales/"+encodeURIComponent(saleId);
+    const raw=await this.scopedCustomerJson<{sale:PostedSaleDetail}>(actor,path+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"});
+    if(!collectiblePosSale(raw.sale,actor.businessId,branchId,saleId,amountMinor))throw Error("Original unpaid sale does not match this branch.");
+    const verified=await this.scopedCustomerJson<{result:{saleId:string;state:"PAID"|"UNPAID"|"REFUND_REVIEW"}}>(actor,path+"/hubtel/verify",{method:"POST",body:JSON.stringify({businessId:actor.businessId})});
+    if(verified.result?.saleId!==saleId||!["PAID","UNPAID","REFUND_REVIEW"].includes(verified.result.state))throw Error("Original payment could not be verified.");
+    return verified.result.state;
+  }
   getPostedSale(businessId:string,saleId:string):Promise<{sale:PostedSaleDetail}>{
     return this.authorizedJson("/v1/sales/"+encodeURIComponent(saleId)+"?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store"});
   }
