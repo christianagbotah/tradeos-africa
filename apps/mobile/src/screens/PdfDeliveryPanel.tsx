@@ -13,7 +13,7 @@ type Props={api:Pick<MobileApiClient,"downloadDocumentPdf">;kind:"receipt"|"docu
 export function PdfDeliveryPanel({api,kind,businessId,branchId,id,online,disabled=false}:Props){
  const [paper,setPaper]=useState<PdfPaper>(kind==="receipt"?"80mm":"A5"),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
  const lock=useRef(false),alive=useRef(true),generation=useRef(0);
- useEffect(()=>{alive.current=true;return()=>{alive.current=false;++generation.current;};},[businessId,branchId,id,online]);
+ useEffect(()=>{alive.current=true;return()=>{alive.current=false;++generation.current;};},[api,kind,businessId,branchId,id,online,disabled]);
  async function deliver(action:"print"|"share"){
   if(!online||disabled||lock.current)return;
   lock.current=true;const token=++generation.current;setBusy(true);setError(null);
@@ -31,7 +31,7 @@ export function PdfDeliveryPanel({api,kind,businessId,branchId,id,online,disable
    if(action==="print")await Print.printAsync({uri:file.uri});
    else await Sharing.shareAsync(file.uri,{mimeType:"application/pdf",UTI:"com.adobe.pdf",dialogTitle:"Share TradeOS PDF"});
    handedOff=true;
-  }catch{if(alive.current)setError("Could not prepare or open the verified PDF. Check your connection and device print/share support.");}
+  }catch{if(alive.current&&token===generation.current)setError("Could not prepare or open the verified PDF. Check your connection and device print/share support.");}
   finally{if(folder&&!handedOff){try{folder.delete();}catch{/* OS cache may already be cleared. */}}lock.current=false;if(alive.current)setBusy(false);}
  }
  const unavailable=busy||!online||disabled;

@@ -7,6 +7,7 @@ import { EmptyState, LoadingRow } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Input } from "../components/Input";
 import { colors, radius, spacing, touch, typography } from "../theme";
+import {mobilePriceReviewKey,verifyMobileQuote} from "../mobile-price-review";
 import { canSubmitMobileSale } from "../app-model";
 import type {
   MobileAppSnapshot,
@@ -36,6 +37,8 @@ const SALE_ROLES = new Set(["OWNER", "ADMIN", "MANAGER", "CASHIER", "POS_ATTENDA
 export type PosScreenProps = {
   snapshot: MobileAppSnapshot;
   receiptApi?:Pick<MobileApiClient,"downloadDocumentPdf">;
+  pricingApi?:Pick<MobileApiClient,"getPosPriceQuote">;
+  onApplyPriceReview:(key:string,quote:unknown)=>void;
   search: string;
   onSearch: (value: string) => void;
   onRefresh: () => void;
@@ -43,14 +46,14 @@ export type PosScreenProps = {
   onQuantity: (key: string, quantity: number) => void;
   onRemove: (key: string) => void;
   onPayment: (method: MobileImmediatePaymentMethod) => void;
-  onCheckout: (quickServe:boolean) => void;
+  onCheckout: (quickServe:boolean,reviewKey:string|null,quote:unknown) => void;
   getOwnCashShift?: (businessId:string,branchId:string)=>Promise<MobileOwnCashShiftStatus>;
   onOwnCashShift?: (status:MobileOwnCashShiftStatus,countedMinor:number,note:string)=>Promise<void>;
 };
 
 export function PosScreen({
   snapshot,
-  receiptApi,
+  receiptApi,pricingApi,onApplyPriceReview,
   search,
   onSearch,
   onRefresh,
@@ -74,6 +77,26 @@ export function PosScreen({
   useEffect(() => {
     if (attendantOnly && snapshot.paymentMethod !== "CASH") onPayment("CASH");
   }, [attendantOnly, snapshot.paymentMethod, onPayment]);
+  const priceKey=mobilePriceReviewKey(snapshot);
+  const [quoteRetry,setQuoteRetry]=useState(0);
+  const [quote,setQuote]=useState<{key:string;attempt:number;raw:unknown;review:NonNullable<ReturnType<typeof verifyMobileQuote>>}|null>(null);
+  const [quoteError,setQuoteError]=useState<{key:string;attempt:number}|null>(null);
+  useEffect(()=>{
+    const current=snapshot.bootstrap;
+    if(!priceKey||!pricingApi||current?.status!=="READY")return;
+    if(!SALE_ROLES.has(current.membership.role)||snapshot.checkoutBusy)return;
+    let active=true;
+    setQuote(null);setQuoteError(null);
+    const timer=setTimeout(()=>{void pricingApi.getPosPriceQuote(current.user.id,current.business.id,current.branch.id,snapshot.cart.map(l=>({itemId:l.itemId,unitCode:l.unitCode,quantity:l.quantity}))).then(raw=>{
+      const review=verifyMobileQuote(raw,snapshot.cart,current.branch.id);
+      if(!review)throw Error("Inconsistent pricing response");
+      if(active)setQuote({key:priceKey,attempt:quoteRetry,raw,review});
+    }).catch(()=>{if(active)setQuoteError({key:priceKey,attempt:quoteRetry});});},200);
+    return()=>{active=false;clearTimeout(timer);};
+  },[priceKey,pricingApi,quoteRetry,snapshot.checkoutBusy]);
+  const activeQuote=priceKey&&quote?.key===priceKey&&quote.attempt===quoteRetry?quote:null;
+  const quoteFailed=!!priceKey&&quoteError?.key===priceKey&&quoteError.attempt===quoteRetry;
+  const reviewedPriceReady=snapshot.online!==true||!!activeQuote&&!activeQuote.review.changed;
   if (snapshot.bootstrap?.status !== "READY") return null;
   const ready = snapshot.bootstrap;
   const currencyCode = ready.business.currencyCode;
@@ -95,7 +118,15 @@ export function PosScreen({
 
       {receiptApi&&snapshot.saleNotice?.tone==="success"&&snapshot.saleNotice.completedSaleId&&snapshot.online===true?<Card padding="default">
         <Text style={styles.modeLabel}>Last completed sale</Text>
+        {snapshot.saleNotice.completedSaleTotalMinor!==undefined?<Text style={styles.quickTotal}>{formatMoney(snapshot.saleNotice.completedSaleTotalMinor,currencyCode)}</Text>:null}
+        <Text style={styles.sectionCopy}>Server-confirmed total</Text>
         <PdfDeliveryPanel key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+snapshot.saleNotice.completedSaleId} api={receiptApi} kind="receipt" businessId={ready.business.id} branchId={ready.branch.id} id={snapshot.saleNotice.completedSaleId} online={true} disabled={snapshot.checkoutBusy||snapshot.syncing}/>
+      </Card>:null}
+      {snapshot.online===true&&snapshot.cart.length>0&&canSell?<Card padding="default">
+        <Text style={styles.modeLabel}>Price review</Text>
+        {activeQuote?<><Text style={styles.sectionCopy}>{activeQuote.review.changed?"Prices changed since the catalog was loaded. Review the new amounts before collecting.":"Current server quote verified. Prices are checked again when the sale is recorded."}</Text>
+          {activeQuote.review.changed?<>{activeQuote.review.cart.filter((l,i)=>l.priceMinor!==snapshot.cart[i]?.priceMinor).map(l=><Text key={l.key} style={styles.sectionCopy}>{l.name} · {l.unitLabel} · {formatMoney(l.priceMinor,currencyCode)}</Text>)}<Text style={styles.quickTotal}>{formatMoney(activeQuote.review.totalMinor,currencyCode)}</Text><Button variant="secondary" accessibilityLabel="Apply reviewed selling prices" disabled={snapshot.checkoutBusy||snapshot.syncing} onPress={()=>{if(priceKey)onApplyPriceReview(priceKey,activeQuote.raw);}}>Apply reviewed prices</Button></>:null}
+        </>:quoteFailed?<><Text style={styles.sectionCopy}>Current prices could not be verified. Refresh before collecting payment.</Text><Button variant="secondary" accessibilityLabel="Refresh current selling prices" onPress={()=>setQuoteRetry(n=>n+1)}>Refresh prices</Button></>:<Text style={styles.sectionCopy}>Verifying current prices…</Text>}
       </Card>:null}
       {!validPreview?<Banner tone="warning" title="Review cart" message="A price or quantity is invalid. Correct the cart before recording a sale."/>:null}
       <View style={styles.modeRow}>
@@ -308,10 +339,10 @@ export function PosScreen({
         <Button
           variant="gold"
           fullWidth
-          disabled={!canSell || !canSubmitMobileSale(snapshot)}
+          disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Charge sale"
-          onPress={()=>onCheckout(quickServe)}
+          onPress={()=>onCheckout(quickServe,priceKey,activeQuote?.raw)}
         >
           {snapshot.checkoutBusy ? "Saving sale…" : snapshot.syncing ? "Synchronizing…" : `Charge · ${formatMoney(total, currencyCode)}`}
         </Button>
@@ -332,16 +363,17 @@ export function PosScreen({
     {quickServe?(
       <View style={styles.quickSticky} accessibilityLabel="Quick Serve order total and cash collection">
         <View style={styles.quickStickyTotal}>
-          <View style={styles.flex}><Text style={styles.quickTotalCaption}>Estimated cash total</Text>
-          <Text style={styles.quickTotal}>{formatMoney(total,currencyCode)}</Text></View>
+          <View style={styles.flex}><Text style={styles.quickTotalCaption}>{snapshot.online===true?(reviewedPriceReady?"Reviewed cash total":"Review prices before collecting"):"Estimated cash total"}</Text>
+          <Text style={styles.quickTotal}>{reviewedPriceReady?formatMoney(total,currencyCode):"—"}</Text></View>
+          {!reviewedPriceReady&&snapshot.online===true?<Button variant="secondary" accessibilityLabel="Review current prices" onPress={()=>scrollRef.current?.scrollTo({y:0,animated:false})}>Review prices</Button>:null}
           <Button variant="secondary" accessibilityLabel="Review current cart" disabled={!snapshot.cart.length} onPress={reviewCart}>Cart · {snapshot.cart.length}</Button>
         </View>
         <Button variant="gold" fullWidth
-          disabled={!canSell||!canSubmitMobileSale(snapshot)||
+          disabled={!canSell||!canSubmitMobileSale(snapshot)||!reviewedPriceReady||
             snapshot.paymentMethod!=="CASH"}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Cash received, record this sale"
-          onPress={()=>onCheckout(quickServe)}>
+          onPress={()=>onCheckout(quickServe,priceKey,activeQuote?.raw)}>
           {snapshot.checkoutBusy?"Saving locally…":snapshot.syncing?"Synchronizing…":"Cash received · Record sale"}
         </Button>
         <Text style={styles.quickStickyNote}>

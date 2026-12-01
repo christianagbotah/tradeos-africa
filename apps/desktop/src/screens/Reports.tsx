@@ -11,7 +11,8 @@
  *   - SIGNED OUT: renders an AccessState.
  *   - READY: loads report summary from the API; on failure renders an AccessState.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import {FinancialView} from "./FinancialView.js";
 import type { ScreenId } from "../lib/types.js";
 import { SAMPLE_REPORT_SUMMARY } from "../lib/sample-data.js";
 import type { DesktopReportSummary } from "../lib/desktop-api-client.js";
@@ -41,72 +42,14 @@ export interface ReportsProps {
   onNavigate: (id: ScreenId) => void;
 }
 
-export function Reports({ runtime, ready, online, demoMode, onSignIn }: ReportsProps) {
-  const [active, setActive] = useState<CategoryId | null>(null);
-  const [summary, setSummary] = useState<DesktopReportSummary | null>(demoMode ? SAMPLE_REPORT_SUMMARY : null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (demoMode || !runtime || !ready) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    runtime.api.getReportSummary(ready.membership.businessId, ready.branch.id)
-      .then((s: DesktopReportSummary) => {
-        if (cancelled) return;
-        setSummary(s);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [demoMode, runtime, ready, online]);
-
-  if (demoMode) {
-    return <ReportsBody demoMode summary={SAMPLE_REPORT_SUMMARY} active={active} onActiveChange={setActive} />;
-  }
-  if (!ready || !runtime) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="sign-in-required" onSignIn={onSignIn} />
-      </div>
-    );
-  }
-  if (loading && !summary) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <div className="dsk-empty" style={{ minHeight: "320px" }}>
-          <div className="dsk-empty__title">Loading reports\u2026</div>
-        </div>
-      </div>
-    );
-  }
-  if (error && !summary) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="api-unavailable" detail={error} />
-      </div>
-    );
-  }
-  if (!summary) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="api-unavailable" />
-      </div>
-    );
-  }
-  return <ReportsBody summary={summary} active={active} onActiveChange={setActive} />;
+export function Reports({runtime,ready,online,demoMode,onSignIn,onNavigate}:ReportsProps){
+ if(demoMode)return <DemoReports/>;
+ if(!runtime||!ready)return <div className="dsk-screen"><ScreenHeader/><AccessState kind="sign-in-required" onSignIn={onSignIn}/></div>;
+ return <FinancialView key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} runtime={runtime} ready={ready} online={online} dashboard={false} onNavigate={onNavigate}/>;
+}
+function DemoReports(){
+ const [active,setActive]=useState<CategoryId|null>(null);
+ return <ReportsBody demoMode summary={SAMPLE_REPORT_SUMMARY} active={active} onActiveChange={setActive}/>;
 }
 
 function ScreenHeader() {

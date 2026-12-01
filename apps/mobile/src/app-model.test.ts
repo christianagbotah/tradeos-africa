@@ -312,9 +312,22 @@ it("shows immediate receipt only for a confirmed completed sale",async()=>{
  const model=new MobileAppModel(runtime);await model.start();await model.connectivityChanged(true);
  const item=runtime.commerceSnapshot.items[0]!;
  model.addCart(item);
- runtime.saleResult={...runtime.saleResult,completedSaleId:"12345678-1234-4123-8123-123456789012"};
- expect((await model.checkout()).saleNotice).toMatchObject({tone:"success",completedSaleId:runtime.saleResult.completedSaleId});
+ runtime.saleResult={...runtime.saleResult,completedSaleId:"12345678-1234-4123-8123-123456789012",completedSaleTotalMinor:12000};
+ expect((await model.checkout()).saleNotice).toMatchObject({tone:"success",completedSaleId:runtime.saleResult.completedSaleId,completedSaleTotalMinor:12000});
  model.addCart(item);expect(model.snapshot.saleNotice).toBeNull();
  runtime.saleResult={...runtime.saleResult,outcome:"PENDING"};
  expect((await model.checkout()).saleNotice?.completedSaleId).toBeUndefined();
+});
+
+it("does not present an acknowledged but unverified sale as completed",async()=>{
+ const runtime=new FakeRuntime();runtime.bootstrapState=ready;
+ const model=new MobileAppModel(runtime);await model.start();await model.connectivityChanged(true);
+ const item=runtime.commerceSnapshot.items[0]!;
+ model.addCart(item);
+ runtime.saleResult={clientMutationId:"sale-1",outcome:"SYNCED",queue:emptyQueue,completedSaleId:"12345678-1234-4123-8123-123456789012"};
+ const next=await model.checkout();
+ expect(next.saleNotice).toMatchObject({tone:"review"});
+ expect(next.saleNotice?.completedSaleId).toBeUndefined();
+ expect(next.cart).toEqual([]);
+ expect(next.saleNotice?.message).toContain("before collecting again");
 });
