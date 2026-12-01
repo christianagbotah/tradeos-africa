@@ -43,10 +43,19 @@ export interface DesktopRuntimeFactoryOptions {
  * Returns the runtime + the API client (so the caller can call login/logout
  * directly without going through the runtime).
  */
-export async function createDesktopRuntime(opts: DesktopRuntimeFactoryOptions = {}): Promise<{
-  runtime: DesktopRuntime;
-  apiClient: DesktopApiClient;
-}> {
+type RuntimeInstance={runtime:DesktopRuntime;apiClient:DesktopApiClient};
+let defaultRuntime:Promise<RuntimeInstance>|null=null;
+/** One default runtime per application process, including StrictMode remounts.
+ * Explicit test/configuration factories remain isolated. */
+export function createDesktopRuntime(opts?:DesktopRuntimeFactoryOptions):Promise<RuntimeInstance>{
+  if(opts)return buildDesktopRuntime(opts);
+  if(!defaultRuntime){
+    const pending=buildDesktopRuntime({}).catch(error=>{if(defaultRuntime===pending)defaultRuntime=null;throw error;});
+    defaultRuntime=pending;
+  }
+  return defaultRuntime;
+}
+async function buildDesktopRuntime(opts:DesktopRuntimeFactoryOptions):Promise<RuntimeInstance>{
   const baseUrl = opts.baseUrl ?? getConfiguredApiBaseUrl();
   // Async resolution: in Tauri this loads the native store plugin; in browser
   // dev it uses localStorage. Never silently downgrades to localStorage in a
