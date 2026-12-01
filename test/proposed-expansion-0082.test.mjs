@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {inspectMigrationDirectory} from '../ops/release/check-promotion-migrations.mjs';
 import {assessExpansion} from '../ops/release/check-signed-release-readiness.mjs';
-import {assessProposed0082,PROPOSED_0082_EXPANSION,REVIEW_SOURCE} from '../ops/release/proposed-expansion-0082.mjs';
+import {assessProposed0082,PROPOSED_0082_EXPANSION,REVIEWED_0060_BASELINE,REVIEW_SOURCE} from '../ops/release/proposed-expansion-0082.mjs';
 const files=inspectMigrationDirectory(fileURLToPath(new URL('../packages/db/migrations',import.meta.url)));
 const rows=n=>[...files].filter(([name])=>Number(name.slice(0,4))<=n).map(([migration_name,checksum_sha256])=>({migration_name,checksum_sha256,state:'APPLIED'}));
 test('exact review source and all 22 expansion digests match without granting deployment',()=>{
@@ -52,4 +52,19 @@ test('no migration or deployment authorization is conferred by a matched review'
 test("superseded candidate remains ineligible for this review",()=>{
  assert.equal(assessProposed0082(files,rows(60),"a4bcad9d90e93c023e374588a74423d6fb43a145").proposedAction,"HOLD");
  assert.equal(assessProposed0082(files,rows(82),"a4bcad9d90e93c023e374588a74423d6fb43a145").authorizedToDeploy,false);
+});
+
+
+test('every baseline file remains pinned even if its ledger checksum is altered to match',()=>{
+ assert.equal(Object.keys(REVIEWED_0060_BASELINE).length,60);
+ for(const [name,digest] of Object.entries(REVIEWED_0060_BASELINE)){
+  assert.equal(files.get(name),digest);
+  const changed=new Map(files).set(name,'f'.repeat(64));
+  for(const n of [60,82]){
+   const altered=rows(n).map(r=>r.migration_name===name?{...r,checksum_sha256:'f'.repeat(64)}:r);
+   const result=assessProposed0082(changed,altered,REVIEW_SOURCE);
+   assert.equal(result.proposedAction,'HOLD');
+   assert.equal(result.authorizedToDeploy,false);
+  }
+ }
 });
