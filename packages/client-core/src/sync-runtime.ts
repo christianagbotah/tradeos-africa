@@ -52,6 +52,23 @@ export type QueueSnapshot = {
   failed: FailedMutation[];
 };
 
+/** Structural integrity for persisted native queues. Do not discard legacy
+ * out-of-scope UUIDs or unknown mutation types: preserve them for review.
+ * A duplicate economic ID or mismatched rejection cannot be replayed safely. */
+export function isPersistedQueueSnapshot(value:unknown):value is QueueSnapshot{
+ const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+ const nonblank=(v:unknown):v is string=>typeof v==="string"&&v.trim().length>0;
+ const date=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v));
+ if(!record(value)||!Array.isArray(value.pending)||!Array.isArray(value.failed))return false;
+ const seen=new Set<string>();
+ const mutation=(v:unknown):v is QueuedMutation=>{
+  if(!record(v)||!nonblank(v.clientId)||!nonblank(v.clientMutationId)||!nonblank(v.businessId)||!(v.branchId===undefined||typeof v.branchId==="string")||!nonblank(v.mutationType)||!date(v.occurredAt)||!Object.prototype.hasOwnProperty.call(v,"payload")||v.payload===undefined||seen.has(v.clientMutationId))return false;
+  seen.add(v.clientMutationId);return true;
+ };
+ if(!value.pending.every(mutation))return false;
+ return value.failed.every(f=>record(f)&&mutation(f.mutation)&&date(f.failedAt)&&record(f.result)&&f.result.status==="REJECTED"&&f.result.clientMutationId===f.mutation.clientMutationId&&date(f.result.serverReceivedAt));
+}
+
 export interface QueueSnapshotStorage {
   load(): Promise<QueueSnapshot | null>;
   save(snapshot: QueueSnapshot): Promise<void>;

@@ -12,10 +12,8 @@
  * can drive durable sync.
  */
 
-import type {
-  QueueSnapshot,
-  QueueSnapshotStorage,
-  QueuedMutation,
+import {
+  isPersistedQueueSnapshot,type QueueSnapshot,type QueueSnapshotStorage,
 } from "@tradeos/client-core/sync-runtime";
 import type {
   DesktopCatalogItem,
@@ -123,10 +121,10 @@ export class AsyncQueueSnapshotStorage implements QueueSnapshotStorage {
 
   async load(): Promise<QueueSnapshot | null> {
     const raw = await this.plain.getItem(QUEUE_KEY);
-    if (!raw) return null;
+    if (raw === null) return null;
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (!isQueueSnapshot(parsed)) throw new QueueStorageCorruptError();
+      if (!isPersistedQueueSnapshot(parsed)) throw new QueueStorageCorruptError();
       return parsed;
     } catch (error) {
       if (error instanceof QueueStorageCorruptError) throw error;
@@ -135,7 +133,9 @@ export class AsyncQueueSnapshotStorage implements QueueSnapshotStorage {
   }
 
   async save(snapshot: QueueSnapshot): Promise<void> {
-    if (!isQueueSnapshot(snapshot)) throw new QueueStorageCorruptError();
+    if (!isPersistedQueueSnapshot(snapshot)) throw new QueueStorageCorruptError();
+    // Never overwrite unreadable evidence, even through a direct save call.
+    await this.load();
     await this.plain.setItem(QUEUE_KEY, JSON.stringify(snapshot));
   }
 }
@@ -195,29 +195,6 @@ function isWorkspaceSelection(value: unknown): value is WorkspaceSelection {
   return isRecord(value)
     && typeof value.businessId === "string" && value.businessId.length > 0
     && typeof value.branchId === "string" && value.branchId.length > 0;
-}
-
-function isQueueSnapshot(value: unknown): value is QueueSnapshot {
-  if (!isRecord(value) || !Array.isArray(value.pending) || !Array.isArray(value.failed)) return false;
-  return value.pending.every(isQueuedMutation) && value.failed.every((entry) => {
-    if (!isRecord(entry) || !isQueuedMutation(entry.mutation) || typeof entry.failedAt !== "string") return false;
-    const result = entry.result;
-    return isRecord(result)
-      && typeof result.clientMutationId === "string"
-      && typeof result.serverReceivedAt === "string"
-      && (result.status === "APPLIED" || result.status === "RECEIVED" || result.status === "REJECTED");
-  });
-}
-
-function isQueuedMutation(value: unknown): value is QueuedMutation {
-  if (!isRecord(value)) return false;
-  return typeof value.clientId === "string" && value.clientId.length > 0
-    && typeof value.clientMutationId === "string" && value.clientMutationId.length > 0
-    && typeof value.businessId === "string" && value.businessId.length > 0
-    && (value.branchId === undefined || typeof value.branchId === "string")
-    && typeof value.mutationType === "string" && value.mutationType.length > 0
-    && typeof value.occurredAt === "string" && value.occurredAt.length > 0
-    && Object.prototype.hasOwnProperty.call(value, "payload");
 }
 
 function readDisposableCache<T>(raw: string | null, validate: (value: unknown) => value is T): T | null {
