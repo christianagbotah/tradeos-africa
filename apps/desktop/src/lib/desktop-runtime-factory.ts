@@ -1,9 +1,9 @@
 /**
  * Factory: build a DesktopRuntime wired to the current runtime environment.
  *
- * In browser dev mode, the session store is localStorage-backed and the
- * StringStorage is localStorage-backed. In a Tauri native bundle, both
- * resolve to the Tauri store plugin (loaded lazily).
+ * Browser dev mode uses localStorage. Native credentials use Stronghold;
+ * non-secret workspace and queue state uses the native store with explicit
+ * durable writes and non-destructive legacy migration.
  *
  * The factory is split out of App.tsx so it can be reused by tests with
  * in-memory backends.
@@ -15,9 +15,9 @@ import {
   AsyncQueueSnapshotStorage,
   DesktopPersistence,
   MemoryStringStorage,
-  resolveStringStorage,
   type StringStorage,
 } from "./desktop-persistence.js";
+import {resolveDesktopStateStorage} from "./desktop-native-state.js";
 import {detectPlatform} from "./tauri-api.js";
 import { resolveSessionStore } from "./session-store.js";
 
@@ -43,17 +43,26 @@ export interface DesktopRuntimeFactoryOptions {
  * Returns the runtime + the API client (so the caller can call login/logout
  * directly without going through the runtime).
  */
-export async function createDesktopRuntime(opts: DesktopRuntimeFactoryOptions = {}): Promise<{
-  runtime: DesktopRuntime;
-  apiClient: DesktopApiClient;
-}> {
+type RuntimeInstance={runtime:DesktopRuntime;apiClient:DesktopApiClient};
+let defaultRuntime:Promise<RuntimeInstance>|null=null;
+/** One default runtime per application process, including StrictMode remounts.
+ * Explicit test/configuration factories remain isolated. */
+export function createDesktopRuntime(opts?:DesktopRuntimeFactoryOptions):Promise<RuntimeInstance>{
+  if(opts)return buildDesktopRuntime(opts);
+  if(!defaultRuntime){
+    const pending=buildDesktopRuntime({}).catch(error=>{if(defaultRuntime===pending)defaultRuntime=null;throw error;});
+    defaultRuntime=pending;
+  }
+  return defaultRuntime;
+}
+async function buildDesktopRuntime(opts:DesktopRuntimeFactoryOptions):Promise<RuntimeInstance>{
   const baseUrl = opts.baseUrl ?? getConfiguredApiBaseUrl();
   // Async resolution: in Tauri this loads the native store plugin; in browser
   // dev it uses localStorage. Never silently downgrades to localStorage in a
   // Tauri runtime — resolveSessionStore() returns a RefusingSessionStore if
   // the native plugin is missing.
   const sessionStore = await resolveSessionStore();
-  const stringStorage = opts.stringStorage ?? resolveStringStorage();
+  const stringStorage = opts.stringStorage ?? await resolveDesktopStateStorage();
   const persistence = new DesktopPersistence(
     stringStorage,
     opts.createUuid ?? (() => crypto.randomUUID()),
