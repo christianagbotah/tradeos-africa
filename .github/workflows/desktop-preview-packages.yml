@@ -79,6 +79,32 @@ jobs:
           VITE_TRADEOS_API_BASE_URL: ${{ inputs.api_base_url }}
         run: pnpm --filter @tradeos/desktop desktop:build
 
+      - name: Verify Windows native application remains open
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'apps/desktop/src-tauri/target/release/tradeos-desktop.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing native executable' }
+          $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stderr.txt'
+          $stdout = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stdout.txt'
+          $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
+          try {
+            $visible = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "Desktop process exited during launch: $($app.ExitCode)" }
+              if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'TradeOS Africa') { $visible = $true }
+            }
+            if (!$visible) { throw 'TradeOS main window was not observed' }
+            Write-Host 'Native TradeOS window remained open for 30 seconds.'
+          } finally {
+            $app.Refresh()
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+            if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 30 }
+          }
+
       - name: Archive unsigned preview bundles
         uses: actions/upload-artifact@v4
         with:

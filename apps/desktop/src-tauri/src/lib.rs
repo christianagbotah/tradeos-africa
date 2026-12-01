@@ -19,7 +19,6 @@
 
 use rand::RngCore;
 use std::fs;
-use std::path::PathBuf;
 use tauri::Manager;
 
 const KEYRING_SERVICE: &str = "tradeos-desktop";
@@ -87,18 +86,31 @@ fn resolve_stronghold_salt(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
 /// Returns the secret as a hex string. On first launch, generates a random
 /// 32-byte secret and stores it in the OS credential manager.
 #[tauri::command]
-fn get_vault_secret() -> Result<String, String> {
+fn get_vault_secret(app: tauri::AppHandle) -> Result<String, String> {
+    if !cfg!(any(target_os = "windows", target_os = "macos")) {
+        return Err("Native secure credential storage is unsupported on this platform.".into());
+    }
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
         .map_err(|e| format!("OS credential store unavailable: {e}"))?;
 
     match entry.get_password() {
         Ok(secret) => {
-            if secret.is_empty() {
-                return Err("OS credential store returned an empty secret".to_string());
+            if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("OS credential store returned an invalid vault secret".to_string());
             }
             Ok(secret)
         }
         Err(keyring::Error::NoEntry) => {
+            // Never generate a new secret over a pre-existing encrypted snapshot.
+            // A lost or inaccessible key needs recovery, not silent replacement.
+            let snapshot = app.path().app_data_dir()
+                .map_err(|_| "Secure storage location unavailable".to_string())?
+                .join("tradeos-session.hold");
+            match fs::symlink_metadata(&snapshot) {
+                Ok(_) => return Err("Existing encrypted session requires credential recovery.".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(_) => return Err("Existing encrypted session could not be checked.".into()),
+            }
             let mut bytes = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut bytes);
             let secret = hex_encode(bytes);
@@ -114,6 +126,9 @@ fn get_vault_secret() -> Result<String, String> {
 /// Tauri command: delete the per-installation vault secret (full credential wipe).
 #[tauri::command]
 fn delete_vault_secret() -> Result<(), String> {
+    if !cfg!(any(target_os = "windows", target_os = "macos")) {
+        return Err("Native secure credential storage is unsupported on this platform.".into());
+    }
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
         .map_err(|e| format!("OS credential store unavailable: {e}"))?;
     match entry.delete_credential() {
@@ -170,7 +185,7 @@ mod payment_url_tests {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+pub fn run() -> tauri::Result<()> {
     // The salt is resolved at startup and stored in a thread-local so the
     // Stronghold KDF closure can access it without an AppHandle reference.
     use std::sync::OnceLock;
@@ -224,5 +239,4 @@ pub fn run() {
         .build())
         .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret, open_verified_payment_page])
         .run(tauri::generate_context!())
-        .expect("error while running TradeOS desktop application");
 }

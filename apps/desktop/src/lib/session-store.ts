@@ -209,7 +209,7 @@ export async function resolveSessionStore(): Promise<SessionStore> {
     const backend = await resolveSecureBackend();
     if (backend) return wrapSecure(backend);
     return new RefusingSessionStore(
-      "TradeOS desktop could not initialize Stronghold secure storage. Reinstall the application to sign in.",
+      "TradeOS desktop could not initialize secure storage. Contact support; keep existing application data and unsynchronized transactions.",
     );
   }
   if (typeof window !== "undefined" && window.localStorage) {
