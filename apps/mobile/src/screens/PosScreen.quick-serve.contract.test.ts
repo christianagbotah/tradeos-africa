@@ -24,8 +24,8 @@ describe("native food vendor quick-sale UX",()=>{
     expect(source).toContain("outOfStock");
     expect(source).toContain("const disabled=!canAddPosItem(item,canSell,snapshot.checkoutBusy,true)");
     expect(source).toContain("disabled={disabled}");
-    expect(model).toContain("return canSell && !checkoutBusy && !(quickServe && item.trackStock");
-    expect(model).toContain("item.availableStock !== null && item.availableStock <= 0");
+    expect(model).toContain("return canSell && !checkoutBusy && cartStockError([{...item,quantity:1}])===null");
+    expect(model).toContain("requireStock(next)");
     expect(model).toContain('mutationType: "SALE_CREATE"');
   });
   it("keeps a fixed cash action and shows pending sync outcomes",()=>{
