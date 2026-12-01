@@ -369,7 +369,7 @@ export class MobileRuntime {
       const state=await this.queue.getSnapshot();
       if(state.failed.some(row=>row.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
       if(state.pending.some(row=>row.clientMutationId===clientMutationId))return "PENDING";
-      return this.queue.hasAppliedAcknowledgement(clientMutationId,ready.business.id,ready.branch.id)?"SYNCED":"NEEDS_REVIEW";
+      return this.queue.getCompletedCustomerPayment(clientMutationId,ready.business.id,ready.branch.id)?"SYNCED":"NEEDS_REVIEW";
     }finally{this.customerReceiptBusy=false;}
   }
 
