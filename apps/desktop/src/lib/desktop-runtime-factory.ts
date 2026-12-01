@@ -18,6 +18,7 @@ import {
   resolveStringStorage,
   type StringStorage,
 } from "./desktop-persistence.js";
+import {detectPlatform} from "./tauri-api.js";
 import { resolveSessionStore } from "./session-store.js";
 
 export interface DesktopRuntimeFactoryOptions {
@@ -53,18 +54,19 @@ export async function createDesktopRuntime(opts: DesktopRuntimeFactoryOptions = 
   // the native plugin is missing.
   const sessionStore = await resolveSessionStore();
   const stringStorage = opts.stringStorage ?? resolveStringStorage();
-  const apiClient = new DesktopApiClient({
-    baseUrl,
-    sessionStore,
-    ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
-    platform: opts.platform ?? "WINDOWS",
-    appVersion: opts.appVersion ?? "0.0.1",
-  });
-
   const persistence = new DesktopPersistence(
     stringStorage,
     opts.createUuid ?? (() => crypto.randomUUID()),
   );
+  const deviceKey=await persistence.getOrCreateDeviceKey();
+  const apiClient = new DesktopApiClient({
+    baseUrl,deviceKey,
+    sessionStore,
+    ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+    platform: opts.platform ?? (detectPlatform()==="MACOS"?"MACOS":"WINDOWS"),
+    appVersion: opts.appVersion ?? "0.0.1",
+  });
+
   const queueStorage = new AsyncQueueSnapshotStorage(stringStorage);
 
   const runtimeOptions: DesktopRuntimeOptions = {

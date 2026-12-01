@@ -63,16 +63,32 @@ export class QueueStorageCorruptError extends Error {
 
 /** Desktop persistence — device key, workspace selection, commerce cache. */
 export class DesktopPersistence {
+  private deviceKeyFlight:Promise<string>|null=null;
   constructor(
     private readonly plain: StringStorage,
     private readonly createUuid: () => string,
   ) {}
 
   async getOrCreateDeviceKey(): Promise<string> {
-    const existing = await this.plain.getItem(DEVICE_KEY);
-    if (existing?.trim()) return existing;
-    const created = `desktop-${this.createUuid()}`;
-    await this.plain.setItem(DEVICE_KEY, created);
+    if(this.deviceKeyFlight)return this.deviceKeyFlight;
+    const flight=this.resolveDeviceKey();this.deviceKeyFlight=flight;
+    try{return await flight;}finally{if(this.deviceKeyFlight===flight)this.deviceKeyFlight=null;}
+  }
+  private async resolveDeviceKey():Promise<string>{
+    const existing=await this.plain.getItem(DEVICE_KEY);
+    if(existing!==null){
+      if(!existing.trim()||existing.trim()!==existing)throw Error("Stored desktop device identity is invalid. Preserve local records and request recovery.");
+      return existing;
+    }
+    const raw=await this.plain.getItem(QUEUE_KEY);
+    if(raw==="")throw new QueueStorageCorruptError();
+    const snapshot=await new AsyncQueueSnapshotStorage(this.plain).load();
+    if(snapshot&&(snapshot.pending.length||snapshot.failed.length))throw Error("Device identity is missing while transaction evidence exists. Do not create a replacement device key.");
+    const id=this.createUuid();
+    if(!id||id.trim()!==id||!id.trim())throw Error("Device identity could not be generated.");
+    const created="desktop-"+id;
+    await this.plain.setItem(DEVICE_KEY,created);
+    if(await this.plain.getItem(DEVICE_KEY)!==created)throw Error("Device identity could not be durably verified.");
     return created;
   }
 

@@ -245,6 +245,8 @@ export interface DesktopApiClientOptions {
   fetchImpl?: typeof fetch;
   platform: "WINDOWS" | "MACOS";
   appVersion: string;
+  /** Required for real login; the factory supplies the durable installation key. */
+  deviceKey?:string;
   /** Async token getter — used by the sync transport. Defaults to the session store. */
 }
 
@@ -373,6 +375,8 @@ export class DesktopApiClient {
   // -- Auth lifecycle ------------------------------------------------------
 
   async login(identifier: string, password: string): Promise<DesktopUser> {
+    const deviceKey=this.options.deviceKey;
+    if(!deviceKey||deviceKey.trim()!==deviceKey||!deviceKey.trim())throw new DesktopApiError("Desktop installation identity is unavailable.",400,"DEVICE_REQUIRED");
     const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -380,6 +384,7 @@ export class DesktopApiClient {
         identifier: identifier.trim(),
         password,
         platform: this.options.platform,
+        deviceKey,
         appVersion: this.options.appVersion,
       }),
     });
@@ -414,8 +419,10 @@ export class DesktopApiClient {
 
   // -- Tenant data --------------------------------------------------------
 
-  getMe(): Promise<DesktopMe> {
-    return this.authorizedJson<DesktopMe>("/v1/me", { method: "GET" });
+  async getMe(): Promise<DesktopMe> {
+    const me=await this.authorizedJson<DesktopMe>("/v1/me", {method:"GET"});
+    if(this.options.deviceKey&&(me.client?.deviceKey!==this.options.deviceKey||me.client.platform!==this.options.platform))throw new SessionExpiredError("This session belongs to another installation or platform. Sign in again.");
+    return me;
   }
 
   getBusinessContext(businessId: string): Promise<DesktopBusinessContext> {
@@ -564,6 +571,7 @@ export class DesktopApiClient {
    * request under a new identity after an unauthorized response. */
   async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string;role:string;staffId:string|null},request:SyncPushRequest):Promise<SyncResponse>{
     if(!request.mutations.length||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Mutation workspace differs from current branch.");
+    if(this.options.deviceKey&&request.mutations.some(m=>m.clientId!==this.options.deviceKey))throw Error("Queued device identity differs from this installation. Preserve the record for reconciliation.");
     const session=await this.options.sessionStore.getTokens();
     if(!session)throw new NoSessionError();
     const unchanged=async()=>{const current=await this.options.sessionStore.getTokens();if(!current||current.accessToken!==session.accessToken||current.refreshToken!==session.refreshToken)throw new SessionExpiredError();};
@@ -571,6 +579,7 @@ export class DesktopApiClient {
     if(!identity.ok)throw new SessionExpiredError();
     const me=await readJson<DesktopMe>(identity);
     if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError();
+    if(!me.client?.deviceKey||me.client.platform!==this.options.platform||request.mutations.some(m=>m.clientId!==me.client.deviceKey)||(this.options.deviceKey&&me.client.deviceKey!==this.options.deviceKey))throw new DesktopApiError("The authenticated device does not match the original queued device. No transaction was submitted.",409,"DEVICE_IDENTITY_REVIEW_REQUIRED");
     await unchanged();
     const response=await this.fetchAuthorized("/v1/sync",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify(request)},session.accessToken);
     if(response.status===401)throw new SessionExpiredError();
