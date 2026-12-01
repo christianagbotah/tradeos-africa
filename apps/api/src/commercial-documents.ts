@@ -313,6 +313,26 @@ export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:Databa
       });
     }catch(error){return sendError(request,reply,error);}
   });
+  // Resolve only the original idempotency reference in its authorized branch.
+  // This is evidence lookup, not permission to discard or replace a request.
+  app.get<{Params:{requestId:string};Querystring:{businessId?:string;branchId?:string}}>("/v1/commercial-documents/by-request/:requestId",async(request,reply)=>{
+    reply.header("Cache-Control","private, no-store, max-age=0");
+    try{
+      const businessId=id(request.query.businessId,"businessId"),branchId=id(request.query.branchId,"branchId"),requestId=id(request.params.requestId,"requestId");
+      const auth=await authenticateAccessToken(pool,request.headers.authorization);
+      await requireBusinessRole(pool,auth,businessId,READ_ROLES);
+      const document=await withTransaction(pool,async tx=>{
+        await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const membership=await tx.query("SELECT 1 FROM business_memberships m JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE' WHERE m.business_id=$1 AND m.user_id=$2 AND m.status='ACTIVE' AND m.role=ANY($3::text[])",[businessId,auth.userId,[...READ_ROLES]]);
+        if(!membership.rowCount)throw new AuthError("Business access unavailable",403,"BUSINESS_ACCESS_DENIED");
+        const branch=await tx.query("SELECT 1 FROM branches WHERE business_id=$1 AND id=$2 AND is_active=true",[businessId,branchId]);
+        if(!branch.rowCount)throw new DocumentError("Branch not found","BRANCH_NOT_FOUND",404);
+        const found=(await tx.query<{id:string}>("SELECT id FROM commercial_documents WHERE business_id=$1 AND branch_id=$2 AND client_request_id=$3",[businessId,branchId,requestId])).rows[0];
+        return found?loadDocument(tx,businessId,found.id):null;
+      });
+      return {businessId,branchId,clientRequestId:requestId,document};
+    }catch(error){return sendError(request,reply,error);}
+  });
   app.get<{Params:{documentId:string};Querystring:{businessId?:string}}>(
     "/v1/commercial-documents/:documentId",async(request,reply)=>{
       try {

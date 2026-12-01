@@ -35,3 +35,36 @@ export function parseCommercialDocument(raw:unknown,scope:DocumentScope,id?:stri
  return {...d,companyLogoUrl:logo,lines};
 }
 export function documentShareable(d:DocumentSummary,now=Date.now()):boolean{return d.status==="ISSUED"&&(d.expiresAt===null||Date.parse(d.expiresAt)>now);}
+
+export const canWriteDocuments=(role:string)=>["OWNER","ADMIN","MANAGER","CASHIER","SALES"].includes(role);
+export const canCancelDocuments=(role:string)=>["OWNER","ADMIN","MANAGER"].includes(role);
+export type DocumentDraft={requestId:string;kind:DocumentKind;customerName:string;customerPhone:string;customerEmail:string;notes:string;expiry:string;lines:{itemId:string;saleUnitCode:string;quantity:string}[]};
+export type DocumentCreateInput={businessId:string;branchId:string;clientRequestId:string;kind:DocumentKind;customerName:string;customerPhone:string;customerEmail:string;notes:string;expiresAt?:string;lines:{itemId:string;saleUnitCode:string;quantity:number}[]};
+export type DocumentCatalogItem={id:string;businessId:string;name:string;sku:string|null;active:boolean;units:{code:string;label:string;canSell:boolean;defaultSalePriceMinor:number|null}[]};
+export function buildDocumentCreate(d:DocumentDraft,scope:DocumentScope,catalog:readonly DocumentCatalogItem[],now=Date.now()):DocumentCreateInput{
+ if(!uuid(d.requestId)||!["QUOTATION","PROFORMA"].includes(d.kind)||!d.customerName.trim()||d.customerName.trim().length>180||d.customerPhone.trim().length>40||d.customerEmail.trim().length>180||d.notes.trim().length>2000)throw Error("Check the customer name, contact details and notes.");
+ if(d.lines.length<1||d.lines.length>50)throw Error("Add between 1 and 50 line items.");
+ const lines=d.lines.map(l=>{
+  const quantity=Number(l.quantity),item=catalog.find(i=>i.id===l.itemId&&i.businessId===scope.businessId&&i.active);
+  if(!item?.units.some(u=>u.code===l.saleUnitCode&&u.canSell&&minor(u.defaultSalePriceMinor)))throw Error("Select a current, priced sale unit.");
+  if(!/^\d+(?:\.\d{1,8})?$/.test(l.quantity.trim())||!Number.isFinite(quantity)||quantity<=0||quantity>1e6||Math.abs(quantity*1e8-Math.round(quantity*1e8))>0.001)throw Error("Enter a positive quantity with up to eight decimal places.");
+  return {itemId:l.itemId,saleUnitCode:l.saleUnitCode,quantity};
+ });
+ const expiry=d.expiry.trim();
+ if(expiry&&(!/^\d{4}-\d{2}-\d{2}$/.test(expiry)||!Number.isFinite(Date.parse(expiry))||new Date(expiry).toISOString().slice(0,10)!==expiry||Date.parse(expiry)<=now||Date.parse(expiry)>now+366*86400000))throw Error("Choose a future expiry date within 366 days (UTC midnight).");
+ return {businessId:scope.businessId,branchId:scope.branchId,clientRequestId:d.requestId,kind:d.kind,customerName:d.customerName.trim(),customerPhone:d.customerPhone.trim(),customerEmail:d.customerEmail.trim(),notes:d.notes.trim(),...(expiry?{expiresAt:new Date(expiry).toISOString()}:{}),lines};
+}
+export type DocumentRequestMarker={requestId:string;kind:DocumentKind;userId:string;fingerprint:string};
+export function parseDocumentRequestMarker(raw:string):DocumentRequestMarker{
+ let v:unknown;try{v=JSON.parse(raw);}catch{throw Error("Document request evidence is unreadable. Preserve it for recovery.");}
+ if(!object(v)||!uuid(v.requestId)||!uuid(v.userId)||!["QUOTATION","PROFORMA"].includes(String(v.kind))||typeof v.fingerprint!=="string"||!/^[0-9a-f]{64}$/.test(v.fingerprint))throw Error("Document request evidence is invalid. Preserve it for recovery.");
+ return {requestId:v.requestId,kind:v.kind as DocumentKind,userId:v.userId,fingerprint:v.fingerprint};
+}
+export async function documentInputFingerprint(input:DocumentCreateInput):Promise<string>{
+ const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(input)));
+ return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+}
+export function parseDocumentRequestEvidence(raw:unknown,scope:DocumentScope,requestId:string):CommercialDocument|null{
+ if(!object(raw)||raw.businessId!==scope.businessId||raw.branchId!==scope.branchId||raw.clientRequestId!==requestId||!Object.hasOwn(raw,"document"))throw Error("Original document request could not be verified.");
+ return raw.document===null?null:parseCommercialDocument({document:raw.document},scope);
+}

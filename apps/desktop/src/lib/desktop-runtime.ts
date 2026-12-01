@@ -21,7 +21,7 @@ import {
   type SyncTransport,
 } from "@tradeos/client-core/sync-runtime";
 import {
-  NoSessionError,
+  NoSessionError,DesktopApiError,
   SessionExpiredError,
   type DesktopApiClient,
   type DesktopBusinessContext,
@@ -30,6 +30,7 @@ import {
   type DesktopMembership,
   type DesktopUser,
 } from "./desktop-api-client.js";
+import {canWriteDocuments,documentInputFingerprint,type DocumentCreateInput} from "./commercial-documents.js";
 import {canRecordDesktopReceipt,eligibleReceivingAccounts,validCustomerRecord,type CustomerReceiptInput} from "./customer-directory.js";
 import {lastKnownSellableStock} from "./stock-evidence.js";
 import { buildSaleMutation } from "./sale-mutation.js";
@@ -59,6 +60,9 @@ type RuntimeApi = Pick<
   | "getPostedSales"
   | "getPostedSale"
   | "getSaleQuote"
+  | "getDocumentCatalog"
+  | "lookupDocumentRequest"
+  | "createCommercialDraft"
   | "getCommercialDocuments"
   | "getCommercialDocument"
   | "managedDocumentLogo"
@@ -421,6 +425,57 @@ export class DesktopRuntime {
       if(this.sameScope(this.current,ready))this.current={...this.current!,queue:{pending:summary.pending,blocked:summary.blocked,failed:summary.failed}};
       return summary;
     }finally{this.syncBusy=false;}
+  }
+  async getDocumentRequestMarker(){
+    const ready=this.requireReady();const marker=await this.options.persistence.loadDocumentRequest(ready.business.id,ready.branch.id);
+    if(!this.sameScope(this.current,ready))throw Error("Workspace changed during request review.");
+    return marker;
+  }
+  async recoverDocumentRequest(){
+    this.assertIdle();this.saleBusy=true;
+    try{
+      const ready=this.requireReady(),scope={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:ready.business.currencyCode},actor={...this.actor(ready),businessId:scope.businessId};
+      const marker=await this.options.persistence.loadDocumentRequest(scope.businessId,scope.branchId);
+      if(!marker)return null;
+      const doc=await this.api.lookupDocumentRequest(actor,scope,marker.requestId);
+      if(!this.sameScope(this.current,ready))throw Error("Workspace changed during request review.");
+      if(!doc)return null;
+      if(doc.kind!==marker.kind)throw Error("Original document kind did not match.");
+      await this.options.persistence.clearConfirmedDocumentRequest(scope.businessId,scope.branchId,marker.requestId);
+      return doc;
+    }finally{this.saleBusy=false;}
+  }
+  async createDocumentDraft(input:DocumentCreateInput){
+    this.assertIdle();this.saleBusy=true;
+    try{
+      const ready=this.requireReady(),scope={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:ready.business.currencyCode},actor={...this.actor(ready),businessId:scope.businessId};
+      if(!canWriteDocuments(actor.role)||input.businessId!==scope.businessId||input.branchId!==scope.branchId)throw Error("Authorized online document creation required.");
+      const fingerprint=await documentInputFingerprint(input);
+      const marker={requestId:input.clientRequestId,kind:input.kind,userId:actor.userId,fingerprint};
+      const prior=await this.options.persistence.loadDocumentRequest(scope.businessId,scope.branchId);
+      if(prior&&(prior.requestId!==marker.requestId||prior.kind!==marker.kind||prior.userId!==marker.userId||prior.fingerprint!==marker.fingerprint))throw Error("Recover the earlier original request before creating another document.");
+      // Verify server lookup capability and recover a prior committed request before POST.
+      const existing=await this.api.lookupDocumentRequest(actor,scope,input.clientRequestId);
+      if(existing){
+        if(!prior||existing.kind!==input.kind)throw Error("Original request reference is already in use. Review it.");
+        await this.options.persistence.clearConfirmedDocumentRequest(scope.businessId,scope.branchId,input.clientRequestId);
+        return existing;
+      }
+      if(!this.sameScope(this.current,ready))throw Error("Workspace changed before submission.");
+      await this.options.persistence.saveDocumentRequest(scope.businessId,scope.branchId,marker);
+      let doc;
+      try{doc=await this.api.createCommercialDraft(actor,scope,input);}
+      catch(e){
+        // Only a known pre-posting validation rejection on the FIRST attempt
+        // may release the marker; an earlier ambiguous attempt stays held.
+        if(!prior&&e instanceof DesktopApiError&&["DOCUMENT_INVALID","DOCUMENT_ID_INVALID","DOCUMENT_ITEM_NOT_SELLABLE","CUSTOMER_NOT_FOUND","BRANCH_NOT_FOUND","BUSINESS_NOT_FOUND"].includes(e.code)&&[400,404,409].includes(e.statusCode))await this.options.persistence.clearConfirmedDocumentRequest(scope.businessId,scope.branchId,input.clientRequestId);
+        throw e;
+      }
+      const evidence=await this.api.lookupDocumentRequest(actor,scope,input.clientRequestId);
+      if(!this.sameScope(this.current,ready)||!evidence||evidence.id!==doc.id||evidence.kind!==input.kind)throw Error("Document saved response could not be reconciled. Preserve the original request.");
+      await this.options.persistence.clearConfirmedDocumentRequest(scope.businessId,scope.branchId,input.clientRequestId);
+      return evidence;
+    }finally{this.saleBusy=false;}
   }
   async getQueueReview(){
     const ready=this.requireReady();

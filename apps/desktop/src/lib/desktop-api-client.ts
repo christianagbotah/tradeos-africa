@@ -1,4 +1,4 @@
-import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
+import {parseDocumentDirectory,parseCommercialDocument,parseDocumentRequestEvidence,uuid,type DocumentCreateInput,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 /**
  * Real TradeOS API client for the desktop application.
@@ -511,6 +511,18 @@ export class DesktopApiClient {
     if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid document scope.");
     const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId}),{method:"GET"});
     return parseCommercialDocument(raw,scope,id);
+  }
+  async getDocumentCatalog(actor:CustomerActor):Promise<DesktopCatalogResponse>{
+    return this.scopedCustomerJson(actor,"/v1/catalog/items?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"});
+  }
+  async lookupDocumentRequest(actor:CustomerActor,scope:DocumentScope,requestId:string):Promise<CommercialDocument|null>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(requestId))throw Error("Invalid original request reference.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents/by-request/"+encodeURIComponent(requestId)+"?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId}),{method:"GET"});
+    return parseDocumentRequestEvidence(raw,scope,requestId);
+  }
+  async createCommercialDraft(actor:CustomerActor,scope:DocumentScope,input:DocumentCreateInput):Promise<CommercialDocument>{
+    if(actor.businessId!==scope.businessId||input.businessId!==scope.businessId||input.branchId!==scope.branchId)throw Error("Invalid document scope.");
+    return parseCommercialDocument(await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents",{method:"POST",body:JSON.stringify(input)}),scope);
   }
   managedDocumentLogo(path:string|null):string|null{
     return path&&path.startsWith("/v1/media/")&&uuid(path.slice(10))&&this.baseUrl.startsWith("https://")?this.baseUrl+path:null;
