@@ -8,6 +8,7 @@ import {Button} from "../ui/button";
 import {useWorkspace} from "../workspace/use-workspace";
 import {GatewayMerchantConnectionPanel} from "./gateway-merchant-connection-panel";
 import {GatewayAttemptMonitor} from "./gateway-attempt-monitor";
+import {HostedPaymentEvidencePanel} from "./hosted-payment-evidence-panel";
 
 type Provider={
   code:string;name:string;description:string;region:string;
@@ -23,7 +24,7 @@ type Snapshot={
 const CAN_MANAGE=new Set(["OWNER","ADMIN"]);
 
 export function PaymentProviderPanel(){
-  const {session,role,queue}=useWorkspace();
+  const {session,role,queue,account,contextBusy}=useWorkspace();
   const businessId=session?.businessId??null;
   const online=queue.online;
   const canManage=CAN_MANAGE.has(role??"");
@@ -194,6 +195,9 @@ export function PaymentProviderPanel(){
       </div>
       {success?<p className="tos-callout" role="status">{success}</p>:null}
 
+      {account?.id&&session.branchId&&businessId&&!contextBusy&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(role??"")?
+        <HostedPaymentEvidencePanel key={account.id+":"+businessId+":"+session.branchId+":"+role}
+          businessId={businessId} branchId={session.branchId} online={online} refreshKey={refreshKey}/>:null}
       {canManage&&businessId?<GatewayAttemptMonitor
         businessId={businessId} online={online}/>:null}
       <div className="tos-callout tos-callout--label-and-content" role="status">
