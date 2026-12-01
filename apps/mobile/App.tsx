@@ -211,8 +211,12 @@ function MobileWorkspace() {
   };
   const retry = async () => setSnapshot(await model.start());
 
-  const addCart = (item: Parameters<typeof model.addCart>[0]) => setSnapshot(model.addCart(item));
-  const changeQuantity = (key: string, quantity: number) => setSnapshot(model.setCartQuantity(key, quantity));
+  const addCart = (item: Parameters<typeof model.addCart>[0]) => {
+    const next=model.addCart(item);setSnapshot(next);if(next.error)setFeedback({tone:"warning",title:"Stock limit",message:next.error});
+  };
+  const changeQuantity = (key: string, quantity: number) => {
+    const next=model.setCartQuantity(key,quantity);setSnapshot(next);if(next.error)setFeedback({tone:"warning",title:"Stock limit",message:next.error});
+  };
   const removeCart = (key: string) => setSnapshot(model.removeCart(key));
   const selectPayment = (method: Parameters<typeof model.selectPaymentMethod>[0]) =>
     setSnapshot(model.selectPaymentMethod(method));
