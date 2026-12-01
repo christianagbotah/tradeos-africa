@@ -4,7 +4,7 @@ import type {SessionStore,SessionTokens} from "./session-store.js";
 import type {SyncPushRequest} from "@tradeos/client-core/sync-runtime";
 const b="11111111-1111-4111-8111-111111111111",branch="22222222-2222-4222-8222-222222222222",other="33333333-3333-4333-8333-333333333333";
 const actor={userId:"actor",businessId:b,branchId:branch,role:"OWNER",staffId:"staff"};
-const identity={user:{id:actor.userId},memberships:[{businessId:b,role:actor.role,staffId:actor.staffId,businessStatus:"ACTIVE"}]};
+const identity={user:{id:actor.userId},client:{deviceKey:"device",platform:"WINDOWS"},memberships:[{businessId:b,role:actor.role,staffId:actor.staffId,businessStatus:"ACTIVE"}]};
 const tokens:SessionTokens={accessToken:"synthetic-access",refreshToken:"synthetic-refresh",accessExpiresAt:"2099-01-01T00:00:00Z",refreshExpiresAt:"2099-01-02T00:00:00Z"};
 const request:SyncPushRequest={mutations:[{clientId:"device",clientMutationId:"original",businessId:b,branchId:branch,mutationType:"SALE_CREATE",occurredAt:"2026-12-01T00:00:00Z",payload:{}}]};
 function fixture(fetchImpl:typeof fetch){

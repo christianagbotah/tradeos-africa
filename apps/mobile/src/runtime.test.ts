@@ -65,6 +65,7 @@ class FakeApi {
   commerceError: Error | null = null;
   pushError: Error | null = null;
   rejectNextPush: { code: string; message: string } | null = null;
+  omitReceiptEvidence=false;
   catalogCalls = 0;
   inventoryCalls = 0;
   loginCalls = 0;
@@ -103,6 +104,10 @@ class FakeApi {
         clientMutationId: mutation.clientMutationId,
         status: "APPLIED" as const,
         serverReceivedAt: "2026-10-10T22:10:00.000Z",
+        ...(mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!this.omitReceiptEvidence?{result:{
+          status:"SUCCEEDED",paymentId:"88888888-8888-4888-8888-888888888888",customerId:(mutation.payload as {customerId:string}).customerId,
+          amountMinor:(mutation.payload as {amountMinor:number}).amountMinor,balanceMinor:0,
+        }}:{}),
       })),
       events: [],
     };
@@ -467,12 +472,22 @@ describe("native POS attendant owned cash shift",()=>{
 });
 
 describe("native customer receipts",()=>{
-  const receipt={customerId:"customer-1",moneyAccountId:"account-1",method:"CASH" as const,amountMinor:1230};
+  const receipt={customerId:"99999999-9999-4999-8999-999999999999",moneyAccountId:"account-1",method:"CASH" as const,amountMinor:1230};
   it("submits canonical customer payment with selected branch and account",async()=>{
     const {runtime,persistence,api}=createHarness();
     await persistence.saveSession(session);await runtime.bootstrap();
     expect(await runtime.recordCustomerReceipt(receipt,true)).toBe("SYNCED");
     expect(api.pushes[0]?.mutations[0]).toMatchObject({businessId:business1,branchId:branch1,mutationType:"CUSTOMER_PAYMENT_CREATE",payload:receipt});
+  });
+  it("keeps the original receipt when an applied response lacks financial evidence",async()=>{
+    const {runtime,persistence,api}=createHarness();
+    await persistence.saveSession(session);await runtime.bootstrap();api.omitReceiptEvidence=true;
+    expect(await runtime.recordCustomerReceipt(receipt,true)).toBe("PENDING");
+    const first=(await runtime.queue.getSnapshot()).pending[0]!;
+    await expect(runtime.recordCustomerReceipt(receipt,true)).rejects.toThrow("pending or rejected");
+    api.omitReceiptEvidence=false;await runtime.flush(true);
+    expect(api.pushes.at(-1)?.mutations[0]?.clientMutationId).toBe(first.clientMutationId);
+    expect((await runtime.queue.getSnapshot()).pending).toHaveLength(0);
   });
   it("retains original mutation and blocks duplicate after connection loss",async()=>{
     const {runtime,persistence,api}=createHarness();

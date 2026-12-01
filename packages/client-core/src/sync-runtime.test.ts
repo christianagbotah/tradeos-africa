@@ -147,7 +147,7 @@ describe("OfflineMutationQueue lifecycle", () => {
   });
 
   it("retains replay conflicts and ambiguous historical failures instead of generating a new economic ID",async()=>{
-    for(const errorCode of ["FINANCIAL_REPLAY_CONFLICT","PURCHASE_REPLAY_CONFLICT","SALE_DEVICE_REPLAY_CONFLICT","SALE_REPLAY_INCOMPLETE","SYNC_INGEST_FAILED","MUTATION_APPLY_FAILED"]){
+    for(const errorCode of ["FINANCIAL_REPLAY_CONFLICT","PURCHASE_REPLAY_CONFLICT","CREDIT_PURCHASE_REPLAY_CONFLICT","SALE_DEVICE_REPLAY_CONFLICT","SALE_REPLAY_INCOMPLETE","SYNC_INGEST_FAILED","MUTATION_APPLY_FAILED"]){
       const initial:QueueSnapshot={pending:[],failed:[{mutation:mutation(),result:{clientMutationId:"mutation-1",status:"REJECTED",serverReceivedAt:"2026-10-10T08:05:00.000Z",errorCode},failedAt:"2026-10-10T08:06:00.000Z"}]};
       let allocated=0;
       const queue=new OfflineMutationQueue(new TestSnapshotStorage(initial),{now:()=>"2026-10-10T09:00:00.000Z",createMutationId:()=>{allocated++;return "unsafe-new-id";}});
@@ -453,5 +453,12 @@ it("requires exact scoped customer payment identity, amount and balance evidence
   await queue.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{clientMutationId:"mutation-1",status:"APPLIED",serverReceivedAt:"2026-12-01T00:00:00Z",result:evidence}]})});
   expect(queue.getCompletedCustomerPayment("mutation-1",businessId,branchId)).toEqual(valid?{paymentId,customerId,amountMinor:500,balanceMinor:-100}:undefined);
   expect(queue.getCompletedCustomerPayment("mutation-1",businessId,"wrong")).toBeUndefined();
+  expect(queue.hasAppliedAcknowledgement("mutation-1",businessId,branchId)).toBe(valid);
+  expect((await queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(valid?[]:["mutation-1"]);
+  if(!valid){
+   await queue.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{clientMutationId:"mutation-1",status:"APPLIED",serverReceivedAt:"2026-12-01T00:01:00Z",result}]})});
+   expect((await queue.getSnapshot()).pending).toHaveLength(0);
+   expect(queue.getCompletedCustomerPayment("mutation-1",businessId,branchId)?.paymentId).toBe(paymentId);
+  }
  }
 });

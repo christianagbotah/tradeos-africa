@@ -30,6 +30,7 @@ import { Pos } from "./screens/Pos.js";
 import { Sales } from "./screens/Sales.js";
 import { Inventory } from "./screens/Inventory.js";
 import { Customers } from "./screens/Customers.js";
+import {WorkspaceDialog} from "./components/WorkspaceDialog.js";
 import {SyncReview} from "./screens/SyncReview.js";
 import { Reports } from "./screens/Reports.js";
 import { SignInDialog } from "./components/SignInDialog.js";
@@ -58,7 +59,8 @@ export default function App() {
     return()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};
   },[]);
   const [signInOpen, setSignInOpen] = useState(false);
-  const { demoMode, runtime, ready, state, loading, error, login, logout } = useDesktopRuntime();
+  const [workspaceOpen,setWorkspaceOpen]=useState(false);
+  const { demoMode, runtime, ready, state, loading, error, login, logout,switchWorkspace } = useDesktopRuntime();
 
   useEffect(() => {
     void ensureTauriWindow();
@@ -119,6 +121,7 @@ export default function App() {
     setSearch("");
   }
 
+  useEffect(()=>{if(!ready)setWorkspaceOpen(false);},[!!ready]);
   const meta = SCREEN_META[screen];
   // Compute the queue-pending count for the sidebar sync indicator.
   const pendingCount = ready?.queue.pending ?? (state && state.status !== "READY" ? state.queue.pending : 0);
@@ -168,6 +171,8 @@ export default function App() {
             }
             ready={ready}
             demoMode={demoMode}
+            onWorkspace={()=>setWorkspaceOpen(true)}
+            workspaceDisabled={!online||loading||!runtime}
             onSignIn={() => setSignInOpen(true)}
             onSignOut={()=>{if(window.confirm("Sign out? Saved pending transactions remain on this device. Unsubmitted carts are not saved."))void logout();}}
           />
@@ -191,21 +196,22 @@ export default function App() {
               </div>
             ) : null}
             {screen === "dashboard" ? (
-              <Dashboard {...screenProps} />
+              <Dashboard key={workspaceKey} {...screenProps} />
             ) : screen === "pos" ? (
               <Pos key={workspaceKey} {...screenProps} />
             ) : screen === "sales" ? (
-              <Sales {...screenProps} />
+              <Sales key={workspaceKey} {...screenProps} />
             ) : screen === "inventory" ? (
               <Inventory key={workspaceKey} {...screenProps} />
             ) : screen === "customers" ? (
-              <Customers {...screenProps} />
+              <Customers key={workspaceKey} {...screenProps} />
             ) : screen === "reports" ? (
-              <Reports {...screenProps} />
+              <Reports key={workspaceKey} {...screenProps} />
             ) : screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
           </main>
         </div>
       </div>
+      {workspaceOpen&&runtime&&ready&&!demoMode&&<WorkspaceDialog key={workspaceKey} runtime={runtime} ready={ready} online={online} onClose={()=>setWorkspaceOpen(false)} onApply={async(b,branch)=>{await switchWorkspace(b,branch);setWorkspaceOpen(false);setSearch("");setScreen("dashboard");}}/>}
       <SignInDialog
         open={signInOpen && isSignedOut}
         loading={loading}

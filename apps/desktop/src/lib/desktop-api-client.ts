@@ -1,3 +1,4 @@
+import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 /**
  * Real TradeOS API client for the desktop application.
  *
@@ -245,6 +246,8 @@ export interface DesktopApiClientOptions {
   fetchImpl?: typeof fetch;
   platform: "WINDOWS" | "MACOS";
   appVersion: string;
+  /** Required for real login; the factory supplies the durable installation key. */
+  deviceKey?:string;
   /** Async token getter — used by the sync transport. Defaults to the session store. */
 }
 
@@ -363,23 +366,29 @@ export function clearApiBaseUrlOverride(): void {
 export class DesktopApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
-  private refreshInFlight: Promise<SessionTokens> | null = null;
+  private readonly sessionFence:NativeSessionFence<SessionTokens>;
 
   constructor(private readonly options: DesktopApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sessionFence=new NativeSessionFence({load:()=>this.options.sessionStore.getTokens(),save:tokens=>this.options.sessionStore.setTokens(tokens),clear:()=>this.options.sessionStore.clearTokens()},()=>new SessionExpiredError(),()=>new NoSessionError());
   }
 
   // -- Auth lifecycle ------------------------------------------------------
 
   async login(identifier: string, password: string): Promise<DesktopUser> {
+    const deviceKey=this.options.deviceKey;
+    if(!deviceKey||deviceKey.trim()!==deviceKey||!deviceKey.trim())throw new DesktopApiError("Desktop installation identity is unavailable.",400,"DEVICE_REQUIRED");
+    return this.sessionFence.transition(async()=>{
+    await this.options.sessionStore.clearTokens();
     const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/login`, {
-      method: "POST",
+      method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         identifier: identifier.trim(),
         password,
         platform: this.options.platform,
+        deviceKey,
         appVersion: this.options.appVersion,
       }),
     });
@@ -393,15 +402,17 @@ export class DesktopApiClient {
       );
     }
     await this.options.sessionStore.setTokens(payload.session);
-    return payload.user;
+    return {value:payload.user,activate:true};
+    });
   }
 
   async logout(): Promise<void> {
+    return this.sessionFence.transition(async()=>{
     const session = await this.options.sessionStore.getTokens();
     try {
       if (session) {
         await this.fetchImpl(`${this.baseUrl}/v1/auth/logout`, {
-          method: "POST",
+          method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
           headers: { authorization: `Bearer ${session.accessToken}` },
         });
       }
@@ -410,12 +421,16 @@ export class DesktopApiClient {
     } finally {
       await this.options.sessionStore.clearTokens();
     }
+    return {value:undefined,activate:false};
+    });
   }
 
   // -- Tenant data --------------------------------------------------------
 
-  getMe(): Promise<DesktopMe> {
-    return this.authorizedJson<DesktopMe>("/v1/me", { method: "GET" });
+  async getMe(): Promise<DesktopMe> {
+    const me=await this.authorizedJson<DesktopMe>("/v1/me", {method:"GET"});
+    if(this.options.deviceKey&&(me.client?.deviceKey!==this.options.deviceKey||me.client.platform!==this.options.platform))throw new SessionExpiredError("This session belongs to another installation or platform. Sign in again.");
+    return me;
   }
 
   getBusinessContext(businessId: string): Promise<DesktopBusinessContext> {
@@ -423,6 +438,27 @@ export class DesktopApiClient {
       `/v1/businesses/${encodeURIComponent(businessId)}/context`,
       { method: "GET" },
     );
+  }
+
+  /** Read identity and the requested business context under one unchanged session. */
+  async getWorkspaceOptions(expectedUserId:string,businessId:string):Promise<{me:DesktopMe;context:DesktopBusinessContext}>{
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==expectedUserId||!Array.isArray(me.memberships))throw new SessionExpiredError();
+    if(this.options.deviceKey&&(me.client?.deviceKey!==this.options.deviceKey||me.client.platform!==this.options.platform))throw new SessionExpiredError("This session belongs to another installation or platform. Sign in again.");
+    const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
+    if(!membership)throw Error("The requested business is not available to this operator.");
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/businesses/"+encodeURIComponent(businessId)+"/context",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const context=await readJson<DesktopBusinessContext&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,context);
+    if(context.business?.id!==businessId||context.business.status!=="ACTIVE"||context.membership?.role!==membership.role||context.membership.staffId!==membership.staffId||!Array.isArray(context.branches))throw Error("Workspace authorization could not be verified.");
+    return {me,context};
   }
 
   getCatalog(businessId: string): Promise<DesktopCatalogResponse> {
@@ -466,9 +502,8 @@ export class DesktopApiClient {
     return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
   }
   private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
-    const session=await this.options.sessionStore.getTokens();
-    if(!session)throw new NoSessionError();
-    const unchanged=async()=>{const active=await this.options.sessionStore.getTokens();if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError();};
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
     const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(!identity.ok)throw new SessionExpiredError();
     const me=await readJson<DesktopMe>(identity);
@@ -520,12 +555,8 @@ export class DesktopApiClient {
     return this.scopedReport(userId,businessId,branchId,role,"cash-forecast",{days:String(days)});
   }
   private async scopedReport<T>(userId:string,businessId:string,branchId:string|null,role:string,endpoint:"financial-summary"|"credit-aging"|"cash-forecast",params:Record<string,string>):Promise<T>{
-    const session=await this.options.sessionStore.getTokens();
-    if(!session)throw new NoSessionError();
-    const unchanged=async()=>{
-      const current=await this.options.sessionStore.getTokens();
-      if(!current||current.accessToken!==session.accessToken||current.refreshToken!==session.refreshToken)throw new SessionExpiredError();
-    };
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
     const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(!identity.ok)throw new SessionExpiredError();
     const me=await readJson<DesktopMe>(identity);
@@ -564,13 +595,14 @@ export class DesktopApiClient {
    * request under a new identity after an unauthorized response. */
   async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string;role:string;staffId:string|null},request:SyncPushRequest):Promise<SyncResponse>{
     if(!request.mutations.length||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Mutation workspace differs from current branch.");
-    const session=await this.options.sessionStore.getTokens();
-    if(!session)throw new NoSessionError();
-    const unchanged=async()=>{const current=await this.options.sessionStore.getTokens();if(!current||current.accessToken!==session.accessToken||current.refreshToken!==session.refreshToken)throw new SessionExpiredError();};
+    if(this.options.deviceKey&&request.mutations.some(m=>m.clientId!==this.options.deviceKey))throw Error("Queued device identity differs from this installation. Preserve the record for reconciliation.");
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
     const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(!identity.ok)throw new SessionExpiredError();
     const me=await readJson<DesktopMe>(identity);
     if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError();
+    if(!me.client?.deviceKey||me.client.platform!==this.options.platform||request.mutations.some(m=>m.clientId!==me.client.deviceKey)||(this.options.deviceKey&&me.client.deviceKey!==this.options.deviceKey))throw new DesktopApiError("The authenticated device does not match the original queued device. No transaction was submitted.",409,"DEVICE_IDENTITY_REVIEW_REQUIRED");
     await unchanged();
     const response=await this.fetchAuthorized("/v1/sync",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify(request)},session.accessToken);
     if(response.status===401)throw new SessionExpiredError();
@@ -594,8 +626,7 @@ export class DesktopApiClient {
     if(!this.baseUrl.startsWith("https://"))throw new Error("Receipt delivery requires HTTPS.");
     if(![businessId,branchId,saleId].every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))throw new Error("Invalid receipt scope.");
     if(!["A5","80mm","58mm"].includes(paper))throw new Error("Unsupported paper size.");
-    const session=await this.options.sessionStore.getTokens();
-    if(!session)throw new NoSessionError();
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     const response=await this.fetchAuthorized("/v1/sales/"+encodeURIComponent(saleId)+"/receipt.pdf?"+new URLSearchParams({businessId,branchId,paper}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(response.status===401)throw new SessionExpiredError();
     if(!response.ok)throw new Error("The server could not release a verified receipt PDF.");
@@ -616,65 +647,43 @@ export class DesktopApiClient {
     const bytes=new Uint8Array(size);let offset=0;
     for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
     if(size<100||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid receipt PDF.");
-    const active=await this.options.sessionStore.getTokens();
-    if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
     return bytes;
   }
 
   // -- Internals ----------------------------------------------------------
 
-  private async authorizedJson<T>(path: string, init: RequestInit): Promise<T> {
-    const session = await this.options.sessionStore.getTokens();
-    if (!session) throw new NoSessionError();
-
-    let response = await this.fetchAuthorized(path, init, session.accessToken);
-    if (response.status === 401) {
-      const refreshed = await this.refreshAfterUnauthorized(session.accessToken);
-      response = await this.fetchAuthorized(path, init, refreshed.accessToken);
-      if (response.status === 401) {
-        await this.options.sessionStore.clearTokens();
+  private async authorizedJson<T>(path:string,init:RequestInit):Promise<T>{
+    let snapshot=await this.sessionFence.capture();
+    let response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+    if(response.status===401){
+      snapshot=await this.sessionFence.refresh(snapshot,token=>this.requestRefresh(token));
+      await this.sessionFence.assert(snapshot);
+      response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+      if(response.status===401){
+        await this.sessionFence.invalidate(snapshot);
         throw new SessionExpiredError();
       }
     }
-
-    const payload = await readJson<T & ApiErrorPayload>(response);
-    if (!response.ok) throw apiError(response.status, payload);
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    await this.sessionFence.assert(snapshot);
+    if(!response.ok)throw apiError(response.status,payload);
     return payload;
   }
 
-  private fetchAuthorized(path: string, init: RequestInit, accessToken: string): Promise<Response> {
-    const headers: Record<string, string> = { authorization: `Bearer ${accessToken}` };
-    if (init.body !== undefined) headers["content-type"] = "application/json";
-    return this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+  private fetchAuthorized(path:string,init:RequestInit,accessToken:string):Promise<Response>{
+    const headers:Record<string,string>={authorization:`Bearer ${accessToken}`};
+    if(init.body!==undefined)headers["content-type"]="application/json";
+    return this.fetchImpl(this.baseUrl+path,{...init,redirect:"error",cache:"no-store",credentials:"omit",headers});
   }
 
-  private async refreshAfterUnauthorized(rejectedAccessToken: string): Promise<SessionTokens> {
-    const current = await this.options.sessionStore.getTokens();
-    if (!current) throw new SessionExpiredError();
-    if (current.accessToken !== rejectedAccessToken) return current;
-    if (this.refreshInFlight) return this.refreshInFlight;
-
-    const refresh = this.performRefresh(current.refreshToken).finally(() => {
-      if (this.refreshInFlight === refresh) this.refreshInFlight = null;
-    });
-    this.refreshInFlight = refresh;
-    return refresh;
-  }
-
-  private async performRefresh(refreshToken: string): Promise<SessionTokens> {
-    const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const payload = await readJson<{ session?: SessionTokens } & ApiErrorPayload>(response);
-    if (!response.ok || !isSessionTokens(payload.session)) {
-      await this.options.sessionStore.clearTokens();
-      throw new SessionExpiredError(payload.message);
-    }
-    await this.options.sessionStore.setTokens(payload.session);
+  private async requestRefresh(refreshToken:string):Promise<SessionTokens|null>{
+    const response=await this.fetchImpl(this.baseUrl+"/v1/auth/refresh",{method:"POST",redirect:"error",cache:"no-store",credentials:"omit",headers:{"content-type":"application/json"},body:JSON.stringify({refreshToken})});
+    const payload=await readJson<{ session?: SessionTokens }&ApiErrorPayload>(response);
+    if(!response.ok||!isSessionTokens(payload.session))return null;
     return payload.session;
   }
+
 }
 
 // ---------------------------------------------------------------------------

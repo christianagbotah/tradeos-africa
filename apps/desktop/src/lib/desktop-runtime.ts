@@ -45,6 +45,7 @@ type RuntimeApi = Pick<
   | "login"
   | "getMe"
   | "getBusinessContext"
+  | "getWorkspaceOptions"
   | "getCatalog"
   | "getInventory"
   | "getCustomers"
@@ -227,6 +228,36 @@ export class DesktopRuntime {
     };
     this.current = ready;
     return ready;
+  }
+
+  async inspectWorkspace(businessId:string){
+    const ready=this.requireReady();
+    const result=await this.api.getWorkspaceOptions(ready.user.id,businessId);
+    if(!this.sameScope(this.current,ready))throw new DesktopRuntimeError("The current workspace changed. Reopen the selector.");
+    return {
+      memberships:result.me.memberships.filter(m=>m.businessStatus==="ACTIVE").map(m=>({id:m.businessId,name:m.businessName,role:m.role})),
+      branches:result.context.branches.filter(b=>b.active).map(b=>({id:b.id,name:b.name,code:b.code}))
+    };
+  }
+
+  async switchWorkspace(businessId:string,branchId:string):Promise<DesktopReadyState>{
+    return this.sessionTransition(async()=>{
+      const previous=this.requireReady();
+      try{
+        const {me,context}=await this.api.getWorkspaceOptions(previous.user.id,businessId);
+        const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
+        const branch=context.branches.find(b=>b.id===branchId&&b.active);
+        if(me.user.id!==previous.user.id||!membership||!branch||context.business.id!==businessId||context.business.status!=="ACTIVE"||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)throw new DesktopRuntimeError("Select an authorized active business and branch.");
+        const queue=await this.queue.getState(businessId,branch.id);
+        const next:DesktopReadyState={status:"READY",user:me.user,membership,business:context.business,branch,queue};
+        await this.options.persistence.saveWorkspaceSelection({businessId,branchId:branch.id});
+        this.current=next;
+        return next;
+      }catch(e){
+        if(e instanceof SessionExpiredError||e instanceof NoSessionError)this.current=null;
+        throw e;
+      }
+    });
   }
 
   async login(identifier: string, password: string): Promise<DesktopBootstrapState> {
