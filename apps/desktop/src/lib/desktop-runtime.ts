@@ -47,6 +47,8 @@ type RuntimeApi = Pick<
   | "getInventory"
   | "getCustomers"
   | "getSales"
+  | "getPostedSales"
+  | "getPostedSale"
   | "downloadReceiptPdf"
   | "getDashboardKpis"
   | "getReportSummary"

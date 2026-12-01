@@ -357,7 +357,7 @@ export function CheckoutDialog({
   );
 }
 
-function ReceiptDownload({saleId,downloadReceipt}:{saleId:string;downloadReceipt:CheckoutDialogProps["downloadReceipt"]}){
+export function ReceiptDownload({saleId,downloadReceipt}:{saleId:string;downloadReceipt:CheckoutDialogProps["downloadReceipt"]}){
  const [paper,setPaper]=useState<"A5"|"80mm"|"58mm">("80mm");
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const lock=useRef(false),live=useRef(true);
