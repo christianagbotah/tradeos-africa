@@ -330,3 +330,15 @@ it("distinguishes direct MoMo from provider-initiated electronic collection",()=
  expect(buildSaleMutation({...base,paymentMethod:"MOMO"}).payload).not.toHaveProperty("paymentProvider");
  expect(buildSaleMutation({...base,paymentMethod:"ELECTRONIC"}).payload).toMatchObject({paymentMethod:"MOMO",paymentProvider:"HUBTEL"});
 });
+
+it("refuses contradictory conversion evidence even for the stock unit and tiny zero-stock sales",()=>{
+ const product=catalog.find(x=>x.trackStock)!;
+ const [rule]=product.conversions;
+ if(!rule)throw Error("Fixture requires conversion");
+ const broken={...product,conversions:[...product.conversions,{...rule,factor:rule.factor*2}]};
+ const items=projectSellableItems([broken],inventory);
+ expect(items.length).toBeGreaterThan(0);
+ for(const item of items)expect(canAddPosItem(item,true,false,false)).toBe(false);
+ const [item]=projectSellableItems([product],inventory);
+ expect(cartStockError([{...item!,availableStock:0,quantity:1e-12}])).toMatch(/only 0/);
+});

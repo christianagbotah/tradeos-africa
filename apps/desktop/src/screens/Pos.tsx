@@ -83,6 +83,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [commerceSource, setCommerceSource] = useState<"LIVE" | "CACHE" | "DEMO" | null>(demoMode ? "DEMO" : null);
   const [warning, setWarning] = useState<string | null>(null);
   const [commerceError, setCommerceError] = useState<string | null>(null);
+  const commerceSequence=useRef(0);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [lines, setLines] = useState<DesktopCartLine[]>([]);
@@ -133,16 +134,17 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   useEffect(() => {
     if (demoMode || !runtime || !ready) return;
     let cancelled = false;
+    const request=++commerceSequence.current;
     setCommerceError(null);
     runtime.loadCommerce(online)
       .then((snap: DesktopCommerceSnapshot) => {
-        if (cancelled) return;
+        if (cancelled||request!==commerceSequence.current) return;
         setItems(snap.items);
         setCommerceSource(snap.source);
         setWarning(snap.warning);
       })
       .catch((e: unknown) => {
-        if (cancelled) return;
+        if (cancelled||request!==commerceSequence.current) return;
         setCommerceError(e instanceof Error ? e.message : String(e));
       });
     return () => {
@@ -268,6 +270,17 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   );
   useKeyboardShortcuts(shortcutMap, { enabled: true });
 
+  async function refreshStockAfterCapture(){
+    if(!runtime||!ready||!online||demoMode)return;
+    const request=++commerceSequence.current;
+    const expected=JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]);
+    const current=()=>{const r=runtime.getCurrentReadyState();return request===commerceSequence.current&&!!r&&JSON.stringify([r.user.id,r.business.id,r.branch.id,r.membership.role,r.membership.staffId])===expected;};
+    try{
+      const snap=await runtime.loadCommerce(true);
+      if(current()){setItems(snap.items);setCommerceSource(snap.source);setWarning(snap.warning);setCommerceError(null);}
+    }catch{if(current())setWarning("Current stock could not be refreshed. Review branch inventory before collecting another payment.");}
+  }
+
   async function handleCapture(method: DesktopCheckoutMethod) {
     if(captureLock.current||captureOutcome!==null||!checkoutOpen)return;
     if(!pricingReady||(method==="ELECTRONIC"&&(!online||provider?.key!==providerKey||!provider.enabled)))return;
@@ -311,9 +324,10 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         });
       }
     } catch (e) {
-      if(e instanceof DesktopStockLimitError){flash(e.message);setCheckoutOpen(false);return;}
+      if(e instanceof DesktopStockLimitError){flash(e.message+(method==="MOMO"?" If funds already arrived, reconcile the original transfer before collecting again.":""));setCheckoutOpen(false);return;}
       setCaptureOutcome({kind:"NEEDS_REVIEW",errorCode:"CAPTURE_UNCONFIRMED",errorMessage:"Sale outcome is unconfirmed. Check sales history and local queue before recording another sale."});
     } finally {
+      await refreshStockAfterCapture();
       captureLock.current=false;
       setCapturing(false);
     }

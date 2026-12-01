@@ -146,7 +146,7 @@ function MobileWorkspace() {
             setScreen("sales");
           }catch{setFeedback({tone:"warning",title:"Payment not completed",message:"The original sale is awaiting payment. Resume it from Sales; do not create another sale."});setScreen("sales");}
         }else setFeedback(saleActionFeedback(next.saleNotice,next.error,quickServe));
-        if(next.saleNotice?.tone==="success"&&next.online===true)void refreshCommerce();
+        if(next.online===true&&(next.saleNotice||next.error))void refreshCommerce();
       }
     }finally{checkoutLock.current=false;}
   };
