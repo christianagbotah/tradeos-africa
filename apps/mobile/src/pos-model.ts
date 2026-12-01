@@ -115,11 +115,16 @@ export function displayCartTotalMinor(cart: readonly MobileCartLine[]): number {
   return cart.reduce((sum, line) => sum + Math.round(line.priceMinor * line.quantity), 0);
 }
 
+/** Cached prices are review expectations, never authority to set server prices.
+ * Reject invalid or overflowing cart previews before creating a mutation. */
+export function validMobileCartPreview(cart:readonly MobileCartLine[]):boolean{
+ return cart.length>0&&cart.every(l=>Number.isSafeInteger(l.priceMinor)&&l.priceMinor>=0&&Number.isFinite(l.quantity)&&l.quantity>0&&Number.isSafeInteger(Math.round(l.priceMinor*l.quantity)))&&Number.isSafeInteger(displayCartTotalMinor(cart));
+}
 export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutation & {
   payload: {
     currencyCode: string;
     paymentMethod: MobileImmediatePaymentMethod;
-    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number }>;
+    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number;expectedUnitPriceMinor:number }>;
   };
 } {
   if (input.cart.length === 0) throw new Error("Add at least one item before charging.");
@@ -130,6 +135,7 @@ export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutatio
     if (!line.itemId.trim() || !line.unitCode.trim()) throw new Error("Every sale line needs an item and sale unit.");
   }
 
+  if(!validMobileCartPreview(input.cart))throw new Error("Review item prices and quantities before recording the sale.");
   return {
     clientId: input.clientId,
     clientMutationId: input.clientMutationId,
@@ -144,6 +150,7 @@ export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutatio
         itemId: line.itemId,
         saleUnitCode: line.unitCode,
         quantity: line.quantity,
+        expectedUnitPriceMinor:line.priceMinor,
       })),
     },
   };

@@ -17,7 +17,7 @@ import type {
   MobileImmediatePaymentMethod,
   MobileSellableItem,
 } from "../pos-model";
-import { canAddPosItem, displayCartTotalMinor, filterSellableItems, visibleQuickServeGroups, QUICK_SERVE_PAGE_SIZE } from "../pos-model";
+import { canAddPosItem, displayCartTotalMinor, validMobileCartPreview, filterSellableItems, visibleQuickServeGroups, QUICK_SERVE_PAGE_SIZE } from "../pos-model";
 import {PdfDeliveryPanel} from "./PdfDeliveryPanel";
 import type {MobileApiClient,MobileOwnCashShiftStatus} from "../api-client";
 import {PosCashShiftPanel} from "./PosCashShiftPanel";
@@ -81,7 +81,8 @@ export function PosScreen({
   const items = snapshot.commerce?.items ?? [];
   const visibleItems = filterSellableItems(items, search);
   const quickCatalog=quickServe?visibleQuickServeGroups(visibleItems,quickLimit):null;
-  const total = displayCartTotalMinor(snapshot.cart);
+  const validPreview=snapshot.cart.length===0||validMobileCartPreview(snapshot.cart);
+  const total = validPreview?displayCartTotalMinor(snapshot.cart):NaN;
 
   return (
     <View style={styles.page}>
@@ -96,6 +97,7 @@ export function PosScreen({
         <Text style={styles.modeLabel}>Last completed sale</Text>
         <PdfDeliveryPanel key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+snapshot.saleNotice.completedSaleId} api={receiptApi} kind="receipt" businessId={ready.business.id} branchId={ready.branch.id} id={snapshot.saleNotice.completedSaleId} online={true} disabled={snapshot.checkoutBusy||snapshot.syncing}/>
       </Card>:null}
+      {!validPreview?<Banner tone="warning" title="Review cart" message="A price or quantity is invalid. Correct the cart before recording a sale."/>:null}
       <View style={styles.modeRow}>
         <Pressable accessibilityRole="button" accessibilityLabel="Standard POS mode"
           accessibilityState={{selected:!quickServe,disabled:snapshot.checkoutBusy}}
@@ -319,7 +321,7 @@ export function PosScreen({
             ? "Wait for synchronization to finish. Your current cart is preserved."
             : snapshot.online === false
             ? "Offline: the sale will be saved on this device and synchronized later."
-            : "TradeOS saves locally first, then synchronizes with the server."}
+            : "TradeOS saves locally first. If server pricing differs from the reviewed prices, the sale needs review instead of silent repricing."}
         </Text>
       </Card>:(
         <Text style={styles.quickPaymentHint}>
@@ -343,7 +345,7 @@ export function PosScreen({
           {snapshot.checkoutBusy?"Saving locally…":snapshot.syncing?"Synchronizing…":"Cash received · Record sale"}
         </Button>
         <Text style={styles.quickStickyNote}>
-          {snapshot.syncing?"Wait for synchronization to finish. Your cart is preserved.":"Records locally first. Sync status is shown after each sale."}
+          {snapshot.syncing?"Wait for synchronization to finish. Your cart is preserved.":"Records locally first. Price changes require review; sync status is shown after each sale."}
         </Text>
       </View>
     ):snapshot.cart.length>0?(
