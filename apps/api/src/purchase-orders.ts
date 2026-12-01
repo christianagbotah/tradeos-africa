@@ -109,9 +109,9 @@ const SELECT_ORDER=`SELECT id,business_id,branch_id,supplier_id,order_number,sta
  expected_delivery_at,subtotal_minor::text,tax_minor::text,total_minor::text,
  issued_at,cancelled_at,created_at,updated_at FROM supplier_purchase_orders`;
 async function load(db:Pick<DatabasePool,"query">|Pick<DatabaseClient,"query">,
-  businessId:string,orderId:string){
+  businessId:string,orderId:string,branchId:string|null=null){
   const order=(await db.query<OrderRow>(
-    SELECT_ORDER+" WHERE business_id=$1 AND id=$2",[businessId,orderId])).rows[0];
+    SELECT_ORDER+" WHERE business_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3::uuid)",[businessId,orderId,branchId])).rows[0];
   if(!order)throw new PurchaseOrderError("Purchase order not found",
     "PURCHASE_ORDER_NOT_FOUND",404);
   const lines=await db.query<LineRow>(
@@ -199,6 +199,7 @@ function errorResponse(
 export function registerPurchaseOrderRoutes(app:FastifyInstance,pool:DatabasePool):void{
   app.get<{Querystring:{businessId?:string;branchId?:string;limit?:string}}>(
     "/v1/purchase-orders",async(request,reply)=>{
+      reply.header("Cache-Control","private, no-store, max-age=0");
       try{
         const businessId=requireId(request.query.businessId,"businessId");
         await requireBusinessRole(pool,
@@ -214,15 +215,26 @@ export function registerPurchaseOrderRoutes(app:FastifyInstance,pool:DatabasePoo
         return {orders:result.rows.map(view)};
       }catch(error){return errorResponse(request,reply,error);}
     });
-  app.get<{Params:{orderId:string};Querystring:{businessId?:string}}>(
+  app.get<{Params:{orderId:string};Querystring:{businessId?:string;branchId?:string}}>(
     "/v1/purchase-orders/:orderId",async(request,reply)=>{
+      reply.header("Cache-Control","private, no-store, max-age=0");
       try{
         const businessId=requireId(request.query.businessId,"businessId");
         const orderId=requireId(request.params.orderId,"orderId");
-        await requireBusinessRole(pool,
-          await authenticateAccessToken(pool,request.headers.authorization),
-          businessId,READ_ROLES);
-        return {order:await load(pool,businessId,orderId)};
+        const branchId=request.query.branchId===undefined?null:requireId(request.query.branchId,"branchId");
+        const auth=await authenticateAccessToken(pool,request.headers.authorization);
+        await requireBusinessRole(pool,auth,businessId,READ_ROLES);
+        const order=await withTransaction(pool,async tx=>{
+          // All order, line, receipt and aggregate reads must observe one
+          // committed snapshot, including concurrent partial deliveries.
+          await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+          const membership=await tx.query(
+            "SELECT 1 FROM business_memberships m JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE' WHERE m.business_id=$1 AND m.user_id=$2 AND m.status='ACTIVE' AND m.role=ANY($3::text[])",
+            [businessId,auth.userId,[...READ_ROLES]]);
+          if(!membership.rowCount)throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
+          return load(tx,businessId,orderId,branchId);
+        });
+        return {order};
       }catch(error){return errorResponse(request,reply,error);}
     });
   app.post<{Body:PurchaseOrderInput}>("/v1/purchase-orders",async(request,reply)=>{
