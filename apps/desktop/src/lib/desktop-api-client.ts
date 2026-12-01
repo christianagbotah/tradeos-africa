@@ -425,6 +425,27 @@ export class DesktopApiClient {
     );
   }
 
+  /** Read identity and the requested business context under one unchanged session. */
+  async getWorkspaceOptions(expectedUserId:string,businessId:string):Promise<{me:DesktopMe;context:DesktopBusinessContext}>{
+    const session=await this.options.sessionStore.getTokens();
+    if(!session)throw new NoSessionError();
+    const unchanged=async()=>{const active=await this.options.sessionStore.getTokens();if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError();};
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==expectedUserId||!Array.isArray(me.memberships))throw new SessionExpiredError();
+    const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
+    if(!membership)throw Error("The requested business is not available to this operator.");
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/businesses/"+encodeURIComponent(businessId)+"/context",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const context=await readJson<DesktopBusinessContext&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,context);
+    if(context.business?.id!==businessId||context.business.status!=="ACTIVE"||context.membership?.role!==membership.role||context.membership.staffId!==membership.staffId||!Array.isArray(context.branches))throw Error("Workspace authorization could not be verified.");
+    return {me,context};
+  }
+
   getCatalog(businessId: string): Promise<DesktopCatalogResponse> {
     const query = new URLSearchParams({ businessId });
     return this.authorizedJson<DesktopCatalogResponse>(`/v1/catalog/items?${query.toString()}`, {
