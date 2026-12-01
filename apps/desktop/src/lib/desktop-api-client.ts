@@ -1,3 +1,4 @@
+import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 /**
  * Real TradeOS API client for the desktop application.
@@ -501,6 +502,31 @@ export class DesktopApiClient {
   getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
     return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
   }
+  async getCommercialDocuments(actor:CustomerActor,scope:DocumentScope):Promise<DocumentSummary[]>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid document scope.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,limit:"100"}),{method:"GET"});
+    return parseDocumentDirectory(raw,scope);
+  }
+  async getCommercialDocument(actor:CustomerActor,scope:DocumentScope,id:string):Promise<CommercialDocument>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid document scope.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId}),{method:"GET"});
+    return parseCommercialDocument(raw,scope,id);
+  }
+  managedDocumentLogo(path:string|null):string|null{
+    return path&&path.startsWith("/v1/media/")&&uuid(path.slice(10))&&this.baseUrl.startsWith("https://")?this.baseUrl+path:null;
+  }
+  async downloadCommercialPdf(actor:CustomerActor,scope:DocumentScope,id:string,paper:"A5"|"80mm"|"58mm",share:boolean):Promise<Uint8Array>{
+    if(actor.businessId!==scope.businessId||![scope.businessId,scope.branchId,id].every(uuid)||!["A5","80mm","58mm"].includes(paper)||!this.baseUrl.startsWith("https://"))throw Error("Invalid PDF scope or insecure connection.");
+    const snapshot=await this.sessionFence.capture();
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},snapshot.tokens.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===scope.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
+    const path="/v1/commercial-documents/"+encodeURIComponent(id)+"/pdf?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,paper,...(share?{purpose:"share"}:{})});
+    const bytes=await this.readOfficialPdf(await this.fetchAuthorized(path,{method:"GET"},snapshot.tokens.accessToken));
+    await this.sessionFence.assert(snapshot);return bytes;
+  }
   private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
     const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     const unchanged=()=>this.sessionFence.assert(snapshot);
@@ -628,8 +654,14 @@ export class DesktopApiClient {
     if(!["A5","80mm","58mm"].includes(paper))throw new Error("Unsupported paper size.");
     const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     const response=await this.fetchAuthorized("/v1/sales/"+encodeURIComponent(saleId)+"/receipt.pdf?"+new URLSearchParams({businessId,branchId,paper}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    const bytes=await this.readOfficialPdf(response);
+    await this.sessionFence.assert(snapshot);
+    return bytes;
+  }
+
+  private async readOfficialPdf(response:Response):Promise<Uint8Array>{
     if(response.status===401)throw new SessionExpiredError();
-    if(!response.ok)throw new Error("The server could not release a verified receipt PDF.");
+    if(!response.ok)throw new Error("The server could not release a verified PDF.");
     if(response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/pdf")throw new Error("The server did not return a PDF.");
     const limit=6_000_000;
     if(Number(response.headers.get("content-length")??0)>limit)throw new Error("Receipt PDF exceeds the size limit.");
@@ -647,7 +679,6 @@ export class DesktopApiClient {
     const bytes=new Uint8Array(size);let offset=0;
     for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
     if(size<100||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid receipt PDF.");
-    await this.sessionFence.assert(snapshot);
     return bytes;
   }
 

@@ -32,6 +32,7 @@ import { Inventory } from "./screens/Inventory.js";
 import { Customers } from "./screens/Customers.js";
 import {WorkspaceDialog} from "./components/WorkspaceDialog.js";
 import {SyncReview} from "./screens/SyncReview.js";
+import {CommercialDocuments} from "./screens/CommercialDocuments.js";
 import { Reports } from "./screens/Reports.js";
 import { SignInDialog } from "./components/SignInDialog.js";
 import { IconMinus, IconSquare, IconClose } from "./components/icons.js";
@@ -43,6 +44,7 @@ const SCREEN_META: Record<ScreenId, { crumb: string; title: string }> = {
   inventory: { crumb: "Stock health", title: "Inventory" },
   customers: { crumb: "People", title: "Customers" },
   reports: { crumb: "Insight", title: "Reports" },
+  documents:{crumb:"Commercial documents",title:"Quotes & proformas"},
   sync:{crumb:"Local transaction evidence",title:"Sync & review"},
 };
 
@@ -99,6 +101,7 @@ export default function App() {
             i: "inventory",
             c: "customers",
             r: "reports",
+            q: "documents",
             y: "sync",
           };
           const next = map[ev.key.toLowerCase()];
@@ -207,7 +210,7 @@ export default function App() {
               <Customers key={workspaceKey} {...screenProps} />
             ) : screen === "reports" ? (
               <Reports key={workspaceKey} {...screenProps} />
-            ) : screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
+            ) : screen==="documents"?<CommercialDocuments key={workspaceKey+":"+online} {...screenProps}/>:screen==="sync"?<SyncReview key={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"none"} {...screenProps}/>:null}
           </main>
         </div>
       </div>
