@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import {describe,it,expect,afterEach} from "vitest";
 import {NativeDesktopStringStorage,migrateLegacyDesktopState} from "./desktop-native-state.js";
 import {MemoryStringStorage} from "./desktop-persistence.js";
@@ -42,4 +43,13 @@ describe("Desktop native state migration",()=>{
   await expect(adapter.setItem(SECRET,"secret")).rejects.toThrow(/not allowed/i);
   expect(data.has(SECRET)).toBe(false);
  });
+});
+
+it("blocks further reads and writes after an uncertain native save",async()=>{
+ const data=new Map<string,unknown>();
+ const adapter=new NativeDesktopStringStorage({async get<T>(key:string){return data.get(key) as T|undefined;},async set(key,v){data.set(key,v);},async delete(key){return data.delete(key);},async save(){throw Error("Disk write failed");}});
+ await expect(adapter.setItem(QUEUE,"unconfirmed")).rejects.toThrow(/durably saved/i);
+ await expect(adapter.getItem(QUEUE)).rejects.toThrow(/restart/i);
+ await expect(adapter.setItem(QUEUE,"replacement")).rejects.toThrow(/restart/i);
+ expect(data.get(QUEUE)).toBe("unconfirmed");
 });

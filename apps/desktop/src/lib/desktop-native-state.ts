@@ -16,13 +16,19 @@ type NativeStore={
  * All writes explicitly wait for the native plugin's save acknowledgement. */
 export class NativeDesktopStringStorage implements StringStorage{
  private chain:Promise<void>=Promise.resolve();
+ private poisoned=false;
  constructor(private readonly store:NativeStore){}
  private check(key:string){if(!allowed(key))throw Error("Native desktop state key is not allowed.");}
  private write(fn:()=>Promise<void>){
-  const next=this.chain.then(fn,fn);this.chain=next.then(()=>undefined,()=>undefined);return next;
+  const guarded=async()=>{
+   if(this.poisoned)throw Error("Native desktop storage requires restart and recovery.");
+   try{await fn();}catch{this.poisoned=true;throw Error("Native desktop state could not be durably saved. Preserve existing evidence and restart before retrying.");}
+  };
+  const next=this.chain.then(guarded,guarded);this.chain=next.then(()=>undefined,()=>undefined);return next;
  }
  async getItem(key:string):Promise<string|null>{
   this.check(key);await this.chain;
+  if(this.poisoned)throw Error("Native desktop storage requires restart and recovery.");
   const value=await this.store.get<unknown>(key);
   if(value===undefined)return null;
   if(typeof value!=="string")throw Error("Native desktop state has an unexpected format. Preserve it for recovery.");
