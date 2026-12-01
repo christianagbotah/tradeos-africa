@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {parseDeviceReceiptEvidence} from "./sync-review.js";
+import {parseDeviceReceiptEvidence} from "@tradeos/contracts";
 const base={businessId:"business",branchId:"branch",generatedAt:"2026-12-01T00:00:00Z",canReplay:false,canDiscard:false,items:[{clientMutationId:"original",receiptStatus:"APPLIED",mutationType:"SALE_CREATE",receivedAt:"2026-12-01T00:00:00Z"}]};
 describe("Device receipt metadata validation",()=>{
  it("accepts exact scope and original ordered references, strips extra fields",()=>{
