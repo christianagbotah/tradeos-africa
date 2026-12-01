@@ -374,6 +374,8 @@ describe("MobileRuntime commerce", () => {
   it("blocks checkout for roles that are not sale-capable before queueing", async () => {
     const api = new FakeApi();
     api.me = { ...me, memberships: [{ ...membership("viewer-membership", business1, "Ama Shop"), role: "VIEWER" }] };
+    const current=api.contexts.get(business1)!;
+    api.contexts.set(business1,{...current,membership:{role:"VIEWER",staffId:"staff-1"}});
     const { runtime } = await readyHarness(api);
     const cart = addCartItem([], projectSellableItems(api.catalog.items, api.inventory.items)[0]!);
 
