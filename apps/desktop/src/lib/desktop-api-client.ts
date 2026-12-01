@@ -473,6 +473,38 @@ export class DesktopApiClient {
     });
   }
 
+  /** Download a server-issued PDF under one unchanged authenticated session. */
+  async downloadReceiptPdf(businessId:string,branchId:string,saleId:string,paper:"A5"|"80mm"|"58mm"):Promise<Uint8Array>{
+    if(!this.baseUrl.startsWith("https://"))throw new Error("Receipt delivery requires HTTPS.");
+    if(![businessId,branchId,saleId].every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))throw new Error("Invalid receipt scope.");
+    if(!["A5","80mm","58mm"].includes(paper))throw new Error("Unsupported paper size.");
+    const session=await this.options.sessionStore.getTokens();
+    if(!session)throw new NoSessionError();
+    const response=await this.fetchAuthorized("/v1/sales/"+encodeURIComponent(saleId)+"/receipt.pdf?"+new URLSearchParams({businessId,branchId,paper}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw new Error("The server could not release a verified receipt PDF.");
+    if(response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/pdf")throw new Error("The server did not return a PDF.");
+    const limit=6_000_000;
+    if(Number(response.headers.get("content-length")??0)>limit)throw new Error("Receipt PDF exceeds the size limit.");
+    const reader=response.body?.getReader();
+    if(!reader)throw new Error("Receipt PDF is empty.");
+    const chunks:Uint8Array[]=[];let size=0;
+    try{
+      while(true){
+        const next=await reader.read();if(next.done)break;
+        size+=next.value.byteLength;
+        if(size>limit){await reader.cancel();throw new Error("Receipt PDF exceeds the size limit.");}
+        chunks.push(next.value);
+      }
+    }finally{reader.releaseLock();}
+    const bytes=new Uint8Array(size);let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    if(size<100||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid receipt PDF.");
+    const active=await this.options.sessionStore.getTokens();
+    if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError();
+    return bytes;
+  }
+
   // -- Internals ----------------------------------------------------------
 
   private async authorizedJson<T>(path: string, init: RequestInit): Promise<T> {

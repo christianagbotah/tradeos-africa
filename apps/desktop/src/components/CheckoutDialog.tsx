@@ -13,7 +13,7 @@
  * Keyboard: Esc closes; Enter charges when tendered >= total. Receipt print
  * + cash drawer go through the tauri-api adapter (graceful browser fallback).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DesktopCartLine, DesktopPaymentMethod } from "../lib/types.js";
 import {formatMoneyInput,parseMoneyInput,getCurrencyMeta} from "@tradeos/contracts";
 import { fmtMoneyMinor, minorToMajorNumber } from "../lib/format.js";
@@ -40,6 +40,8 @@ export interface CheckoutDialogProps {
   captureOutcome: CheckoutCaptureOutcome | null;
   busy?:boolean;
   currencyCode?:string;
+  receiptScope?:string;
+  downloadReceipt?:((saleId:string,paper:"A5"|"80mm"|"58mm")=>Promise<Uint8Array>)|undefined;
   onClose: () => void;
   onCapture: (method: DesktopPaymentMethod) => void;
   onRetry: () => void;
@@ -64,7 +66,7 @@ export function CheckoutDialog({
   cashier,
   taxRate,
   pendingSale,
-  captureOutcome,busy=false,currencyCode="GHS",
+  captureOutcome,busy=false,currencyCode="GHS",receiptScope="",downloadReceipt,
   onClose,
   onCapture,
   onRetry,
@@ -269,7 +271,7 @@ export function CheckoutDialog({
                 <div className="dsk-success__title">{captureOutcome.kind==="SYNCED"?"Server-confirmed completed sale":"Simulated demo sale — no payment posted"}</div>
                 <div className="dsk-success__receipt">{captureOutcome.kind==="SYNCED"?"Sale ID: "+captureOutcome.saleId:captureOutcome.receiptNo}</div>
                 <div className="dsk-success__amount tnum">{money(captureOutcome.kind==="SYNCED"?captureOutcome.totalMinor:totalMinor)}</div>
-                <div className="dsk-text-muted" style={{fontSize:"12px"}}>{captureOutcome.kind==="SYNCED"?"Recorded total from the server. Use sales history to retrieve the official receipt and verify payment details.":"Demo preview only."}</div>
+                <div className="dsk-text-muted" style={{fontSize:"12px"}}>{captureOutcome.kind==="SYNCED"?"Recorded total from the server. Download the official receipt when connected.":"Demo preview only."}</div>
               </div>
             </div>
             <div className="dsk-dialog__foot">
@@ -277,6 +279,7 @@ export function CheckoutDialog({
                 <IconCheck width={13} height={13} style={{ color: "var(--tos-positive)" }} />
                 {captureOutcome.kind==="SYNCED"?"Completed sale acknowledged":"Demo only"}
               </span>
+              {captureOutcome.kind==="SYNCED"&&<ReceiptDownload key={receiptScope+":"+captureOutcome.saleId} saleId={captureOutcome.saleId} downloadReceipt={downloadReceipt}/>}
               {captureOutcome.kind==="DEMO"&&<button type="button" className="dsk-btn dsk-btn--outline" onClick={handlePrint}><IconPrinter width={16} height={16}/>Print demo receipt</button>}
               <button type="button" className="dsk-btn dsk-btn--primary" onClick={onClose}>
                 New sale
@@ -354,3 +357,29 @@ export function CheckoutDialog({
   );
 }
 
+function ReceiptDownload({saleId,downloadReceipt}:{saleId:string;downloadReceipt:CheckoutDialogProps["downloadReceipt"]}){
+ const [paper,setPaper]=useState<"A5"|"80mm"|"58mm">("80mm");
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const lock=useRef(false),live=useRef(true);
+ useEffect(()=>{live.current=true;return()=>{live.current=false;}},[]);
+ async function download(){
+  if(lock.current||!downloadReceipt)return;
+  lock.current=true;setBusy(true);setNotice("");
+  try{
+   const bytes=await downloadReceipt(saleId,paper);
+   if(!live.current)return;
+   const buffer=new ArrayBuffer(bytes.byteLength);new Uint8Array(buffer).set(bytes);
+   const url=URL.createObjectURL(new Blob([buffer],{type:"application/pdf"}));
+   const a=document.createElement("a");
+   try{a.href=url;a.download="TradeOS-Receipt-"+saleId+"-"+paper+".pdf";document.body.appendChild(a);a.click();setNotice("PDF handed to your download manager. Open it to print.");}
+   finally{a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30000);}
+  }catch(e){if(live.current)setNotice(e instanceof Error?e.message:"Receipt unavailable.");}
+  finally{lock.current=false;if(live.current)setBusy(false);}
+ }
+ return <div>
+  <label>Receipt paper <select aria-label="Receipt paper" value={paper} disabled={busy} onChange={e=>{const value=e.target.value;if(value==="A5"||value==="80mm"||value==="58mm")setPaper(value);}}><option value="80mm">80 mm</option><option value="58mm">58 mm</option><option value="A5">A5</option></select></label>
+  <button type="button" className="dsk-btn dsk-btn--outline" disabled={busy||!downloadReceipt} onClick={()=>void download()}><IconPrinter width={16} height={16}/>{busy?"Preparing…":"Download receipt PDF"}</button>
+  {!downloadReceipt&&<p>Connect online to retrieve the official PDF.</p>}
+  {notice&&<p role="status">{notice}</p>}
+ </div>;
+}

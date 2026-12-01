@@ -397,6 +397,14 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         captureOutcome={captureOutcome}
         busy={capturing}
         currencyCode={ready?.business.currencyCode??"GHS"}
+        receiptScope={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]):""}
+        downloadReceipt={online&&runtime&&ready&&!demoMode?async(saleId,paper)=>{
+          const scope=JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]);
+          const bytes=await runtime.api.downloadReceiptPdf(ready.business.id,ready.branch.id,saleId,paper);
+          const current=runtime.getCurrentReadyState();
+          if(!current||JSON.stringify([current.user.id,current.business.id,current.branch.id])!==scope)throw new Error("Business session changed during receipt delivery.");
+          return bytes;
+        }:undefined}
         onClose={handleCheckoutClose}
         onCapture={(method) => void handleCapture(method)}
         onRetry={() => void handleRetry()}
