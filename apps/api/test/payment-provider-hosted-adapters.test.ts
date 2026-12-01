@@ -117,3 +117,44 @@ describe("unactivated hosted gateway clients",()=>{
     expect(noNetwork).not.toHaveBeenCalled();
   });
 });
+
+describe("production adapter environment and original reference verification",()=>{
+  const livePaystack="sk_live_fixture_no_network";
+  const liveFlutterwave="FLWSECK-fixture-no-network";
+  it("rejects TEST keys in LIVE mode, and LIVE keys in TEST mode before network",()=>{
+    const noNetwork=vi.fn(async()=>{throw Error("no network");});
+    expect(()=>new PaystackHostedAdapter(secret,noNetwork as typeof fetch,"LIVE")).toThrow(/environment/);
+    expect(()=>new PaystackHostedAdapter(livePaystack,noNetwork as typeof fetch,"TEST")).toThrow(/environment/);
+    expect(()=>new FlutterwaveHostedAdapter("FLWSECK_TEST-fixture",noNetwork as typeof fetch,"LIVE")).toThrow(/environment/);
+    expect(()=>new FlutterwaveHostedAdapter(liveFlutterwave,noNetwork as typeof fetch,"TEST")).toThrow(/environment/);
+    expect(noNetwork).not.toHaveBeenCalled();
+  });
+  it("accepts only independently verified LIVE Paystack evidence with exact amount and channel",async()=>{
+    const data={reference:request.reference,status:"success",currency:"GHS",amount:15750,channel:"mobile_money",id:7};
+    for(const domain of ["test",undefined]){
+      const adapter=new PaystackHostedAdapter(livePaystack,async()=>json({status:true,data:{...data,domain}}),"LIVE");
+      await expect(adapter.verify(request)).rejects.toMatchObject({code:"GATEWAY_VERIFICATION_ENVIRONMENT_MISMATCH"});
+    }
+    const adapter=new PaystackHostedAdapter(livePaystack,async(_url,init)=>{
+      expect(init?.redirect).toBe("error");
+      return json({status:true,data:{...data,domain:"live"}});
+    },"LIVE");
+    expect(await adapter.verify(request)).toMatchObject({status:"PAID",transactionId:"7"});
+  });
+  it("discovers Flutterwave transaction by immutable reference and independently verifies exact ID",async()=>{
+    const data={id:12345,tx_ref:request.reference,status:"successful",currency:"GHS",amount:157.5,payment_type:"mobilemoneyghana"};
+    const network=vi.fn(async(url:RequestInfo|URL,init?:RequestInit)=>{
+      expect(init?.redirect).toBe("error");
+      expect(init?.method).toBe("GET");
+      if(String(url).includes("verify_by_reference")){
+        expect(new URL(String(url)).searchParams.get("tx_ref")).toBe(request.reference);
+      }else expect(String(url)).toBe("https://api.flutterwave.com/v3/transactions/12345/verify");
+      return json({status:"success",data});
+    });
+    const adapter=new FlutterwaveHostedAdapter(liveFlutterwave,network as typeof fetch,"LIVE");
+    expect(await adapter.verifyByReference(request)).toMatchObject({status:"PAID",amountMinor:15750,transactionId:"12345"});
+    expect(network).toHaveBeenCalledTimes(2);
+    const wrong=new FlutterwaveHostedAdapter(liveFlutterwave,async(url)=>json({status:"success",data:String(url).includes("verify_by_reference")?data:{...data,amount:1}}),"LIVE");
+    await expect(wrong.verifyByReference(request)).rejects.toMatchObject({code:"GATEWAY_VERIFICATION_MISMATCH"});
+  });
+});
