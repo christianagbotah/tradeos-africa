@@ -41,9 +41,9 @@ import {
 } from "../lib/desktop-runtime.js";
 import type {
   DesktopCatalogResponse,
-  DesktopCustomerListResponse,
   DesktopInventoryResponse,
 } from "../lib/desktop-api-client.js";
+import {canReadDesktopCustomers,verifiedCustomerDirectory} from "../lib/customer-directory.js";
 import {desktopCartPreview,verifiedDesktopQuote} from "../lib/desktop-price-review.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { PosBrowser } from "../components/PosBrowser.js";
@@ -74,7 +74,11 @@ export interface PosProps {
 
 export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [items, setItems] = useState<readonly DesktopSellableItem[]>(demoMode ? SAMPLE_SELLABLE_ITEMS : []);
-  const [customers, setCustomers] = useState<readonly DesktopCustomerRow[]>(demoMode ? SAMPLE_CUSTOMERS : []);
+  type PickerCustomer=Pick<DesktopCustomerRow,"id"|"name"|"phone"|"balanceMinor"|"active">;
+  const [customers,setCustomers]=useState<readonly PickerCustomer[]>(demoMode?SAMPLE_CUSTOMERS:[]);
+  const [customerSearch,setCustomerSearch]=useState("");
+  const [customerError,setCustomerError]=useState("");
+  const [customerLoading,setCustomerLoading]=useState(false);
   const [commerceSource, setCommerceSource] = useState<"LIVE" | "CACHE" | "DEMO" | null>(demoMode ? "DEMO" : null);
   const [warning, setWarning] = useState<string | null>(null);
   const [commerceError, setCommerceError] = useState<string | null>(null);
@@ -130,19 +134,25 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         if (cancelled) return;
         setCommerceError(e instanceof Error ? e.message : String(e));
       });
-    // Also load customers for the picker.
-    runtime.api.getCustomers(ready.membership.businessId)
-      .then((res: DesktopCustomerListResponse) => {
-        if (cancelled) return;
-        setCustomers(res.items);
-      })
-      .catch(() => {
-        // Customer picker is optional; silent failure is OK.
-      });
     return () => {
       cancelled = true;
     };
   }, [demoMode, runtime, ready, online]);
+
+  useEffect(()=>{
+    if(demoMode||!customerOpen||!ready||!runtime)return;
+    let active=true;setCustomers([]);setCustomerError("");setCustomerLoading(false);
+    if(!online||!canReadDesktopCustomers(ready.membership.role)){setCustomerError("Connect online with customer-directory access to choose a customer.");return;}
+    setCustomerLoading(true);
+    const actor={userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId};
+    const timer=window.setTimeout(()=>{void runtime.api.getCustomerDirectory(actor,customerSearch).then(raw=>{
+      const current=runtime.getCurrentReadyState();
+      if(!current||current.user.id!==actor.userId||current.business.id!==actor.businessId||current.membership.role!==actor.role||current.membership.staffId!==actor.staffId||!verifiedCustomerDirectory(raw))throw Error("Customer directory unavailable");
+      if(active)setCustomers(raw.customers.filter(c=>c.active));
+    }).catch(()=>{if(active)setCustomerError("Could not verify customers. Change the search or reconnect.");}).finally(()=>{if(active)setCustomerLoading(false);});},250);
+    return()=>{active=false;window.clearTimeout(timer);};
+  },[runtime,ready,customerOpen,customerSearch,online,demoMode]);
+  const [selectedCustomerName,setSelectedCustomerName]=useState<string|null>(null);
 
   const categories = useMemo(() => {
     // Sample/demo categories: derive from SKU prefix until live catalog lands.
@@ -313,9 +323,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     }
   }
 
-  const customerName = customerId
-    ? customers.find((c) => c.id === customerId)?.name ?? "Walk-in"
-    : "Walk-in";
+  const customerName=customerId?selectedCustomerName??"Selected customer":"Walk-in";
   const pendingSale = ready?.queue.pending !== 0 && ready?.queue.pending !== undefined;
 
   if (!demoMode && (!ready || !runtime)) {
@@ -445,14 +453,20 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
       {customerOpen ? (
         <CustomerPickerDialog
           customers={customers}
+          currencyCode={ready?.business.currencyCode??"GHS"}
+          remote={!demoMode}
+          query={customerSearch}
+          onQuery={setCustomerSearch}
+          loading={customerLoading}
+          error={customerError}
           selectedId={customerId}
           onPick={(c) => {
-            setCustomerId(c.id);
+            setCustomerId(c.id);setSelectedCustomerName(c.name);
             setCustomerOpen(false);
             flash(`Customer: ${c.name}`);
           }}
           onClear={() => {
-            setCustomerId(null);
+            setCustomerId(null);setSelectedCustomerName(null);
             setCustomerOpen(false);
           }}
           onClose={() => setCustomerOpen(false)}
@@ -512,20 +526,21 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
 
 /* --- Inline customer picker ------------------------------------------- */
 function CustomerPickerDialog({
-  customers,
+  customers,currencyCode,remote,query,onQuery,loading,error,
   selectedId,
   onPick,
   onClear,
   onClose,
 }: {
-  customers: readonly DesktopCustomerRow[];
+  customers: readonly Pick<DesktopCustomerRow,"id"|"name"|"phone"|"balanceMinor"|"active">[];
+  currencyCode:string;remote:boolean;query:string;onQuery:(q:string)=>void;loading:boolean;error:string;
   selectedId: string | null;
-  onPick: (c: DesktopCustomerRow) => void;
+  onPick: (c: Pick<DesktopCustomerRow,"id"|"name"|"phone"|"balanceMinor"|"active">) => void;
   onClear: () => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
-  const filtered = customers.filter(
+  const filtered = remote?customers:customers.filter(
     (c) =>
       !q ||
       c.name.toLowerCase().includes(q.toLowerCase()) ||
@@ -563,12 +578,14 @@ function CustomerPickerDialog({
               type="search"
               className="dsk-cmdbar__search-input"
               placeholder="Search by name or phone\u2026"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
+              value={remote?query:q}
+              maxLength={160}
+              onChange={(e) => remote?onQuery(e.target.value):setQ(e.target.value)}
               autoFocus
               aria-label="Search customers"
             />
           </div>
+          {error?<p role="alert">{error}</p>:loading?<p role="status">Searching customers…</p>:remote?<p className="dsk-text-muted">Active customers only · up to 200 server matches.</p>:null}
           <div className="dsk-table__wrap" style={{ maxHeight: "320px" }}>
             <table className="dsk-table">
               <thead>
@@ -596,7 +613,7 @@ function CustomerPickerDialog({
                     <td className="dsk-table__cell-mono">{c.phone ?? "—"}</td>
                     <td data-num>
                       <span className={c.balanceMinor > 0 ? "dsk-text-neg" : "dsk-text-muted"}>
-                        {fmtMoneyMinor(c.balanceMinor)}
+                        {fmtMoneyMinor(c.balanceMinor,currencyCode)}
                       </span>
                     </td>
                   </tr>

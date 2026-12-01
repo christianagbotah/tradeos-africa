@@ -25,6 +25,7 @@ import type {
   SyncResponse,
 } from "@tradeos/client-core/sync-runtime";
 import type {FinancialSummaryReport} from "@tradeos/contracts";
+import type {CustomerActor,CustomerContact,CustomerRecord,CustomerDetail} from "./customer-directory.js";
 import type { SessionStore, SessionTokens } from "./session-store.js";
 
 // ---------------------------------------------------------------------------
@@ -442,6 +443,37 @@ export class DesktopApiClient {
     return this.authorizedJson<DesktopInventoryResponse>(`/v1/inventory?${query.toString()}`, {
       method: "GET",
     });
+  }
+
+  getCustomerDirectory(actor:CustomerActor,search:string):Promise<{customers:CustomerRecord[]}>{
+    const query=new URLSearchParams({businessId:actor.businessId,limit:"200"});
+    if(search.trim())query.set("query",search.trim().slice(0,160));
+    return this.scopedCustomerJson(actor,"/v1/customers?"+query,{method:"GET"});
+  }
+  getCustomerDetails(actor:CustomerActor,id:string):Promise<CustomerDetail>{
+    return this.scopedCustomerJson(actor,"/v1/customers/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:actor.businessId,limit:"100"}),{method:"GET"});
+  }
+  createCustomerContact(actor:CustomerActor,contact:CustomerContact):Promise<{customer:CustomerRecord}>{
+    return this.scopedCustomerJson(actor,"/v1/customers",{method:"POST",body:JSON.stringify({businessId:actor.businessId,...contact})});
+  }
+  updateCustomerContact(actor:CustomerActor,id:string,contact:CustomerContact,expectedUpdatedAt:string):Promise<{customer:CustomerRecord}>{
+    return this.scopedCustomerJson(actor,"/v1/customers/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({businessId:actor.businessId,...contact,expectedUpdatedAt})});
+  }
+  private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
+    const session=await this.options.sessionStore.getTokens();
+    if(!session)throw new NoSessionError();
+    const unchanged=async()=>{const active=await this.options.sessionStore.getTokens();if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError();};
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId))throw new SessionExpiredError();
+    await unchanged();
+    const response=await this.fetchAuthorized(path,{...init,cache:"no-store",redirect:"error"},session.accessToken);
+    const data=await readJson<T&ApiErrorPayload>(response);
+    await unchanged();
+    if(response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw apiError(response.status,data);
+    return data;
   }
 
   getCustomers(businessId: string): Promise<DesktopCustomerListResponse> {
