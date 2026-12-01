@@ -81,6 +81,7 @@ export interface DesktopSellableItem {
   unitLabel: string;
   displayPriceMinor: number;
   trackStock: boolean;
+  stockUnitCode?:string|null;
   availableStock: number | null;
 }
 
@@ -152,6 +153,9 @@ export interface DesktopInventoryRow {
   stockUnitCode: string;
   category: string | null;
   onHand: number;
+  sellableStock?:number|null;
+  reservedForPickup?:number;
+  recordedValueMinor?:number|null;
   reorderLevel: number | null;
   unitCostMinor: number | null;
   unitPriceMinor: number | null;

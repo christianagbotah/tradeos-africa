@@ -363,6 +363,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
             categories={categories}
             onAdd={addToCart}
             isSample={demoMode}
+            currencyCode={ready?.business.currencyCode??"GHS"}
           />
         </div>
         <div className="dsk-pos__right">

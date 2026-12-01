@@ -30,6 +30,7 @@ import {
   type DesktopMembership,
   type DesktopUser,
 } from "./desktop-api-client.js";
+import {lastKnownSellableStock} from "./stock-evidence.js";
 import { buildSaleMutation } from "./sale-mutation.js";
 import type {
   DesktopCartLine,
@@ -389,7 +390,8 @@ export function projectSellableItems(
       unitLabel: unit.label,
       displayPriceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
-      availableStock: item.trackStock ? inventoryByItem.get(item.id)?.available ?? null : null,
+      stockUnitCode:item.stockUnitCode,
+      availableStock: item.trackStock ? lastKnownSellableStock(inventoryByItem.get(item.id),item.stockUnitCode) : null,
     })));
 }
 
