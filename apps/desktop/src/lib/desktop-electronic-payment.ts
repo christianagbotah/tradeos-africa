@@ -14,7 +14,11 @@ export function parsePosHostedCheckout(raw:unknown,saleId:string,amountMinor:num
  if(!object(raw)||!object(raw.checkout))throw Error("Provider checkout could not be verified.");
  const v=raw.checkout;
  if(!uuid(saleId)||v.saleId!==saleId||!uuid(v.attemptId)||v.amountMinor!==amountMinor||!minor(amountMinor)||!["READY","PENDING_VERIFICATION"].includes(String(v.state))||typeof v.checkoutUrl!=="string")throw Error("Provider checkout reference or amount did not match.");
- const url=new URL(v.checkoutUrl);
+ return verifiedPaymentUrl(v.checkoutUrl);
+}
+export function verifiedPaymentUrl(raw:string):string{
+ if(raw.length>4096||/[\s\x00-\x1f\x7f]/.test(raw))throw Error("Invalid payment page.");
+ const url=new URL(raw);
  if(url.protocol!=="https:"||url.hostname!=="pay.hubtel.com"||url.port||url.username||url.password||url.hash)throw Error("Untrusted payment page.");
  return url.toString();
 }
