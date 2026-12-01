@@ -43,10 +43,10 @@ export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFee
         </View>
         <View style={styles.statGrid}>
           <QueueMetric label="Pending sync" value={queue.pending} color={queue.pending>0?colors.warning:colors.textStrong}/>
-          <QueueMetric label="Other business" value={queue.blocked} color={queue.blocked>0?colors.info:colors.textStrong}/>
+          <QueueMetric label="Held for review" value={queue.blocked} color={queue.blocked>0?colors.info:colors.textStrong}/>
           <QueueMetric label="Needs review" value={queue.failed} color={queue.failed>0?colors.danger:colors.textStrong}/>
         </View>
-        {queue.blocked>0?<Text style={styles.helperText}>Other business records are held locally until that business is active.</Text>:null}
+        {queue.blocked>0?<Text style={styles.helperText}>Records from other branches or operators, and records without original operator attribution, remain on this device. Switch to the original workspace or contact your administrator. Do not enter replacement transactions.</Text>:null}
         {snapshot.online === false?<Banner tone="info" title="Working offline" message="Pending records will sync automatically when you reconnect."/>:null}
         {queue.failed>0?<Banner tone="danger" title="Needs review" message="Rejected transactions are preserved on this device. Open the web workspace to inspect the reason and resubmit, or contact your business admin."/>:null}
       </Card>

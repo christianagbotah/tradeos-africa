@@ -7,7 +7,22 @@ import type {
 
 export type CompletedCustomerPayment={paymentId:string;customerId:string;amountMinor:number;balanceMinor:number};
 
-export type QueuedMutation<TPayload = unknown> = ClientMutation<TPayload>;
+export type NativeCaptureActor={userId:string;staffId:string|null;role:string};
+/** Local attribution only, never an authorization assertion sent to the server. */
+export type QueuedMutation<TPayload = unknown> = ClientMutation<TPayload>&{capturedBy?:NativeCaptureActor};
+function validCaptureActor(v:unknown):v is NativeCaptureActor{
+ if(!v||typeof v!=="object"||Array.isArray(v))return false;
+ const a=v as Partial<NativeCaptureActor>;
+ return typeof a.userId==="string"&&!!a.userId.trim()&&typeof a.staffId==="string"&&!!a.staffId.trim()&&typeof a.role==="string"&&!!a.role.trim();
+}
+export function matchesNativeCaptureActor(m:QueuedMutation,actor:NativeCaptureActor):boolean{
+ return validCaptureActor(m.capturedBy)&&validCaptureActor(actor)&&m.capturedBy.userId===actor.userId&&m.capturedBy.staffId===actor.staffId&&m.capturedBy.role===actor.role;
+}
+export function stampNativeMutation<T>(m:QueuedMutation<T>,actor:NativeCaptureActor):QueuedMutation<T>{
+ if(!validCaptureActor(actor))throw Error("An authorized staff identity is required to capture this transaction.");
+ if(m.capturedBy&&!matchesNativeCaptureActor(m,actor))throw Error("Original operator attribution cannot be replaced.");
+ return {...m,capturedBy:{...actor}};
+}
 
 export type FailedMutation<TPayload = unknown, TResult = unknown> = {
   mutation: QueuedMutation<TPayload>;
@@ -63,6 +78,7 @@ export function isPersistedQueueSnapshot(value:unknown):value is QueueSnapshot{
  const seen=new Set<string>();
  const mutation=(v:unknown):v is QueuedMutation=>{
   if(!record(v)||!nonblank(v.clientId)||!nonblank(v.clientMutationId)||!nonblank(v.businessId)||!(v.branchId===undefined||typeof v.branchId==="string")||!nonblank(v.mutationType)||!date(v.occurredAt)||!Object.prototype.hasOwnProperty.call(v,"payload")||v.payload===undefined||seen.has(v.clientMutationId))return false;
+  if(v.capturedBy!==undefined&&!validCaptureActor(v.capturedBy))return false;
   seen.add(v.clientMutationId);return true;
  };
  if(!value.pending.every(mutation))return false;
@@ -100,6 +116,8 @@ export type FlushOptions = {
   activeBusinessId: string | null;
   /** Optional current-branch restriction. Omit for existing business-wide clients. */
   activeBranchId?:string;
+  /** Native clients opt into original operator checks. Legacy records are held. */
+  activeActor?:NativeCaptureActor;
   online: boolean;
   transport: SyncTransport;
 };
@@ -158,8 +176,8 @@ export class OfflineMutationQueue {
     return this.readSnapshot();
   }
 
-  async getState(activeBusinessId: string | null,activeBranchId?:string): Promise<QueueState> {
-    return queueStateFromSnapshot(await this.readSnapshot(), activeBusinessId,activeBranchId);
+  async getState(activeBusinessId: string | null,activeBranchId?:string,activeActor?:NativeCaptureActor): Promise<QueueState> {
+    return queueStateFromSnapshot(await this.readSnapshot(), activeBusinessId,activeBranchId,activeActor);
   }
 
   retryFailed(clientMutationId: string): Promise<boolean> {
@@ -201,16 +219,16 @@ export class OfflineMutationQueue {
     return inFlight;
   }
 
-  private async performFlush({ activeBusinessId, activeBranchId,online, transport }: FlushOptions): Promise<FlushSummary> {
+  private async performFlush({ activeBusinessId, activeBranchId,activeActor,online, transport }: FlushOptions): Promise<FlushSummary> {
     const snapshot = await this.readSnapshot();
-    if (!online || !activeBusinessId) return emptyFlushSummary(snapshot, activeBusinessId,activeBranchId);
+    if (!online || !activeBusinessId) return emptyFlushSummary(snapshot, activeBusinessId,activeBranchId,activeActor);
 
     const batch = snapshot.pending
-      .filter((mutation) => mutation.businessId === activeBusinessId && (activeBranchId===undefined||mutation.branchId===activeBranchId) && isMutationServerReady(mutation))
+      .filter((mutation) => mutation.businessId === activeBusinessId && (activeBranchId===undefined||mutation.branchId===activeBranchId) && (!activeActor||matchesNativeCaptureActor(mutation,activeActor)) && isMutationServerReady(mutation))
       .slice(0, MAX_SYNC_BATCH_SIZE);
-    if (batch.length === 0) return emptyFlushSummary(snapshot, activeBusinessId,activeBranchId);
+    if (batch.length === 0) return emptyFlushSummary(snapshot, activeBusinessId,activeBranchId,activeActor);
 
-    const response = await transport.push({ mutations: batch });
+    const response = await transport.push({ mutations: batch.map(({capturedBy:localActor,...wire})=>wire) });
     return this.withStorageMutation(async () => {
       const latestSnapshot = await this.readSnapshot();
       const resultsById=new Map<string,MutationResult>();
@@ -270,7 +288,7 @@ export class OfflineMutationQueue {
       }
       while(this.acknowledged.size>1000){const oldest=this.acknowledged.keys().next().value;if(oldest===undefined)break;this.acknowledged.delete(oldest);}
       return {
-        ...queueStateFromSnapshot(nextSnapshot, activeBusinessId,activeBranchId),
+        ...queueStateFromSnapshot(nextSnapshot, activeBusinessId,activeBranchId,activeActor),
         applied,
         received,
         rejected,
@@ -295,22 +313,23 @@ export class OfflineMutationQueue {
   }
 }
 
-function queueStateFromSnapshot(snapshot: QueueSnapshot, activeBusinessId: string | null,activeBranchId?:string): QueueState {
+function queueStateFromSnapshot(snapshot: QueueSnapshot, activeBusinessId: string | null,activeBranchId?:string,activeActor?:NativeCaptureActor): QueueState {
   return {
     pending: snapshot.pending.length,
     blocked: snapshot.pending.filter((mutation) => (
       !activeBusinessId
       || mutation.businessId !== activeBusinessId
       || (activeBranchId!==undefined&&mutation.branchId!==activeBranchId)
+      || (activeActor!==undefined&&!matchesNativeCaptureActor(mutation,activeActor))
       || !isMutationServerReady(mutation)
     )).length,
     failed: snapshot.failed.length,
   };
 }
 
-function emptyFlushSummary(snapshot: QueueSnapshot, activeBusinessId: string | null,activeBranchId?:string): FlushSummary {
+function emptyFlushSummary(snapshot: QueueSnapshot, activeBusinessId: string | null,activeBranchId?:string,activeActor?:NativeCaptureActor): FlushSummary {
   return {
-    ...queueStateFromSnapshot(snapshot, activeBusinessId,activeBranchId),
+    ...queueStateFromSnapshot(snapshot, activeBusinessId,activeBranchId,activeActor),
     applied: 0,
     received: 0,
     rejected: 0,

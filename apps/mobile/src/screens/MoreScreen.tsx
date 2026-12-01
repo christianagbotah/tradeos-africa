@@ -121,7 +121,7 @@ export function MoreScreen({
             tone={queue.pending > 0 ? "warning" : "neutral"}
           />
           <StatCard
-            label="Other business"
+            label="Held for review"
             value={String(queue.blocked)}
             tone="info"
           />

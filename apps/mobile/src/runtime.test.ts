@@ -139,6 +139,7 @@ function createHarness(api = new FakeApi()) {
 function saleMutation(id: string, businessId: string, branchId: string) {
   return {
     clientId: "mobile-device",
+    capturedBy:{userId:user.id,role:"OWNER",staffId:"staff-1"},
     clientMutationId: id,
     businessId,
     branchId,

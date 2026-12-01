@@ -14,8 +14,8 @@
  */
 
 import {
-  OfflineMutationQueue,isMutationServerReady,
-  type FlushSummary,
+  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,isMutationServerReady,
+  type QueuedMutation,type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
   type SyncTransport,
@@ -148,6 +148,8 @@ export class DesktopRuntime {
   /** The underlying API client — exposed so screens can call read-only endpoints directly. */
   readonly api: RuntimeApi;
   private current: DesktopReadyState | null = null;
+  private actor(ready:Pick<DesktopReadyState,"user"|"membership">){return {userId:ready.user.id,role:ready.membership.role,staffId:ready.membership.staffId};}
+  private enqueueForActor(ready:DesktopReadyState,mutation:QueuedMutation){return this.queue.enqueue(stampNativeMutation(mutation,this.actor(ready)));}
   private saleBusy=false;
   private syncBusy=false;
   private transitionBusy=false;
@@ -224,7 +226,7 @@ export class DesktopRuntime {
       membership,
       business: context.business,
       branch,
-      queue: await this.queue.getState(membership.businessId,branch.id),
+      queue: await this.queue.getState(membership.businessId,branch.id,this.actor({user:me.user,membership})),
     };
     this.current = ready;
     return ready;
@@ -248,7 +250,7 @@ export class DesktopRuntime {
         const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
         const branch=context.branches.find(b=>b.id===branchId&&b.active);
         if(me.user.id!==previous.user.id||!membership||!branch||context.business.id!==businessId||context.business.status!=="ACTIVE"||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)throw new DesktopRuntimeError("Select an authorized active business and branch.");
-        const queue=await this.queue.getState(businessId,branch.id);
+        const queue=await this.queue.getState(businessId,branch.id,this.actor({user:me.user,membership}));
         const next:DesktopReadyState={status:"READY",user:me.user,membership,business:context.business,branch,queue};
         await this.options.persistence.saveWorkspaceSelection({businessId,branchId:branch.id});
         this.current=next;
@@ -331,7 +333,7 @@ export class DesktopRuntime {
       ...(input.customerId ? { customerId: input.customerId } : {}),
     });
 
-    const enqueued = await this.queue.enqueue(mutation);
+    const enqueued = await this.enqueueForActor(ready,mutation);
     if (!enqueued) {
       throw new DesktopRuntimeError("This sale is already present in the offline queue.");
     }
@@ -346,7 +348,7 @@ export class DesktopRuntime {
 
     const snapshot = await this.queue.getSnapshot();
     const failed = snapshot.failed.find((entry) => entry.mutation.clientMutationId === clientMutationId);
-    const queue = await this.queue.getState(ready.membership.businessId,ready.branch.id);
+    const queue = await this.queue.getState(ready.membership.businessId,ready.branch.id,this.actor(ready));
     if(this.sameScope(this.current,ready))this.current = { ...ready, queue };
 
     if (failed) {
@@ -384,10 +386,10 @@ export class DesktopRuntime {
       const clientMutationId=this.options.createMutationId();
       const mutation={clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:"CUSTOMER_PAYMENT_CREATE" as const,occurredAt:this.options.now(),payload:{...input}};
       try{
-        if(!await this.queue.enqueue(mutation))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
+        if(!await this.enqueueForActor(ready,mutation))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
         try{await this.flushCurrent(ready,true);}catch{/* Durable pending receipt retains its original ID. */}
         const snapshot=await this.queue.getSnapshot();
-        const queue=await this.queue.getState(ready.business.id,ready.branch.id);
+        const queue=await this.queue.getState(ready.business.id,ready.branch.id,this.actor(ready));
         if(this.sameScope(this.current,ready))this.current={...ready,queue};
         if(snapshot.failed.some(f=>f.mutation.clientMutationId===clientMutationId))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
         if(snapshot.pending.some(m=>m.clientMutationId===clientMutationId))return {clientMutationId,outcome:"PENDING" as const};
@@ -409,7 +411,7 @@ export class DesktopRuntime {
     this.syncBusy=true;
     try{
       const summary=await this.queue.flush({
-        activeBusinessId:ready.business.id,activeBranchId:ready.branch.id,online,
+        activeBusinessId:ready.business.id,activeBranchId:ready.branch.id,activeActor:this.actor(ready),online,
         transport:{push:request=>this.options.api.pushForWorkspace({userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id,role:ready.membership.role,staffId:ready.membership.staffId},request)}
       });
       if(this.sameScope(this.current,ready))this.current={...this.current!,queue:{pending:summary.pending,blocked:summary.blocked,failed:summary.failed}};
@@ -420,11 +422,14 @@ export class DesktopRuntime {
     const ready=this.requireReady();
     const snapshot=await this.queue.getSnapshot();
     if(!this.sameScope(this.current,ready))throw new DesktopRuntimeError("Workspace changed during queue review.");
-    const scoped=(m:{businessId:string;branchId?:string})=>m.businessId===ready.business.id&&m.branchId===ready.branch.id;
+    const inBranch=(m:QueuedMutation)=>m.businessId===ready.business.id&&m.branchId===ready.branch.id;
+    const scoped=(m:QueuedMutation)=>inBranch(m)&&matchesNativeCaptureActor(m,this.actor(ready));
     const safe=(s:unknown)=>typeof s==="string"&&/^[A-Z0-9_]{1,80}$/.test(s)?s:"REVIEW_REQUIRED";
     return {
       pending:snapshot.pending.filter(scoped).map(m=>({id:m.clientMutationId,type:safe(m.mutationType),occurredAt:m.occurredAt,ready:isMutationServerReady(m)})),
       failed:snapshot.failed.filter(f=>scoped(f.mutation)).map(f=>({id:f.mutation.clientMutationId,type:safe(f.mutation.mutationType),occurredAt:f.mutation.occurredAt,code:safe(f.result.errorCode)})),
+      unattributedPending:snapshot.pending.filter(m=>inBranch(m)&&!m.capturedBy).length,
+      unattributedFailed:snapshot.failed.filter(f=>inBranch(f.mutation)&&!f.mutation.capturedBy).length,
       otherPending:snapshot.pending.filter(m=>!scoped(m)).length,
       otherFailed:snapshot.failed.filter(f=>!scoped(f.mutation)).length
     };
@@ -437,7 +442,7 @@ export class DesktopRuntime {
   }
 
   async getQueueState(): Promise<QueueState> {
-    return this.queue.getState(this.current?.membership.businessId ?? null,this.current?.branch.id);
+    return this.queue.getState(this.current?.membership.businessId ?? null,this.current?.branch.id,this.current?this.actor(this.current):undefined);
   }
 
   // -- Internals ----------------------------------------------------------
