@@ -164,6 +164,7 @@ export class DesktopRuntime {
 
   async bootstrap():Promise<DesktopBootstrapState>{return this.sessionTransition(()=>this.bootstrapCore());}
   private async bootstrapCore(): Promise<DesktopBootstrapState> {
+    this.current=null;
     // No session-store check here — the API client throws NoSessionError if
     // there are no tokens, which we map to SIGNED_OUT.
     let me;

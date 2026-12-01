@@ -126,6 +126,7 @@ export default function App() {
   const isSignedOut = !demoMode && (state === null || state.status === "SIGNED_OUT" || state.status === "SESSION_EXPIRED");
 
   // Common screen props.
+  const workspaceKey=demoMode?"demo":ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"signed-out";
   const screenProps = {
     runtime,
     ready,
@@ -168,7 +169,7 @@ export default function App() {
             ready={ready}
             demoMode={demoMode}
             onSignIn={() => setSignInOpen(true)}
-            onSignOut={() => void logout()}
+            onSignOut={()=>{if(window.confirm("Sign out? Saved pending transactions remain on this device. Unsubmitted carts are not saved."))void logout();}}
           />
           <main className="dsk-content" id="main-content">
             {loading && state === null && !demoMode ? (
@@ -192,11 +193,11 @@ export default function App() {
             {screen === "dashboard" ? (
               <Dashboard {...screenProps} />
             ) : screen === "pos" ? (
-              <Pos {...screenProps} />
+              <Pos key={workspaceKey} {...screenProps} />
             ) : screen === "sales" ? (
               <Sales {...screenProps} />
             ) : screen === "inventory" ? (
-              <Inventory {...screenProps} />
+              <Inventory key={workspaceKey} {...screenProps} />
             ) : screen === "customers" ? (
               <Customers {...screenProps} />
             ) : screen === "reports" ? (

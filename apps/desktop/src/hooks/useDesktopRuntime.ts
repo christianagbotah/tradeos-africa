@@ -103,6 +103,7 @@ export function useDesktopRuntime(): DesktopRuntimeHook {
       setState(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      setState(runtime.getCurrentReadyState());
       throw e;
     } finally {
       setLoading(false);
