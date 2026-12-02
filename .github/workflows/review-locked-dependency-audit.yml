@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 04267cfb3802d2c2367d7f1c440013193d9ddbc6
+          ref: a891cc37c203d18752cb66139a410d3c13d2e98c
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 04267cfb3802d2c2367d7f1c440013193d9ddbc6
+          test "$(git rev-parse HEAD)" = a891cc37c203d18752cb66139a410d3c13d2e98c
           test -s pnpm-lock.yaml
           pnpm --version
           pnpm install --lockfile-only --frozen-lockfile --ignore-scripts
