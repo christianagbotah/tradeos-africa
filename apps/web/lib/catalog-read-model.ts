@@ -1,3 +1,5 @@
+import { matchesCatalogSearch } from "@tradeos/contracts";
+
 /**
  * TradeOS Web — catalog read-model mapping.
  *
@@ -249,10 +251,7 @@ export function projectSellableItems(
 
 /** Case-insensitive search across name, SKU, unit label and unit code. */
 export function filterSellableItems(items: readonly SellableItem[], query: string): SellableItem[] {
-  const normalized = query.trim().toLocaleLowerCase();
-  if (!normalized) return [...items];
-  return items.filter((item) => [item.name, item.sku ?? "", item.unitLabel, item.unitCode]
-    .some((value) => value.toLocaleLowerCase().includes(normalized)));
+  return items.filter(item => matchesCatalogSearch(item, query));
 }
 
 /**

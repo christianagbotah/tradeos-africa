@@ -1,3 +1,4 @@
+import { matchesCatalogSearch } from "@tradeos/contracts";
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
 import type { MobileCatalogItem, MobileInventoryItem } from "./api-client";
 
@@ -68,25 +69,8 @@ export function projectSellableItems(catalog: readonly MobileCatalogItem[], inve
 // Match words across the item and its selling unit, not just within one field.
 // Keep the original item/unit identity and price intact; searching never
 // modifies the cart or automatically chooses a substitute.
-function normalizeSearch(value: string): string {
-  return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-}
-function compactSku(value: string): string {
-  return value.replace(/[\s._/-]+/g, "");
-}
 export function filterSellableItems(items: readonly MobileSellableItem[], query: string): MobileSellableItem[] {
-  const normalized = normalizeSearch(query);
-  if (!normalized) return [...items];
-  const terms = normalized.split(/\s+/);
-  return items.filter((item) => {
-    const fields = [item.name, item.sku ?? "", item.unitLabel, item.unitCode].map(normalizeSearch);
-    const sku = compactSku(fields[1] ?? "");
-    return terms.every(term => {
-      const code = compactSku(term);
-      return fields.some(value => value.includes(term)) ||
-        (code.length >= 2 && sku.includes(code));
-    });
-  });
+  return items.filter(item => matchesCatalogSearch(item, query));
 }
 
 /** Resolve product-specific selling-unit conversion, including reciprocal paths. */
