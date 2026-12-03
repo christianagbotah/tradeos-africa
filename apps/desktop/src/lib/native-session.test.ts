@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * Tests: native session storage architecture (Stronghold v2 real API).
  *
