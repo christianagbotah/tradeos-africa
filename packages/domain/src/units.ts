@@ -43,6 +43,19 @@ export class UnitConverter {
     if (!Number.isFinite(inverse) || inverse <= 0) {
       throw new UnitConversionError("Inverse conversion factor is not representable");
     }
+    // A measured product must have one consistent conversion meaning.
+    // Compare before mutation so a rejected rule cannot change existing units.
+    if (rule.from === rule.to) return;
+    if (this.graph.has(rule.from) && this.graph.has(rule.to)) {
+      const existing = this.findFactor(rule.from, rule.to);
+      if (existing !== null) {
+        if (Math.abs(existing - rule.factor) > 1e-9 * Math.max(existing, rule.factor)) {
+          throw new UnitConversionError("Conversion contradicts an existing measured unit path");
+        }
+        // An equivalent redundant edge adds no information. Retain the original path.
+        return;
+      }
+    }
     this.setEdge(rule.from, rule.to, rule.factor);
     this.setEdge(rule.to, rule.from, inverse);
   }
