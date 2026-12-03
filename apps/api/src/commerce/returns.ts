@@ -315,6 +315,7 @@ function validateReturn(context: ReturnMutationContext, payload: ReturnMutationP
 }
 
 export async function allocateRefund(client: DatabaseClient, saleId: string, total: number, requested: RefundMethod): Promise<RefundAllocation[]> {
+  if (total === 0) return [];
   if (requested !== "ORIGINAL_METHOD") {
     return [{ originalPaymentId: null, method: requested, amountMinor: total, status: settlesImmediately(requested) ? "SUCCEEDED" : "PENDING" }];
   }

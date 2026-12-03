@@ -1,6 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { cumulativeReturnMinor, returnLineAmounts } from "../src/return-amounts.js";
+import { cumulativeReturnMinor, returnLineAmounts } from "@tradeos/contracts";
 
 test("successive fractional returns conserve the recorded net and tax", () => {
   let net = 0, tax = 0;
