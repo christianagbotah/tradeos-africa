@@ -51,3 +51,5 @@ export * from "./business-pulse.js";
 export * from "./business-entitlements.js";
 
 export * from "./sale-quantity-precision.js";
+
+export * from "./catalog-search.js";
