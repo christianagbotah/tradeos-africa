@@ -1,6 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { matchesCatalogSearch } from "../src/catalog-search.js";
+import { matchesCatalogSearch } from "@tradeos/contracts";
 
 const product = { name: "Café blend", sku: "CB-058", unitLabel: "Large bag", unitCode: "LARGE" };
 test("matches words across name, SKU and selling unit", () => {
