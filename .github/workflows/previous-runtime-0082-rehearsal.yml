@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 89d81890afed9a12fdbcb9dd4c280a4d85835260
+          ref: 5ccba53a65e3584f4184bf442e82a0cb6d736d3a
           path: candidate
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -70,7 +70,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_ACTIONS" = true
           test "$DATABASE_URL" = postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
-          test "$(git rev-parse HEAD)" = 89d81890afed9a12fdbcb9dd4c280a4d85835260
+          test "$(git rev-parse HEAD)" = 5ccba53a65e3584f4184bf442e82a0cb6d736d3a
           test "$(git -C ../prefix rev-parse HEAD)" = 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
           test "$(git -C ../previous rev-parse HEAD)" = 46ab0a6856a7214d90653a770705d8f6b5be23e7
           test "$(find packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 82

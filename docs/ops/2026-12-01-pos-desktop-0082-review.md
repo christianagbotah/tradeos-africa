@@ -5,3 +5,7 @@ Candidate `04267cfb3802d2c2367d7f1c440013193d9ddbc6` has the identical 82 migrat
 ## Updated review target
 
 The new candidate `89d81890afed9a12fdbcb9dd4c280a4d85835260` preserves all 82 migration blob identities. The earlier result applies only to its original source revision. The refreshed workflow must pass before this candidate receives compatibility-review evidence. This review grants no activation authorization.
+
+## Current review target
+
+Candidate `5ccba53a65e3584f4184bf442e82a0cb6d736d3a` retains identical migration and dependency lockfile identities. Previous rehearsal passed for `89d81890afed9a12fdbcb9dd4c280a4d85835260` only; refreshed execution remains required. No activation authorization.
