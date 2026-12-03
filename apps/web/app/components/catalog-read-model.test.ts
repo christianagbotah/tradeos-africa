@@ -229,3 +229,24 @@ describe("primarySellableUnit", () => {
     expect(primarySellableUnit(item)).toBeNull();
   });
 });
+
+describe("reservation-aware POS catalog projection", () => {
+  const item = mapCatalogItem(CANONICAL_ITEM);
+  const project = (raw: unknown) => projectSellableItems([item], indexInventory([mapInventoryItem(raw)]))[0]?.availableStock;
+  it("keeps explicit zero sellable stock and valid legacy balances", () => {
+    expect(project(INVENTORY_ROW)).toBe(48);
+    expect(project({ ...INVENTORY_ROW, reservedForPickup: 48, sellableAvailable: 0 })).toBe(0);
+    expect(project({ ...INVENTORY_ROW, reservedForPickup: 24, sellableAvailable: 24 })).toBe(24);
+  });
+  it("never falls back to physical stock when reservation evidence is invalid", () => {
+    for (const fields of [{ reservedForPickup: 24 }, { sellableAvailable: 48 }, { reservedForPickup: null, sellableAvailable: 48 },
+      { reservedForPickup: 48, sellableAvailable: 48 }, { available: NaN }, { available: "invalid" }, { stockUnitCode: "crate" }]) {
+      expect(project({ ...INVENTORY_ROW, ...fields })).toBeNull();
+    }
+  });
+  it("does not render an invalid optional inventory cost as zero", () => {
+    expect(mapInventoryItem({ ...INVENTORY_ROW, averageStockUnitCostMinor: "invalid", latestStockUnitCostMinor: Infinity })).toMatchObject({
+      averageStockUnitCostMinor: null, latestStockUnitCostMinor: null,
+    });
+  });
+});

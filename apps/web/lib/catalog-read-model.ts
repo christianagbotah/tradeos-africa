@@ -1,4 +1,4 @@
-import { matchesCatalogSearch } from "@tradeos/contracts";
+import { matchesCatalogSearch, verifiedSellableStock } from "@tradeos/contracts";
 
 /**
  * TradeOS Web — catalog read-model mapping.
@@ -70,6 +70,7 @@ export interface InventoryItem {
   name: string;
   stockUnitCode: string;
   available: number;
+  availabilityVerified?: boolean;
   reservedForPickup?:number;
   sellableAvailable?:number;
   quarantine: number;
@@ -135,9 +136,12 @@ function asNumber(value: unknown): number {
 }
 
 function asNullableNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = asNumber(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function asKind(value: unknown): CatalogKind {
@@ -206,7 +210,12 @@ export function mapInventoryItem(raw: unknown): InventoryItem {
     name: asString(rec.name),
     stockUnitCode: asString(rec.stockUnitCode),
     available: asNumber(rec.available),
-    ...(typeof rec.reservedForPickup==="number"&&typeof rec.sellableAvailable==="number"?{reservedForPickup:asNumber(rec.reservedForPickup),sellableAvailable:asNumber(rec.sellableAvailable)}:{}),
+    availabilityVerified: asNullableNumber(rec.available) !== null &&
+      ((rec.reservedForPickup === undefined && rec.sellableAvailable === undefined) ||
+       (typeof rec.reservedForPickup === "number" && Number.isFinite(rec.reservedForPickup) &&
+        typeof rec.sellableAvailable === "number" && Number.isFinite(rec.sellableAvailable))),
+    ...(typeof rec.reservedForPickup === "number" ? { reservedForPickup: rec.reservedForPickup } : {}),
+    ...(typeof rec.sellableAvailable === "number" ? { sellableAvailable: rec.sellableAvailable } : {}),
     quarantine: asNumber(rec.quarantine),
     damaged: asNumber(rec.damaged),
     waste: asNumber(rec.waste),
@@ -245,7 +254,7 @@ export function projectSellableItems(
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
       stockPerSaleUnit: item.trackStock ? stockFactor(item,unit.code) : null,
-      availableStock: item.trackStock ? (inventoryById.get(item.id)?.sellableAvailable ?? inventoryById.get(item.id)?.available ?? null) : null,
+      availableStock: item.trackStock ? verifiedSellableStock(inventoryById.get(item.id), item.stockUnitCode) : null,
     })));
 }
 
