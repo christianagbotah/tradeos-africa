@@ -1,4 +1,4 @@
-import { matchesCatalogSearch } from "@tradeos/contracts";
+import { matchesCatalogSearch, lastKnownSellableStock } from "@tradeos/contracts";
 
 /**
  * TradeOS Web — catalog read-model mapping.
@@ -72,6 +72,7 @@ export interface InventoryItem {
   available: number;
   reservedForPickup?:number;
   sellableAvailable?:number;
+  stockEvidenceValid?: boolean;
   quarantine: number;
   damaged: number;
   waste: number;
@@ -136,8 +137,9 @@ function asNumber(value: unknown): number {
 
 function asNullableNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
-  const parsed = asNumber(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);
+  return null;
 }
 
 function asKind(value: unknown): CatalogKind {
@@ -206,7 +208,16 @@ export function mapInventoryItem(raw: unknown): InventoryItem {
     name: asString(rec.name),
     stockUnitCode: asString(rec.stockUnitCode),
     available: asNumber(rec.available),
-    ...(typeof rec.reservedForPickup==="number"&&typeof rec.sellableAvailable==="number"?{reservedForPickup:asNumber(rec.reservedForPickup),sellableAvailable:asNumber(rec.sellableAvailable)}:{}),
+    ...(rec.reservedForPickup !== undefined || rec.sellableAvailable !== undefined ? {
+      reservedForPickup: asNumber(rec.reservedForPickup),
+      sellableAvailable: asNumber(rec.sellableAvailable),
+    } : {}),
+    stockEvidenceValid: lastKnownSellableStock({
+      stockUnitCode: asString(rec.stockUnitCode),
+      available: asNullableNumber(rec.available) ?? NaN,
+      ...(rec.reservedForPickup !== undefined ? { reservedForPickup: asNullableNumber(rec.reservedForPickup) ?? NaN } : {}),
+      ...(rec.sellableAvailable !== undefined ? { sellableAvailable: asNullableNumber(rec.sellableAvailable) ?? NaN } : {}),
+    }, asString(rec.stockUnitCode)) !== null,
     quarantine: asNumber(rec.quarantine),
     damaged: asNumber(rec.damaged),
     waste: asNumber(rec.waste),
@@ -245,8 +256,13 @@ export function projectSellableItems(
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
       stockPerSaleUnit: item.trackStock ? stockFactor(item,unit.code) : null,
-      availableStock: item.trackStock ? (inventoryById.get(item.id)?.sellableAvailable ?? inventoryById.get(item.id)?.available ?? null) : null,
+      availableStock: item.trackStock ? verifiedInventoryStock(inventoryById.get(item.id), item.stockUnitCode) : null,
     })));
+}
+
+function verifiedInventoryStock(row: InventoryItem | undefined, unit: string | null): number | null {
+  if (row?.stockEvidenceValid === false) return null;
+  return lastKnownSellableStock(row, unit);
 }
 
 /** Case-insensitive search across name, SKU, unit label and unit code. */

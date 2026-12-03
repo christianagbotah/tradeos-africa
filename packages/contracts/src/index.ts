@@ -53,3 +53,5 @@ export * from "./business-entitlements.js";
 export * from "./sale-quantity-precision.js";
 
 export * from "./catalog-search.js";
+
+export * from "./stock-availability-evidence.js";
