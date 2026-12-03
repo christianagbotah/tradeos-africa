@@ -55,4 +55,3 @@ function escapeHtml(s: string): string {
     }
   });
 }
-
