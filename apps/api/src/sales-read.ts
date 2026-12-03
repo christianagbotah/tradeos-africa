@@ -1,3 +1,4 @@
+import { remainingSaleQuantity } from "@tradeos/contracts";
 import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
@@ -453,7 +454,7 @@ export function registerSalesReadRoutes(app: FastifyInstance, pool: DatabasePool
                 itemKind: line.item_kind,
                 quantity,
                 quantityReturned,
-                quantityReturnable: Math.max(0, quantity - quantityReturned),
+                quantityReturnable: remainingSaleQuantity(quantity, quantityReturned),
                 saleUnitCode: line.sale_unit_code,
                 unitNetMinor: Number(line.unit_net_minor),
                 unitTaxMinor: Number(line.unit_tax_minor),
