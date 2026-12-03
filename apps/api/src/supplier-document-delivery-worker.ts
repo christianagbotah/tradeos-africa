@@ -41,6 +41,18 @@ export interface VerifiedDocumentEmailJob {
   id:string;sender_email:string;recipient_email:string;recipient_name:string;
   subject:string;body_text:string;
 }
+/** SMTP acceptance must be an explicit exact recipient match. Accept the
+ * legacy structured address shape only when its address is a string.
+ * Reject malformed provider responses without claiming delivery. */
+export function smtpAcceptedRecipient(accepted: unknown, recipient: string): boolean {
+  if (!Array.isArray(accepted) || !EMAIL.test(recipient)) return false;
+  return accepted.some((entry: unknown) => {
+    const address = typeof entry === "string" ? entry :
+      entry !== null && typeof entry === "object" && "address" in entry
+        ? entry.address : null;
+    return typeof address === "string" && address.toLowerCase() === recipient.toLowerCase();
+  });
+}
 /** One verified TLS transport for supplier and customer PDF delivery. */
 export async function smtpSendVerifiedDocument(job:VerifiedDocumentEmailJob,attachment:{filename:string;content:Buffer}):Promise<SendResult>{
   const config=documentEmailConfig();
@@ -68,9 +80,7 @@ export async function smtpSendVerifiedDocument(job:VerifiedDocumentEmailJob,atta
       disableFileAccess:true,disableUrlAccess:true,
     });
     return {messageId:String(result.messageId??"").slice(0,255),
-      accepted:result.accepted.some(address=>
-        (typeof address==="string"?address:address.address).toLowerCase()===
-        job.recipient_email.toLowerCase())};
+      accepted:smtpAcceptedRecipient(result.accepted,job.recipient_email)};
   }finally{transporter.close();}
 }
 export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResult>{

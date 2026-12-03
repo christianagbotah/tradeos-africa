@@ -12,6 +12,8 @@ const contractsSrc = fileURLToPath(
 );
 
 export default defineConfig({
+  // Next.js preserves JSX for its own compiler; Vite 8 tests must transform it.
+  oxc: { jsx: { runtime: "automatic" } },
   resolve: {
     alias: [
       { find: "@tradeos/client-core/sync-runtime", replacement: clientCoreSyncRuntime },

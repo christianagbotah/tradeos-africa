@@ -1,3 +1,7 @@
 # Exact consolidated candidate compatibility review
 
 Candidate `04267cfb3802d2c2367d7f1c440013193d9ddbc6` has the identical 82 migration Git blob inventory as earlier candidate `487ac79196993e27c80a2050a6ec95957b080cf8`. The expanded isolated PostgreSQL 18 rehearsal runs the real migration runner at seven committed prefixes (60, 64, 70, 75, 78, 81, 82), executes the previous API commerce tests at every listed prefix, checks migration-ledger immutability and runs the full previous API suite and original locked build on 82. This covers additional intermediate migration interruption boundaries, not all possible failure states. The workflow is review-only, uses synthetic GitHub-hosted data, and grants no deployment authorization. No VPS build, live database mutation or external provider call.
+
+## Updated review target
+
+The new candidate `89d81890afed9a12fdbcb9dd4c280a4d85835260` preserves all 82 migration blob identities. The earlier result applies only to its original source revision. The refreshed workflow must pass before this candidate receives compatibility-review evidence. This review grants no activation authorization.
