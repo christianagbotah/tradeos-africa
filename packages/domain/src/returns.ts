@@ -1,3 +1,4 @@
+import { saleQuantityUnits, SALE_QUANTITY_SCALE } from "@tradeos/contracts";
 import { Money, money, multiplyMoney } from "./money.js";
 
 export type SellableKind = "PRODUCT" | "SERVICE" | "PREPARED_PRODUCT";
@@ -79,8 +80,16 @@ export function planSaleReturn(saleLines: SaleLineSnapshot[], request: SaleRetur
     if (!line) throw new SaleReturnError(`Sale line ${requested.saleLineId} was not found`);
     assertPositive(requested.quantity, "Return quantity");
 
-    const remaining = line.quantitySold - line.quantityPreviouslyReturned;
-    if (requested.quantity > remaining + Number.EPSILON) {
+    const soldUnits = saleQuantityUnits(line.quantitySold);
+    const priorUnits = saleQuantityUnits(line.quantityPreviouslyReturned);
+    const requestedUnits = saleQuantityUnits(requested.quantity);
+    if (soldUnits === null || soldUnits === 0 || priorUnits === null ||
+        priorUnits > soldUnits || requestedUnits === null || requestedUnits === 0) {
+      throw new SaleReturnError("Invalid return quantity precision or sale quantity evidence");
+    }
+    const remainingUnits = soldUnits - priorUnits;
+    const remaining = remainingUnits / SALE_QUANTITY_SCALE;
+    if (requestedUnits > remainingUnits) {
       throw new SaleReturnError(`Cannot return ${requested.quantity}; only ${remaining} remains returnable for ${line.id}`);
     }
 
@@ -94,7 +103,7 @@ export function planSaleReturn(saleLines: SaleLineSnapshot[], request: SaleRetur
     const netRevenueReversal = multiplyMoney(line.unitNet, requested.quantity);
     const taxReversal = multiplyMoney(line.unitTax, requested.quantity);
     const returnedCost = line.lineCost
-      ? money(line.lineCost.currency, allocatedCost(line.lineCost.minor, line.quantityPreviouslyReturned + requested.quantity, line.quantitySold) - allocatedCost(line.lineCost.minor, line.quantityPreviouslyReturned, line.quantitySold))
+      ? money(line.lineCost.currency, allocatedCost(line.lineCost.minor, (priorUnits + requestedUnits) / SALE_QUANTITY_SCALE, line.quantitySold) - allocatedCost(line.lineCost.minor, line.quantityPreviouslyReturned, line.quantitySold))
       : multiplyMoney(line.unitCost, requested.quantity);
     let cogsReversal = money(line.unitCost.currency, 0);
     let discardedCost = money(line.unitCost.currency, 0);

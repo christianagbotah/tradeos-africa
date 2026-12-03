@@ -1,3 +1,4 @@
+import { remainingSaleQuantity, saleQuantityUnits } from "@tradeos/contracts";
 import type {MobileSaleDetail,MobileCatalogItem} from "./api-client";
 export const canReverseSale=(role:string)=>["OWNER","ADMIN","MANAGER","CASHIER"].includes(role);
 export const refundMethods=["ORIGINAL_METHOD","CASH","MOMO","CARD","BANK","CUSTOMER_CREDIT"] as const;
@@ -10,9 +11,14 @@ const nonnegativeFinite=(n:unknown):n is number=>typeof n==="number"&&Number.isF
 const validQuantity=(n:unknown):n is number=>nonnegativeFinite(n)&&n>0&&n<=1e6&&Number(n.toFixed(8))===n;
 const validMinor=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
 export function returnable(line:MobileSaleDetail["lines"][number]){
- if(!nonnegativeFinite(line.quantity)||!nonnegativeFinite(line.quantityReturned)||line.quantityReturned>line.quantity)return 0;
- if(line.quantityReturnable!=null&&!nonnegativeFinite(line.quantityReturnable))return 0;
- return Math.max(0,Math.min(line.quantity-line.quantityReturned,line.quantityReturnable??Infinity));
+ const remaining=remainingSaleQuantity(line.quantity,line.quantityReturned);
+ const supplied=line.quantityReturnable;
+ if(supplied==null)return remaining;
+ // Older servers serialized the raw binary subtraction; accept only that exact
+ // legacy projection, never arbitrary extra precision or a larger limit.
+ if(supplied===line.quantity-line.quantityReturned)return remaining;
+ if(saleQuantityUnits(supplied)===null)return 0;
+ return Math.min(remaining,supplied);
 }
 function replacementPrice(sale:MobileSaleDetail,l:ReplacementLine,catalog:readonly MobileCatalogItem[]){
  const items=catalog.filter(i=>i.id===l.itemId&&i.businessId===sale.businessId&&i.active);

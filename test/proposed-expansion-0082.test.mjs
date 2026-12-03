@@ -68,3 +68,8 @@ test('every baseline file remains pinned even if its ledger checksum is altered 
   }
  }
 });
+
+test("previous consolidated source cannot inherit this exact review",()=>{
+ assert.equal(assessProposed0082(files,rows(60),"04267cfb3802d2c2367d7f1c440013193d9ddbc6").proposedAction,"HOLD");
+ assert.equal(assessProposed0082(files,rows(82),"04267cfb3802d2c2367d7f1c440013193d9ddbc6").authorizedToDeploy,false);
+});

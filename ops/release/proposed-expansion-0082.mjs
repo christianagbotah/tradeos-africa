@@ -5,7 +5,7 @@
 import {assessMigrationLedger} from './check-promotion-migrations.mjs';
 import {PROPOSED_0070_EXPANSION} from './proposed-expansion-0070.mjs';
 
-export const REVIEW_SOURCE='04267cfb3802d2c2367d7f1c440013193d9ddbc6';
+export const REVIEW_SOURCE='89d81890afed9a12fdbcb9dd4c280a4d85835260';
 export const REVIEWED_0060_BASELINE=Object.freeze({
   "0001_core.sql": "12f0267076e6fc50732e7adbe0551e90ac53e5e8863f07057276eef08ffee469",
   "0002_platform_control_plane.sql": "2233527aa9272e8be12e697c2122c854e4a4b5f0899dbf051d9297d2154937cd",
