@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useWorkspace } from "../workspace/use-workspace";
 import { MoneyValue } from "../business/money-value";
 import { MoneyInput } from "../ui/money-input";
+import { purchaseReceiptLineMinor, purchaseReceiptPreview } from "./purchase-receipt-amounts";
 import { Button } from "../ui/button";
 import { IconClose, IconPlus, IconShield, IconTrash } from "../ui/icons";
 import { getOfflineQueue } from "../../../lib/offline-sync";
@@ -164,13 +165,7 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
     const original=linkedOrder?.lines.find(l=>l.id===line.purchaseOrderLineId);
     return original&&line.quantity>0&&line.unitCostMinor!==original.unitCostMinor;
   });
-  const totalMinor = lines.reduce((sum, line) => sum + (line.unitCostMinor * line.quantity), 0);
-  const validLineCount = lines.filter((line) => (
-    line.itemId
-    && line.purchaseUnitCode
-    && line.quantity > 0
-    && line.unitCostMinor >= 0
-  )).length;
+  const { totalMinor, validLineCount } = purchaseReceiptPreview(lines, Boolean(purchaseOrderId));
 
   const setLine = (idx: number, patch: Partial<ReceiptLine>) => {
     setLines((prev) => prev.map((line, i) => (i === idx ? { ...line, ...patch } : line)));
@@ -187,6 +182,10 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
 
   const handleSubmit = async () => {
     if (!supplierId || busy || !canWrite || poUnavailable) return;
+    if (totalMinor === null) {
+      setError("Check receipt quantities, units and costs. All amounts must use supported precision.");
+      return;
+    }
     const validLines = lines.filter((line) => (
       line.itemId
       && line.purchaseUnitCode
@@ -199,7 +198,7 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
       setError("Received quantity exceeds the outstanding amount on this purchase order.");
       return;
     }
-    if (validLines.length === 0) {
+    if (validLines.length !== validLineCount || validLines.length === 0) {
       setError("Add at least one line with an item, purchase unit, quantity, and unit cost.");
       return;
     }
@@ -401,7 +400,7 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
                 const selected = activeCatalog.find((item) => item.id === line.itemId);
                 const purchaseUnits = selected ? purchasableUnits(selected) : [];
                 const selectedUnit = purchaseUnits.find((unit) => unit.code === line.purchaseUnitCode);
-                const lineTotalMinor = line.unitCostMinor * line.quantity;
+                const lineTotalMinor = purchaseReceiptLineMinor(line.unitCostMinor, line.quantity);
                 return (
                   <div key={idx} className="tos-receipt-line">
                     <span className="tos-receipt-line__num" aria-hidden="true">{idx + 1}</span>
@@ -439,7 +438,7 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
                       id={`pr-qty-${idx}`}
                       className="tos-input tos-receipt-line__qty"
                       type="number"
-                      min="0.000001"
+                      min={purchaseOrderId ? 0 : 0.00000001}
                       step="any"
                       inputMode="decimal"
                       value={line.quantity}
@@ -505,6 +504,9 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
             </span>
           </div>
 
+          {totalMinor === null ? <div className="tos-banner tos-banner--danger" role="alert">
+            <span className="tos-banner__title">Check receipt quantities, units and costs before posting.</span>
+          </div> : null}
           {poVariance ? <div className="tos-banner tos-banner--warning" role="status">
             <span className="tos-banner__title">A delivered item's unit cost differs
               from the issued purchase order. Confirm the supplier's invoice and record
@@ -533,6 +535,7 @@ export function PurchaseReceiptBuilder({ open, suppliers, purchaseOrderId, onClo
               || !supplierId
               || poUnavailable
               || validLineCount===0
+              || totalMinor === null
               || lines.some(line=>Boolean(purchaseOrderId)&&line.quantity>(line.remainingQuantity??0))
               || noSuppliers
               || (immediatePayment && (accountsLoading || !moneyAccountId))
