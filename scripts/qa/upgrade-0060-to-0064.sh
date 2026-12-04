@@ -41,8 +41,12 @@ for spec in "$db:before" tradeos_upgrade_restored_ci:restored; do
 done
 cmp "$base/before" "$base/restored"
 export DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_upgrade_restored_ci
-migration_dir="$(realpath packages/db/migrations)"
-# This rehearsal includes the additive programme migration; not activation approval.
+migration_source="$(realpath packages/db/migrations)"
+# Keep this historical 60 -> 82 rehearsal pinned to the reviewed migration set.
+# The new 0084 kitchen proposal is tested independently by its synthetic schema workflow.
+migration_dir="$base/review-migrations"
+mkdir -p "$migration_dir"
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0084_kitchen_preparation_tickets.sql' -exec cp {} "$migration_dir"/ \;
 test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir"
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 82
