@@ -19,7 +19,6 @@
 
 use rand::RngCore;
 use std::fs;
-use std::path::PathBuf;
 use tauri::Manager;
 
 const KEYRING_SERVICE: &str = "tradeos-desktop";
@@ -86,19 +85,45 @@ fn resolve_stronghold_salt(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
 ///
 /// Returns the secret as a hex string. On first launch, generates a random
 /// 32-byte secret and stores it in the OS credential manager.
+// Serialize keyring operations and keep blocking OS calls off the WebView UI thread.
+static VAULT_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
-fn get_vault_secret() -> Result<String, String> {
+async fn get_vault_secret(app: tauri::AppHandle) -> Result<String, String> {
+    eprintln!("TRADEOS_STARTUP credential_begin");
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = VAULT_ACCESS.lock().map_err(|_| "Credential store unavailable".to_string())?;
+        load_or_create_vault_secret(&app)
+    }).await.map_err(|_| "Credential worker failed".to_string())?;
+    eprintln!("TRADEOS_STARTUP credential_{}", if result.is_ok() { "ready" } else { "failed" });
+    result
+}
+
+fn load_or_create_vault_secret(app: &tauri::AppHandle) -> Result<String, String> {
+    if !cfg!(any(target_os = "windows", target_os = "macos")) {
+        return Err("Native secure credential storage is unsupported on this platform.".into());
+    }
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
         .map_err(|e| format!("OS credential store unavailable: {e}"))?;
 
     match entry.get_password() {
         Ok(secret) => {
-            if secret.is_empty() {
-                return Err("OS credential store returned an empty secret".to_string());
+            if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("OS credential store returned an invalid vault secret".to_string());
             }
             Ok(secret)
         }
         Err(keyring::Error::NoEntry) => {
+            // Never generate a new secret over a pre-existing encrypted snapshot.
+            // A lost or inaccessible key needs recovery, not silent replacement.
+            let snapshot = app.path().app_data_dir()
+                .map_err(|_| "Secure storage location unavailable".to_string())?
+                .join("tradeos-session.hold");
+            match fs::symlink_metadata(&snapshot) {
+                Ok(_) => return Err("Existing encrypted session requires credential recovery.".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(_) => return Err("Existing encrypted session could not be checked.".into()),
+            }
             let mut bytes = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut bytes);
             let secret = hex_encode(bytes);
@@ -114,6 +139,10 @@ fn get_vault_secret() -> Result<String, String> {
 /// Tauri command: delete the per-installation vault secret (full credential wipe).
 #[tauri::command]
 fn delete_vault_secret() -> Result<(), String> {
+    let _guard = VAULT_ACCESS.lock().map_err(|_| "Credential store unavailable".to_string())?;
+    if !cfg!(any(target_os = "windows", target_os = "macos")) {
+        return Err("Native secure credential storage is unsupported on this platform.".into());
+    }
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
         .map_err(|e| format!("OS credential store unavailable: {e}"))?;
     match entry.delete_credential() {
@@ -169,8 +198,21 @@ mod payment_url_tests {
     }
 }
 
+// Fixed diagnostic milestones only; never accept arbitrary text or record secrets.
+#[tauri::command]
+fn report_desktop_startup(phase: String) -> Result<(), String> {
+    match phase.as_str() {
+        "snapshot_begin" | "snapshot_open" | "snapshot_ready" | "snapshot_failed" => {
+            eprintln!("TRADEOS_STARTUP {}", phase);
+            Ok(())
+        }
+        _ => Err("Unknown startup phase".into()),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+pub fn run() -> tauri::Result<()> {
+    eprintln!("TRADEOS_STARTUP builder_begin");
     // The salt is resolved at startup and stored in a thread-local so the
     // Stronghold KDF closure can access it without an AppHandle reference.
     use std::sync::OnceLock;
@@ -179,9 +221,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .setup(|app| {
+            eprintln!("TRADEOS_STARTUP setup_begin");
             match resolve_stronghold_salt(&app.handle()) {
                 Ok(salt) => {
                     let _ = SALT.set(salt);
+                    eprintln!("TRADEOS_STARTUP salt_ready");
+                    // Construct the existing configured window only after persisted salt setup.
+                    // This also separates native WebView startup from credential initialization.
+                    let config = app.config().app.windows.first().ok_or("Main window configuration missing")?;
+                    eprintln!("TRADEOS_STARTUP window_begin");
+                    let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+                    eprintln!("TRADEOS_STARTUP window_builder_ready");
+                    let _window = builder.build()?;
+                    eprintln!("TRADEOS_STARTUP window_ready");
                     Ok(())
                 }
                 Err(e) => {
@@ -217,12 +269,13 @@ pub fn run() {
                 ..Default::default()
             };
 
+            eprintln!("TRADEOS_STARTUP kdf_begin");
             let key = hash_raw(password.as_ref(), &salt, &config)
                 .expect("failed to derive Stronghold key via Argon2id");
+            eprintln!("TRADEOS_STARTUP kdf_ready");
             key.to_vec()
         })
         .build())
-        .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret, open_verified_payment_page])
+        .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret, open_verified_payment_page, report_desktop_startup])
         .run(tauri::generate_context!())
-        .expect("error while running TradeOS desktop application");
 }
