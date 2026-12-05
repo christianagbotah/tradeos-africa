@@ -78,3 +78,11 @@ test("immediately preceding candidate cannot inherit refreshed admission",()=>{
  assert.equal(assessProposed0082(files,rows(60),"89d81890afed9a12fdbcb9dd4c280a4d85835260").proposedAction,"HOLD");
  assert.equal(assessProposed0082(files,rows(82),"89d81890afed9a12fdbcb9dd4c280a4d85835260").authorizedToDeploy,false);
 });
+
+test('pre-SME consolidated source remains outside refreshed exact review',()=>{
+ for(const n of [60,82]){
+  const result=assessProposed0082(files,rows(n),'5ccba53a65e3584f4184bf442e82a0cb6d736d3a');
+  assert.equal(result.proposedAction,'HOLD');
+  assert.equal(result.authorizedToDeploy,false);
+ }
+});
