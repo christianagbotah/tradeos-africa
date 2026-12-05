@@ -41,6 +41,10 @@ type SaleLineRow = {
   unit_tax_minor: string | number;
   unit_cost_minor: string | number;
   line_cost_minor: string | number;
+  line_net_minor: string | number;
+  line_tax_minor: string | number;
+  net_reversed_minor: string | number;
+  tax_reversed_minor: string | number;
   stock_quantity: string | number | null;
   stock_unit_code: string | null;
   item_id: string;
@@ -104,12 +108,20 @@ export async function applyReturnMutationInTransaction(
 
     const requestedIds = payload.lines.map((line) => line.saleLineId);
     const linesResult = await client.query<SaleLineRow>(
-      `SELECT sl.id,sl.item_kind,sl.quantity,sl.unit_net_minor,sl.unit_tax_minor,sl.unit_cost_minor,sl.line_cost_minor,
+      `SELECT sl.id,sl.item_kind,sl.quantity,sl.unit_net_minor,sl.unit_tax_minor,sl.unit_cost_minor,sl.line_cost_minor,sl.line_net_minor,sl.line_tax_minor,
               sl.stock_quantity,sl.stock_unit_code,sl.item_id,
               COALESCE((SELECT SUM(rl.quantity) FROM return_lines rl
                 JOIN return_cases rc ON rc.id=rl.return_case_id
                 WHERE rl.original_sale_line_id=sl.id
-                  AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS quantity_previously_returned
+                  AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS quantity_previously_returned,
+              COALESCE((SELECT SUM(rl.net_revenue_reversal_minor) FROM return_lines rl
+                JOIN return_cases rc ON rc.id=rl.return_case_id
+                WHERE rl.original_sale_line_id=sl.id
+                  AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS net_reversed_minor,
+              COALESCE((SELECT SUM(rl.tax_reversal_minor) FROM return_lines rl
+                JOIN return_cases rc ON rc.id=rl.return_case_id
+                WHERE rl.original_sale_line_id=sl.id
+                  AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS tax_reversed_minor
        FROM sale_lines sl
        WHERE sl.sale_id=$1 AND sl.business_id=$2 AND sl.id=ANY($3::uuid[])
        ORDER BY sl.id`,
@@ -131,6 +143,10 @@ export async function applyReturnMutationInTransaction(
         unitTax: money(sale.currency_code, Number(line.unit_tax_minor)),
         unitCost: money(sale.currency_code, Number(line.unit_cost_minor)),
         lineCost: money(sale.currency_code, Number(line.line_cost_minor)),
+        returnAmountBasis: {
+          netMinor: Number(line.line_net_minor), taxMinor: Number(line.line_tax_minor),
+          netReversedMinor: Number(line.net_reversed_minor), taxReversedMinor: Number(line.tax_reversed_minor),
+        },
         ...(line.stock_unit_code ? { stockUnitId: line.stock_unit_code } : {}),
         ...(stock !== null ? { stockQuantityPerSaleUnit: stock / sold } : {}),
       };
@@ -299,6 +315,7 @@ function validateReturn(context: ReturnMutationContext, payload: ReturnMutationP
 }
 
 export async function allocateRefund(client: DatabaseClient, saleId: string, total: number, requested: RefundMethod): Promise<RefundAllocation[]> {
+  if (total === 0) return [];
   if (requested !== "ORIGINAL_METHOD") {
     return [{ originalPaymentId: null, method: requested, amountMinor: total, status: settlesImmediately(requested) ? "SUCCEEDED" : "PENDING" }];
   }
