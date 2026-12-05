@@ -1,0 +1,73 @@
+name: Prepare reviewed dependency patch lock stage two
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/prepare-security-patch-lock.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proposal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 581a35ba38345b76b19b1f08b2cef8efd7a96455
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - name: Prepare narrowly scoped dependency security proposals
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 581a35ba38345b76b19b1f08b2cef8efd7a96455
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          function edit(path, field, name, previous, version) {
+            const p=JSON.parse(fs.readFileSync(path,'utf8'));
+            if(p[field]?.[name]!==previous)throw Error('Unexpected dependency baseline: '+name);
+            p[field][name]=version;
+            fs.writeFileSync(path,JSON.stringify(p,null,2)+'\n');
+          }
+          // Upgrade parent packages, not incompatible transitive major versions.
+          const paths=[];
+          for(const dir of ['apps','packages']) for(const name of fs.readdirSync(dir)) {
+            const path=`${dir}/${name}/package.json`;
+            if(!fs.existsSync(path))continue;
+            const manifest=JSON.parse(fs.readFileSync(path,'utf8'));
+            if(manifest.devDependencies?.vitest) {
+              if(!manifest.devDependencies.vitest.startsWith('^3.2.'))throw Error('Unexpected Vitest baseline: '+path);
+              edit(path,'devDependencies','vitest',manifest.devDependencies.vitest,'4.1.12');
+              paths.push(path);
+            }
+          }
+          edit('apps/mobile/package.json','dependencies','expo','^57.0.0','57.0.34');
+          if(!paths.includes('apps/mobile/package.json'))paths.push('apps/mobile/package.json');
+          fs.writeFileSync(process.env.RUNNER_TEMP+'/security-manifests.txt',paths.sort().join('\n')+'\n');
+          NODE
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          pnpm install --lockfile-only --ignore-scripts --frozen-lockfile
+          git diff --stat
+          mkdir -p "$RUNNER_TEMP/security-proposal"
+          while IFS= read -r f; do
+            mkdir -p "$RUNNER_TEMP/security-proposal/$(dirname "$f")"
+            cp "$f" "$RUNNER_TEMP/security-proposal/$f"
+          done < "$RUNNER_TEMP/security-manifests.txt"
+          cp pnpm-lock.yaml "$RUNNER_TEMP/security-proposal/pnpm-lock.yaml"
+          (cd "$RUNNER_TEMP/security-proposal" && { cat "$RUNNER_TEMP/security-manifests.txt"; echo pnpm-lock.yaml; } | xargs sha256sum > SHA256SUMS)
+          printf '%s\n' "$(git rev-parse HEAD)" > "$RUNNER_TEMP/security-proposal/SOURCE.txt"
+      - name: Production audit of proposal (remaining findings must fail)
+        run: pnpm audit --prod --audit-level high
+      - name: All dependency audit of proposal (remaining findings must fail)
+        if: ${{ !cancelled() }}
+        run: pnpm audit --audit-level high
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: tradeos-dependency-patch-stage2-proposal
+          path: ${{ runner.temp }}/security-proposal/
+          if-no-files-found: error
+          retention-days: 14
