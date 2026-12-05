@@ -11,6 +11,7 @@ import {desktopItemStockError} from "../lib/desktop-stock-guard.js";
 import {desktopStockState} from "../lib/stock-evidence.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { IconSearch, IconPlus, IconBox } from "./icons.js";
+import { matchesCatalogSearch } from "@tradeos/contracts";
 
 export interface PosBrowserProps {
   items: readonly DesktopSellableItem[];
@@ -35,10 +36,7 @@ export function PosBrowser({
   isSample,currencyCode="GHS",
 }: PosBrowserProps) {
   const filtered = items.filter((p) => {
-    const matchesQuery =
-      !query ||
-      p.name.toLowerCase().includes(query.toLowerCase()) ||
-      (p.sku ?? "").toLowerCase().includes(query.toLowerCase());
+    const matchesQuery = matchesCatalogSearch(p, query);
     const matchesCat = !category || (p.sku ?? "").toLowerCase().includes(category.toLowerCase()) || category === "";
     return matchesQuery && matchesCat;
   });
