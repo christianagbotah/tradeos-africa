@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { returnLineAmounts, saleQuantityUnits, type ReturnAmountBasis } from "@tradeos/contracts";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { useWorkspace } from "../workspace/use-workspace";
 import { MoneyValue } from "../business/money-value";
@@ -26,6 +27,8 @@ interface SaleDetailLine {
   itemKind: string;
   quantity: number;
   quantityReturnable: number;
+  quantityReturned?: number;
+  returnAmountBasis?: ReturnAmountBasis;
   saleUnitCode: string;
   unitNetMinor: number;
   unitTaxMinor: number;
@@ -167,34 +170,39 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
     };
   }, [saleId]);
 
-  if (!saleId || !session) return null;
-
-  const currency = data?.sale.currencyCode ?? session.currencyCode;
+  const currency = data?.sale.currencyCode ?? session?.currencyCode ?? "GHS";
 
   // Financial impact preview — computed from server-provided per-unit values.
   // The final tax/COGS/refund allocation is computed server-side on posting.
   const impact = useMemo(() => {
-    if (!data) return { revenueMinor: 0, taxMinor: 0, refundMinor: 0, cogsMinor: 0, selectedCount: 0, selectedQty: 0 };
+    if (!data) return { revenueMinor: 0, taxMinor: 0, refundMinor: 0, cogsMinor: 0, selectedCount: 0, selectedQty: 0, valid: true };
     let revenueMinor = 0;
     let taxMinor = 0;
     let cogsMinor = 0;
     let selectedCount = 0;
     let selectedQty = 0;
+    let valid = true;
     for (const line of data.sale.lines) {
       const qty = quantities[line.id] ?? 0;
       if (qty <= 0) continue;
       selectedCount += 1;
       selectedQty += qty;
-      revenueMinor += line.unitNetMinor * qty;
-      taxMinor += line.unitTaxMinor * qty;
+      const amounts = returnLineAmounts(line, qty);
+      if (!amounts || saleQuantityUnits(qty) === null || qty > line.quantityReturnable) {
+        valid = false;
+        continue;
+      }
+      revenueMinor += amounts.netMinor;
+      taxMinor += amounts.taxMinor;
+      if (!Number.isSafeInteger(revenueMinor + taxMinor)) valid = false;
       // COGS only applies when goods are physically returned (RESTOCK or DISCARD).
       // NOT_RETURNED / NOT_APPLICABLE reverses revenue+tax only — no COGS impact.
       const disposition = dispositionForLine(line, restockChoice);
       if (disposition === "RESTOCK" || disposition === "DISCARD") {
-        cogsMinor += line.unitCostMinor * qty;
+        cogsMinor += Math.round(line.unitCostMinor * qty);
       }
     }
-    return { revenueMinor, taxMinor, refundMinor: revenueMinor + taxMinor, cogsMinor, selectedCount, selectedQty };
+    return { revenueMinor, taxMinor, refundMinor: revenueMinor + taxMinor, cogsMinor, selectedCount, selectedQty, valid };
   }, [data, quantities, restockChoice]);
 
   // Reversible payments — when refundMethod is ORIGINAL_METHOD, show which
@@ -213,10 +221,16 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
       .filter((p) => p.availableMinor > 0);
   }, [data]);
 
+  if (!saleId || !session) return null;
+
   const fullRefund = data ? impact.selectedQty === data.sale.lines.reduce((sum, l) => sum + l.quantityReturnable, 0) && impact.selectedQty > 0 : false;
 
   const handleSubmit = async () => {
     if (!data || busy || !canWrite) return;
+    if (!impact.valid && pendingPostingRef.current?.targetId !== data.sale.id) {
+      setSubmitError("Return amounts are unavailable. Refresh the original sale.");
+      return;
+    }
     const lines = data.sale.lines
       .filter((l) => (quantities[l.id] ?? 0) > 0)
       .map((l) => ({
@@ -246,6 +260,7 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
           originalSaleId: data.sale.id,
           reason: finalReason,
           refundMethod,
+          expectedRefundTotalMinor: impact.refundMinor,
           lines,
         },
       });
@@ -347,7 +362,7 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
                   <div className="tos-purchase-lines">
                     {data.sale.lines.map((line) => {
                       const qty = quantities[line.id] ?? 0;
-                      const lineRefundMinor = (line.unitNetMinor + line.unitTaxMinor) * qty;
+                      const lineRefundMinor = returnLineAmounts(line, qty)?.refundMinor ?? null;
                       const isService = line.itemKind === "SERVICE";
                       return (
                         <div key={line.id} className="tos-return-line">
@@ -475,13 +490,13 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
                   <div className="tos-impact-row">
                     <span className="tos-impact-row__label">Revenue reversal</span>
                     <span className="tos-impact-row__val tos-impact-row__val--negative">
-                      −<MoneyValue minor={impact.revenueMinor} currencyCode={currency} />
+                      −<MoneyValue minor={impact.valid ? impact.revenueMinor : null} currencyCode={currency} />
                     </span>
                   </div>
                   <div className="tos-impact-row">
                     <span className="tos-impact-row__label">Tax reversal</span>
                     <span className="tos-impact-row__val tos-impact-row__val--negative">
-                      −<MoneyValue minor={impact.taxMinor} currencyCode={currency} />
+                      −<MoneyValue minor={impact.valid ? impact.taxMinor : null} currencyCode={currency} />
                     </span>
                   </div>
                   <div className="tos-impact-row">
@@ -504,7 +519,7 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
                 <div className="tos-impact-summary__total">
                   <span className="tos-impact-summary__total-label">Refund due to customer</span>
                   <span className="tos-impact-summary__total-val tos-impact-summary__total-val--negative">
-                    −<MoneyValue minor={impact.refundMinor} currencyCode={currency} />
+                    −<MoneyValue minor={impact.valid ? impact.refundMinor : null} currencyCode={currency} />
                   </span>
                 </div>
                 <span className="tos-impact-summary__note">
@@ -521,7 +536,7 @@ export function ReturnRefundSheet({ saleId, mode, onClose, onComplete }: ReturnR
         </div>
         <div className="tos-sheet__foot">
           <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant="danger" onClick={handleSubmit} loading={busy} disabled={!canWrite || !data || (!awaitingConfirmation && impact.refundMinor <= 0)}>
+          <Button variant="danger" onClick={handleSubmit} loading={busy} disabled={!canWrite || !data || (!awaitingConfirmation && (!impact.valid || impact.selectedCount === 0))}>
             {canWrite ? (awaitingConfirmation ? "Check posting status" : `${submitLabel} (${impact.selectedCount} line${impact.selectedCount === 1 ? "" : "s"})`) : "No permission"}
           </Button>
         </div>

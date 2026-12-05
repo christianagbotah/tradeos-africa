@@ -1,4 +1,4 @@
-import { remainingSaleQuantity, saleQuantityUnits } from "@tradeos/contracts";
+import { remainingSaleQuantity, saleQuantityUnits, returnLineAmounts } from "@tradeos/contracts";
 import type {MobileSaleDetail,MobileCatalogItem} from "./api-client";
 export const canReverseSale=(role:string)=>["OWNER","ADMIN","MANAGER","CASHIER"].includes(role);
 export const refundMethods=["ORIGINAL_METHOD","CASH","MOMO","CARD","BANK","CUSTOMER_CREDIT"] as const;
@@ -67,8 +67,9 @@ export function guardedReversal(sale:MobileSaleDetail,request:SaleReversal,catal
  const returned=request.type==="RETURN_CREATE"?request.payload.lines:request.payload.returnedLines;
  const refund=returned.reduce((sum,l)=>{
    const original=sale.lines.find(x=>x.id===l.saleLineId);
-   if(!original||!validMinor(original.unitNetMinor)||!validMinor(original.unitTaxMinor))throw new Error("Original price details are unavailable.");
-   return addMinor(addMinor(sum,Math.round(original.unitNetMinor*l.quantity)),Math.round(original.unitTaxMinor*l.quantity));
+   const amounts=original?returnLineAmounts(original,l.quantity):null;
+   if(!amounts)throw new Error("Original price or reversal details are unavailable.");
+   return addMinor(sum,amounts.refundMinor);
  },0);
  if(!Number.isSafeInteger(refund)||refund<0)throw new Error("Refund amount exceeds supported precision.");
  if(request.type==="RETURN_CREATE")return {...request,payload:{...request.payload,expectedRefundTotalMinor:refund}};
