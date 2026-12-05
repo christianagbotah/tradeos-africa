@@ -1,0 +1,46 @@
+name: Review exact locked dependency security
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/review-locked-dependency-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [production, all]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5ccba53a65e3584f4184bf442e82a0cb6d736d3a
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - name: Verify exact source and immutable dependency lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5ccba53a65e3584f4184bf442e82a0cb6d736d3a
+          test -s pnpm-lock.yaml
+          pnpm --version
+          pnpm install --lockfile-only --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- pnpm-lock.yaml package.json
+      - name: Audit locked dependencies (no package scripts or fixes)
+        shell: bash
+        env:
+          AUDIT_SCOPE: ${{ matrix.scope }}
+        run: |
+          set -euo pipefail
+          case "$AUDIT_SCOPE" in
+            production) pnpm audit --prod --audit-level high ;;
+            all) pnpm audit --audit-level high ;;
+            *) exit 65 ;;
+          esac
+          git diff --exit-code -- pnpm-lock.yaml package.json
