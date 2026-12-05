@@ -226,6 +226,14 @@ pub fn run() -> tauri::Result<()> {
                 Ok(salt) => {
                     let _ = SALT.set(salt);
                     eprintln!("TRADEOS_STARTUP salt_ready");
+                    // Construct the existing configured window only after persisted salt setup.
+                    // This also separates native WebView startup from credential initialization.
+                    let config = app.config().app.windows.first().ok_or("Main window configuration missing")?;
+                    eprintln!("TRADEOS_STARTUP window_begin");
+                    let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+                    eprintln!("TRADEOS_STARTUP window_builder_ready");
+                    let _window = builder.build()?;
+                    eprintln!("TRADEOS_STARTUP window_ready");
                     Ok(())
                 }
                 Err(e) => {
