@@ -9,6 +9,7 @@ on:
       - feat/programme-equipment-20261127
       - feat/programme-literacy-20261127
       - feat/programme-business-link-20261127
+      - feat/kitchen-ticket-persistence-20261203
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
