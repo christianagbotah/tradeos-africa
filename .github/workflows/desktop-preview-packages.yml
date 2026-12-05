@@ -129,6 +129,50 @@ jobs:
             }
           }
 
+      - name: Diagnose Windows native startup failure on disposable runner
+        if: failure() && matrix.name == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # No merchant account, credentials, dump upload or production device.
+          $exe = Join-Path $PWD 'apps/desktop/src-tauri/target/release/tradeos-desktop.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { Write-Host 'No executable to diagnose'; exit 0 }
+          $cdb = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (!(Test-Path -LiteralPath $cdb -PathType Leaf)) {
+            Write-Host 'Windows SDK debugger unavailable on hosted runner; stack not collected'
+            exit 0
+          }
+          $version = (Get-Item -LiteralPath $cdb).VersionInfo.FileVersion
+          Write-Host "SDK debugger version: $version"
+          $log = Join-Path $env:RUNNER_TEMP 'tradeos-native-stack.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger-stderr.txt'
+          # Stop at a second-chance exception, not the first benign AV.
+          # k emits stack frames only; never dump memory or environment.
+          $arguments = '-c "sxd av;g;.lastevent;.ecxr;k 24;q" "' + $exe + '"'
+          $debugger = Start-Process -FilePath $cdb -ArgumentList $arguments -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderr
+          try {
+            if (!$debugger.WaitForExit(90000)) {
+              Write-Host 'Debugger timed out; no successful startup inferred'
+              Stop-Process -Id $debugger.Id
+            }
+          } finally {
+            $debugger.Refresh()
+            if (!$debugger.HasExited) { Stop-Process -Id $debugger.Id }
+          }
+          if (Test-Path -LiteralPath $log) {
+            # Print exception code and native frame names only; omit raw addresses,
+            # parameters, register state, source paths and other debugger text.
+            foreach ($line in Get-Content -LiteralPath $log) {
+              if ($line -match '(?i)(?:exception code|code)\s*[:=]?\s*(c0000005|80000003|c0000409)\b') {
+                Write-Host ("Native exception: " + $Matches[1])
+              } elseif ($line -match '^\s*[0-9a-fA-F]{2}\s+[0-9a-fA-F`]+\s+[0-9a-fA-F`]+\s+([A-Za-z0-9_.-]+![A-Za-z0-9_:$?@<>.,~+-]+(?:\+0x[0-9a-fA-F]+)?)') {
+                Write-Host ("Native frame: " + $Matches[1])
+              }
+            }
+          }
+          Write-Host 'Diagnostic attempt completed. Original Windows launch failure remains authoritative.'
+
       - name: Archive unsigned preview bundles
         uses: actions/upload-artifact@v4
         with:
