@@ -958,6 +958,66 @@ jobs:
             console.log("Session refresh regression guard completed");
           }
 
+          // Exercise the real preparation UI and persisted API at desktop and phone sizes.
+          for (const width of [390,1280]) {
+            await loginPage.setViewportSize({width,height:900});
+            await loginPage.goto(`${WEB}/kitchen`,{waitUntil:"domcontentloaded"});
+            await loginPage.getByRole("heading",{name:"Kitchen & bar",exact:true}).waitFor();
+            await loginPage.getByRole("button",{name:"New ticket",exact:true}).click();
+            const pickup="QA-KDS-"+width;
+            await loginPage.getByLabel("Order reference",{exact:true}).fill("visual-preparation-"+width);
+            await loginPage.getByLabel("Pickup number",{exact:true}).fill(pickup);
+            await loginPage.getByLabel("Item name",{exact:true}).fill("Grilled chicken");
+            await loginPage.getByLabel("Allergy note",{exact:true}).fill("No peanuts");
+            await loginPage.getByRole("button",{name:"Add item",exact:true}).click();
+            await loginPage.getByLabel("Item name",{exact:true}).nth(1).fill("Fresh juice");
+            await loginPage.getByLabel("Preparation station",{exact:true}).nth(1).selectOption("BAR");
+            const created=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets?")&&r.request().method()==="POST");
+            await loginPage.getByRole("button",{name:"Create ticket",exact:true}).click();
+            const creation=await created;
+            if(creation.status()!==201)throw Error("Preparation creation failed: "+creation.status());
+            const card=loginPage.locator("article").filter({has:loginPage.getByRole("heading",{name:pickup,exact:true})});
+            await card.getByText("Allergy: No peanuts",{exact:true}).waitFor();
+            const header=card.locator("header").first();
+            const filter=loginPage.getByLabel("Station",{exact:true});
+            await filter.selectOption("KITCHEN");
+            if(await card.getByText("1 × Fresh juice",{exact:true}).count())throw Error("Station filter leaked other station");
+            async function advance(label,station,expectedState,expectedRevision){
+              await filter.selectOption(station);
+              const changed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
+              await card.getByRole("button",{name:label,exact:true}).click();
+              const response=await changed;
+              if(!response.ok())throw Error("Preparation transition failed: "+response.status());
+              const result=await response.json();
+              if(result.ticket?.state!==expectedState||result.ticket?.revision!==expectedRevision)throw Error("Incorrect preparation state or revision");
+              await header.getByText(expectedState,{exact:true}).waitFor();
+            }
+            await advance("Accept","KITCHEN","NEW",1);
+            await advance("Start preparing","KITCHEN","NEW",2);
+            await advance("Mark ready","KITCHEN","NEW",3);
+            await advance("Accept","BAR","ACCEPTED",4);
+            await advance("Start preparing","BAR","PREPARING",5);
+            await advance("Mark ready","BAR","READY",6);
+            await filter.selectOption("ALL");
+            await loginPage.getByText("All stations ready for pickup.",{exact:true}).waitFor();
+            if(await loginPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Kitchen workspace horizontal overflow at "+width);
+            await loginPage.screenshot({path:EVIDENCE+"/kitchen-ready-"+width+".png",fullPage:true});screenshotCount++;
+            await loginPage.reload({waitUntil:"domcontentloaded"});
+            await header.getByText("READY",{exact:true}).waitFor();
+            await advance("Mark served","KITCHEN","READY",7);
+            await advance("Mark served","BAR","SERVED",8);
+            await filter.selectOption("ALL");
+            const closed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
+            await card.getByRole("button",{name:"Close ticket",exact:true}).click();
+            const closure=await closed;
+            if(!closure.ok()||(await closure.json()).ticket?.state!=="CLOSED")throw Error("Preparation closure failed");
+            await card.waitFor({state:"hidden"});
+            await loginPage.getByLabel("Include closed tickets",{exact:true}).check();
+            await header.getByText("CLOSED",{exact:true}).waitFor();
+            console.log("Kitchen preparation persisted lifecycle verified at "+width);
+          }
+          await loginPage.setViewportSize({width:1280,height:900});
+
           // Real browser regression: the confirmed response must update the
           // document list even while the subsequent server GET is held back.
           await loginPage.goto(`${WEB}/documents`, {waitUntil:"domcontentloaded"});
