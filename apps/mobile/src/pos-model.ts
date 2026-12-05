@@ -1,3 +1,4 @@
+import { matchesCatalogSearch, verifiedSellableStock } from "@tradeos/contracts";
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
 import type { MobileCatalogItem, MobileInventoryItem } from "./api-client";
 
@@ -37,12 +38,7 @@ const immediatePayments = new Set<MobileImmediatePaymentMethod>(["CASH", "MOMO",
  * reservation or an authorization to post a sale. Old API responses without
  * reservation fields remain compatible; incomplete evidence is unknown. */
 export function lastKnownSellableStock(row:MobileInventoryItem|undefined,stockUnit:string|null):number|null{
- if(!row||!stockUnit||row.stockUnitCode!==stockUnit||!Number.isFinite(row.available))return null;
- if(row.reservedForPickup===undefined&&row.sellableAvailable===undefined)return row.available;
- if(typeof row.reservedForPickup!=="number"||!Number.isFinite(row.reservedForPickup)||row.reservedForPickup<0||
-    typeof row.sellableAvailable!=="number"||!Number.isFinite(row.sellableAvailable)||
-    row.sellableAvailable!==Math.max(0,row.available-row.reservedForPickup))return null;
- return row.sellableAvailable;
+ return verifiedSellableStock(row, stockUnit);
 }
 
 export function projectSellableItems(catalog: readonly MobileCatalogItem[], inventory: readonly MobileInventoryItem[]): MobileSellableItem[] {
@@ -68,25 +64,8 @@ export function projectSellableItems(catalog: readonly MobileCatalogItem[], inve
 // Match words across the item and its selling unit, not just within one field.
 // Keep the original item/unit identity and price intact; searching never
 // modifies the cart or automatically chooses a substitute.
-function normalizeSearch(value: string): string {
-  return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-}
-function compactSku(value: string): string {
-  return value.replace(/[\s._/-]+/g, "");
-}
 export function filterSellableItems(items: readonly MobileSellableItem[], query: string): MobileSellableItem[] {
-  const normalized = normalizeSearch(query);
-  if (!normalized) return [...items];
-  const terms = normalized.split(/\s+/);
-  return items.filter((item) => {
-    const fields = [item.name, item.sku ?? "", item.unitLabel, item.unitCode].map(normalizeSearch);
-    const sku = compactSku(fields[1] ?? "");
-    return terms.every(term => {
-      const code = compactSku(term);
-      return fields.some(value => value.includes(term)) ||
-        (code.length >= 2 && sku.includes(code));
-    });
-  });
+  return items.filter(item => matchesCatalogSearch(item, query));
 }
 
 /** Resolve product-specific selling-unit conversion, including reciprocal paths. */

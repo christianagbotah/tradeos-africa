@@ -131,6 +131,31 @@ describe("identity, onboarding and flexible-unit catalog", () => {
     expect(response.json<{ error: string }>().error).toBe("CONVERSION_PATH_REQUIRED");
   });
 
+  it("rejects contradictory direct and indirect catalog conversions before creating an item", async () => {
+    const owner = await register("conversion-cycle@tradeos.test", "conversion-cycle-device");
+    const created = await createBusiness(owner.accessToken, "Measured Units Test", "DRINKING_SPOT");
+    const payload = {
+      businessId: created.businessId, name: "Measured beverage", kind: "PRODUCT", trackStock: true, stockUnitCode: "bottle",
+      units: [
+        { code: "crate", label: "Crate", canPurchase: true },
+        { code: "bottle", label: "Bottle", canStock: true, canSell: true, defaultSalePriceMinor: 1500 },
+        { code: "glass", label: "Glass", canSell: true, defaultSalePriceMinor: 400 },
+      ],
+      conversions: [
+        { fromUnitCode: "crate", toUnitCode: "bottle", factor: 24 },
+        { fromUnitCode: "bottle", toUnitCode: "glass", factor: 5 },
+        { fromUnitCode: "crate", toUnitCode: "glass", factor: 100 },
+      ],
+    };
+    const rejected = await app.inject({ method: "POST", url: "/v1/catalog/items", headers: bearer(owner.accessToken), payload });
+    expect(rejected.statusCode, rejected.body).toBe(400);
+    expect(rejected.json<{ error: string }>().error).toBe("CONVERSION_GRAPH_INVALID");
+    expect(Number((await pool.query("SELECT count(*) AS n FROM catalog_items WHERE business_id=$1", [created.businessId])).rows[0]?.n)).toBe(0);
+    const corrected = { ...payload, conversions: [...payload.conversions.slice(0, 2), { fromUnitCode: "crate", toUnitCode: "glass", factor: 120 }] };
+    const accepted = await app.inject({ method: "POST", url: "/v1/catalog/items", headers: bearer(owner.accessToken), payload: corrected });
+    expect(accepted.statusCode, accepted.body).toBe(201);
+  });
+
   it("prevents another tenant user from reading or syncing against the owner's business", async () => {
     const owner = await register("tenant-owner@tradeos.test", "owner-tenant-device");
     const outsider = await register("outsider@tradeos.test", "outsider-device");
