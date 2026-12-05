@@ -1,0 +1,110 @@
+name: Previous deployed API on exact 0082 schema (review only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/previous-runtime-0082-rehearsal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  previous-runtime-0082:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: tradeos_ci
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+      PGPASSWORD: tradeos
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: tradeos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9907cfe71c7b35b404bd5510af44050c2c73c0fe
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
+          path: prefix
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Install exact candidate dependencies
+        working-directory: candidate
+        run: pnpm --filter @tradeos/api... install --frozen-lockfile
+      - name: Install exact previous API dependencies
+        working-directory: previous
+        run: |
+          pnpm --filter @tradeos/api... install --frozen-lockfile
+          pnpm --filter @tradeos/contracts build
+      - name: Verify exact migration prefixes and rehearse old API at 60, 81 and 82
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_ACTIONS" = true
+          test "$DATABASE_URL" = postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+          test "$(git rev-parse HEAD)" = 9907cfe71c7b35b404bd5510af44050c2c73c0fe
+          test "$(git -C ../prefix rev-parse HEAD)" = 322f1943a1a25b6f3a78a60011f4bf79d92f4cec
+          test "$(git -C ../previous rev-parse HEAD)" = 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          test "$(find packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
+          test "$(find ../prefix/packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 81
+          test "$(find ../previous/packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 60
+          for f in ../previous/packages/db/migrations/*.sql ../prefix/packages/db/migrations/*.sql; do cmp -- "$f" "packages/db/migrations/$(basename "$f")"; done
+          echo "e4635624f87bca67f5e326feaeea080e6a36092db6b8e83e621344cab5d66370  packages/db/migrations/0082_commercial_document_email.sql" | sha256sum -c -
+          base="$(mktemp -d)"
+          for boundary in 60 81 82; do
+            for f in packages/db/migrations/*.sql; do
+              n="$(basename "$f" | cut -c1-4)"
+              if (( 10#$n <= boundary )); then cp "$f" "$base/"; fi
+            done
+            test "$(find "$base" -name '*.sql' | wc -l)" -eq "$boundary"
+            pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$base"
+            test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq "$boundary"
+            test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq "$boundary"
+            before="$(psql -X -At -d tradeos_ci -c "SELECT migration_name||':'||checksum_sha256||':'||state FROM lightworld_schema_migrations ORDER BY migration_name" | sha256sum)"
+            (cd ../previous && pnpm --filter @tradeos/api test -- test/customer-credit.integration.test.ts test/purchases-inventory.integration.test.ts test/cashbook-movements.integration.test.ts test/sync-commerce.integration.test.ts)
+            after="$(psql -X -At -d tradeos_ci -c "SELECT migration_name||':'||checksum_sha256||':'||state FROM lightworld_schema_migrations ORDER BY migration_name" | sha256sum)"
+            test "$before" = "$after"
+            echo "Previous source commerce checks passed at exact committed prefix $boundary"
+          done
+      - name: Full previous API test suite on 0082
+        working-directory: previous
+        run: pnpm --filter @tradeos/api test
+      - name: Build previous API with original source and lockfile
+        working-directory: previous
+        run: pnpm --filter @tradeos/api build
+      - name: Verify migration ledger and additional schema evidence
+        run: |
+          set -euo pipefail
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 82
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 82
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE migration_name='0082_commercial_document_email.sql' AND checksum_sha256='e4635624f87bca67f5e326feaeea080e6a36092db6b8e83e621344cab5d66370' AND state='APPLIED'")" -eq 1
+          test "$(psql -X -At -d tradeos_ci -c "SELECT count(*) FROM pg_trigger WHERE tgname='commercial_email_guard' AND NOT tgisinternal AND tgenabled='O'")" -eq 1
+          echo "Synthetic previous-source compatibility evidence only; no production recovery, signed artifact or activation certified."
