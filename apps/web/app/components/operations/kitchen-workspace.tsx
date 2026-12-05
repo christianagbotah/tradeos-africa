@@ -8,10 +8,10 @@ import {getOfflineQueue} from "../../../lib/offline-sync";
 import {readApiErrorMessage} from "../../../lib/auth-fetch";
 import {Button} from "../ui/button";
 import {StatePanel} from "../ui/state-panel";
-import {KITCHEN_STATIONS,NEXT_PREPARATION_ACTION,preparationDraft,type KitchenDraftLine} from "../../../lib/kitchen-workspace-model";
+import {KITCHEN_STATIONS,NEXT_PREPARATION_ACTION,preparationDraft,confirmPreparationResponse,matchesKitchenActor,type KitchenDraftLine,type KitchenPendingRequest,type KitchenActorScope} from "../../../lib/kitchen-workspace-model";
 import styles from "./kitchen-workspace.module.css";
 
-type PendingRequest={path:string;method:"POST"|"PATCH";body:unknown};
+type PendingRequest=KitchenPendingRequest;
 type TicketList={tickets:KitchenTicket[];hasMore:boolean};
 const blank=(id:string):KitchenDraftLine=>({id,name:"",quantity:"1",station:"KITCHEN",modifiers:"",allergyNote:""});
 const labels:Record<KitchenAction,string>={ACCEPT:"Accept",START:"Start preparing",READY:"Mark ready",SERVE:"Mark served",CLOSE:"Close ticket",CANCEL:"Cancel ticket"};
@@ -20,9 +20,10 @@ export function KitchenWorkspace(){
   if(!session||!account)return <StatePanel variant="loading" title="Loading restaurant workspace"/>;
   if(!["OWNER","ADMIN","MANAGER"].includes(role))return <StatePanel variant="error" title="Manager access required" text="Ask your business administrator for preparation workspace access."/>;
   const identity=[account.id,session.businessId,session.branchId,session.staffId,session.clientId,role].join(":");
-  return <KitchenBoard key={identity} businessId={session.businessId} branchId={session.branchId} online={queue.online}/>;
+  return <KitchenBoard key={identity} actor={{businessId:session.businessId,branchId:session.branchId,staffId:session.staffId,clientId:session.clientId,role}} online={queue.online}/>;
 }
-function KitchenBoard({businessId,branchId,online}:{businessId:string;branchId:string;online:boolean}){
+function KitchenBoard({actor,online}:{actor:KitchenActorScope;online:boolean}){
+  const {businessId,branchId}=actor;
   const scope="?businessId="+encodeURIComponent(businessId)+"&branchId="+encodeURIComponent(branchId);
   const endpoint="/v1/kitchen/tickets";
   const [history,setHistory]=useState(false),[station,setStation]=useState<KitchenStation|"ALL">("ALL");
@@ -38,17 +39,19 @@ function KitchenBoard({businessId,branchId,online}:{businessId:string;branchId:s
     if(locked.current||!online)return;
     locked.current=true;setBusy(true);setPending(request);setError(null);setNotice(null);
     try{
-      const result=await getOfflineQueue().authenticatedFetch(request.path,{method:request.method,cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(request.body)});
-      if(!mounted.current)return;
+      const client=getOfflineQueue();
+      if(!matchesKitchenActor(actor,client.sessions.load()))throw new Error("Workspace changed. Review the original request under its original account.");
+      const result=await client.authenticatedFetch(request.path,{method:request.method,cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(request.body)});
+      if(!mounted.current||!matchesKitchenActor(actor,client.sessions.load()))return;
       if(!result.ok){
         const message=await readApiErrorMessage(result);
-        if(!mounted.current)return;
+        if(!mounted.current||!matchesKitchenActor(actor,client.sessions.load()))return;
         if(result.status<500){setPending(null);refetch();setError(message);return;}
         throw new Error(message);
       }
-      const response=await result.json() as {ticket?:KitchenTicket;replayed?:boolean;pickupBecameReady?:boolean};
-      if(!mounted.current)return;
-      if(!response.ticket||response.ticket.businessId!==businessId||response.ticket.branchId!==branchId)throw new Error("Ticket confirmation could not be verified.");
+      const payload:unknown=await result.json();
+      if(!mounted.current||!matchesKitchenActor(actor,client.sessions.load()))return;
+      const response=confirmPreparationResponse(request,payload,actor);
       setPending(null);setNotice(response.pickupBecameReady?"All stations ready for pickup.":response.replayed?"Previous preparation change confirmed.":"Preparation updated.");
       if(request.method==="POST"){setCreating(false);setOrder("");setPickup("");setLines([blank("line-1")]);nextId.current=2;}
       refetch();
@@ -63,7 +66,7 @@ function KitchenBoard({businessId,branchId,online}:{businessId:string;branchId:s
   }
   function transition(ticket:KitchenTicket,action:KitchenAction,selected?:KitchenStation,reason?:string){
     if(disabled)return;
-    void send({path:endpoint+"/"+encodeURIComponent(ticket.id)+scope,method:"PATCH",body:{commandId:crypto.randomUUID(),expectedRevision:ticket.revision,action,...(selected?{station:selected}:{}),...(reason?{reason}:{})}});
+    void send({path:endpoint+"/"+encodeURIComponent(ticket.id)+scope,method:"PATCH",ticketId:ticket.id,body:{commandId:crypto.randomUUID(),expectedRevision:ticket.revision,action,...(selected?{station:selected}:{}),...(reason?{reason}:{})}});
   }
   function edit(id:string,patch:Partial<KitchenDraftLine>){setLines(old=>old.map(line=>line.id===id?{...line,...patch}:line));}
   const tickets=(data?.tickets??[]).filter(ticket=>ticket.businessId===businessId&&ticket.branchId===branchId&&(station==="ALL"||ticket.stations[station]!==undefined));
@@ -86,13 +89,13 @@ function KitchenBoard({businessId,branchId,online}:{businessId:string;branchId:s
       {lines.map((line,index)=><div className={styles.line} key={line.id}><strong>Item {index+1}</strong><div className={styles.fields}>
         <label>Item name<input value={line.name} required maxLength={160} onChange={e=>edit(line.id,{name:e.target.value})}/></label>
         <label>Quantity<input type="number" min="1" max="1000" step="1" required value={line.quantity} onChange={e=>edit(line.id,{quantity:e.target.value})}/></label>
-        <label>Preparation station<select value={line.station} onChange={e=>edit(line.id,{station:e.target.value as KitchenStation})}>{KITCHEN_STATIONS.map(s=><option key={s}>{s}</option>)}</select></label>
+        <label>Preparation station<select aria-label="Preparation station" value={line.station} onChange={e=>edit(line.id,{station:e.target.value as KitchenStation})}>{KITCHEN_STATIONS.map(s=><option key={s}>{s}</option>)}</select></label>
         <label>Modifiers (comma-separated)<input value={line.modifiers} onChange={e=>edit(line.id,{modifiers:e.target.value})}/></label>
         <label>Allergy note<input maxLength={500} value={line.allergyNote} onChange={e=>edit(line.id,{allergyNote:e.target.value})}/></label>
       </div><Button size="sm" variant="ghost" disabled={lines.length<=1||disabled} onClick={()=>setLines(old=>old.filter(x=>x.id!==line.id))}>Remove item</Button></div>)}
       <div className={styles.actions}><Button variant="outline" disabled={disabled||lines.length>=100} onClick={()=>{const id="line-"+nextId.current++;setLines(old=>[...old,blank(id)]);}}>Add item</Button><Button type="submit" variant="primary" disabled={disabled}>Create ticket</Button></div></fieldset>
     </form>:null}
-    <div className={styles.filters}><label>Station<select value={station} onChange={e=>setStation(e.target.value as KitchenStation|"ALL")}><option value="ALL">All stations</option>{KITCHEN_STATIONS.map(s=><option key={s}>{s}</option>)}</select></label><label className={styles.check}><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/> Include closed tickets</label></div>
+    <div className={styles.filters}><label>Station<select aria-label="Station" value={station} onChange={e=>setStation(e.target.value as KitchenStation|"ALL")}><option value="ALL">All stations</option>{KITCHEN_STATIONS.map(s=><option key={s}>{s}</option>)}</select></label><label className={styles.check}><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/> Include closed tickets</label></div>
     {readError?<StatePanel variant="error" title="Could not verify preparation queue" text={readError} actionLabel="Retry" onAction={refetch}/>:loading&&!data?<StatePanel variant="loading" title="Loading tickets"/>:!tickets.length?<StatePanel variant="empty" title="No matching tickets" text="Create a preparation ticket to begin."/>:null}
     {data?.hasMore?<p role="status" className={styles.note}>Latest 100 tickets shown. Additional records exist; the queue is not a complete history.</p>:null}
     <div className={styles.grid}>{!readError?tickets.map(ticket=><TicketCard key={ticket.id} ticket={ticket} station={station} disabled={disabled} transition={transition}/>):null}</div>
