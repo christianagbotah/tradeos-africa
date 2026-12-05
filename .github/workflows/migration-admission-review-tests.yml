@@ -1,0 +1,18 @@
+name: Exact 0082 admission review tests
+on:
+  pull_request:
+    paths:
+      - 'ops/release/proposed-expansion-0082.mjs'
+      - 'test/proposed-expansion-0082.test.mjs'
+      - '.github/workflows/migration-admission-review-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify exact source inventory and fail-closed ledger rules
+        run: node --test test/proposed-expansion-0082.test.mjs
