@@ -1,4 +1,4 @@
-import { saleQuantityUnits, SALE_QUANTITY_SCALE } from "@tradeos/contracts";
+import { saleQuantityUnits, SALE_QUANTITY_SCALE, returnLineAmounts, type ReturnAmountBasis } from "@tradeos/contracts";
 import { Money, money, multiplyMoney } from "./money.js";
 
 export type SellableKind = "PRODUCT" | "SERVICE" | "PREPARED_PRODUCT";
@@ -14,6 +14,8 @@ export interface SaleLineSnapshot {
   unitTax: Money;
   unitCost: Money;
   lineCost?: Money;
+  /** Original recorded amounts and actual earlier reversal entries. */
+  returnAmountBasis?: ReturnAmountBasis;
   stockUnitId?: string;
   /** Historical stock units represented by one sale unit at the time of sale. */
   stockQuantityPerSaleUnit?: number;
@@ -100,8 +102,14 @@ export function planSaleReturn(saleLines: SaleLineSnapshot[], request: SaleRetur
 
     assertDisposition(line, requested.disposition);
 
-    const netRevenueReversal = multiplyMoney(line.unitNet, requested.quantity);
-    const taxReversal = multiplyMoney(line.unitTax, requested.quantity);
+    const amounts = returnLineAmounts({
+      quantity: line.quantitySold, quantityReturned: line.quantityPreviouslyReturned,
+      unitNetMinor: line.unitNet.minor, unitTaxMinor: line.unitTax.minor,
+      ...(line.returnAmountBasis !== undefined ? { returnAmountBasis: line.returnAmountBasis } : {}),
+    }, requested.quantity);
+    if (!amounts) throw new SaleReturnError("Invalid or inconsistent return amount evidence");
+    const netRevenueReversal = money(line.unitNet.currency, amounts.netMinor);
+    const taxReversal = money(line.unitTax.currency, amounts.taxMinor);
     const returnedCost = line.lineCost
       ? money(line.lineCost.currency, allocatedCost(line.lineCost.minor, (priorUnits + requestedUnits) / SALE_QUANTITY_SCALE, line.quantitySold) - allocatedCost(line.lineCost.minor, line.quantityPreviouslyReturned, line.quantitySold))
       : multiplyMoney(line.unitCost, requested.quantity);

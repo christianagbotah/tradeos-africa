@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { returnLineAmounts, type ReturnAmountBasis } from "@tradeos/contracts";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { useWorkspace } from "../workspace/use-workspace";
 import { primarySellableUnit } from "../../../lib/catalog-read-model";
@@ -18,6 +19,8 @@ interface SaleDetailLine {
   itemKind: string;
   quantity: number;
   quantityReturnable: number;
+  quantityReturned?: number;
+  returnAmountBasis?: ReturnAmountBasis;
   saleUnitCode: string;
   unitNetMinor: number;
   unitTaxMinor: number;
@@ -152,15 +155,13 @@ export function ExchangeSheet({ saleId, onClose, onComplete }: ExchangeSheetProp
   const currency = data?.sale.currencyCode ?? session.currencyCode;
   const activeCatalog = catalog.filter((c) => c.active);
   const returnLine = data?.sale.lines.find((l) => l.id === returnLineId);
-  const returnUnit = returnLine && returnLine.quantity > 0
-    ? Math.round(returnLine.lineTotalMinor / returnLine.quantity)
-    : 0;
   const newItem = activeCatalog.find((c) => c.id === newItemId);
   const newUnit = newItem ? primarySellableUnit(newItem) : null;
   const newTotalMinor = newUnit ? (newUnit.defaultSalePriceMinor ?? 0) * newQty : 0;
   const effectiveReturnQty = returnLine ? Math.min(returnQty, returnLine.quantityReturnable) : 0;
-  const returnTotalMinor = returnLine ? returnUnit * effectiveReturnQty : 0;
-  const netMinor = newTotalMinor - returnTotalMinor;
+  const returnTotalMinor = returnLine ? returnLineAmounts(returnLine, effectiveReturnQty)?.refundMinor ?? null : null;
+  const amountsKnown = returnTotalMinor !== null && Number.isSafeInteger(newTotalMinor);
+  const netMinor = amountsKnown ? newTotalMinor - returnTotalMinor : 0;
   const customerPays = netMinor > 0;
   const refundDue = netMinor < 0;
 
@@ -175,6 +176,10 @@ export function ExchangeSheet({ saleId, onClose, onComplete }: ExchangeSheetProp
 
   const handleSubmit = async () => {
     if (!data || busy || !canWrite || !returnLine || !newItem || !newUnit) return;
+    if (!amountsKnown && pendingPostingRef.current?.targetId !== data.sale.id) {
+      setSubmitError("Exchange amounts are unavailable. Refresh the original sale.");
+      return;
+    }
     const finalReason = reason === "Other" ? customReason.trim() : reason;
     if (!finalReason) {
       setSubmitError("A reason is required.");
@@ -456,13 +461,13 @@ export function ExchangeSheet({ saleId, onClose, onComplete }: ExchangeSheetProp
               {/* Net-due summary — midnight hero with customer-pays / refund-due */}
               <div className="tos-exchange-net">
                 <span className="tos-exchange-net__label">
-                  {customerPays ? "Customer pays" : refundDue ? "Refund due to customer" : "Even exchange"}
+                  {!amountsKnown ? "Exchange amount unavailable" : customerPays ? "Customer pays" : refundDue ? "Refund due to customer" : "Even exchange"}
                 </span>
                 <span className={netCls}>
-                  <MoneyValue minor={Math.abs(netMinor)} currencyCode={currency} />
+                  <MoneyValue minor={amountsKnown ? Math.abs(netMinor) : null} currencyCode={currency} />
                 </span>
                 <span className="tos-exchange-net__hint">
-                  {customerPays
+                  {!amountsKnown ? "Refresh the original sale and check the replacement price." : customerPays
                     ? "The new item costs more than the returned goods. The customer pays the difference."
                     : refundDue
                       ? "The returned goods cost more than the new item. The customer receives a refund of the difference."
@@ -479,7 +484,7 @@ export function ExchangeSheet({ saleId, onClose, onComplete }: ExchangeSheetProp
         </div>
         <div className="tos-sheet__foot">
           <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant="primary" icon={<IconRefresh className="tos-btn__icon" />} onClick={handleSubmit} loading={busy} disabled={!canWrite || (!awaitingConfirmation && (!returnLine || !newItem))}>
+          <Button variant="primary" icon={<IconRefresh className="tos-btn__icon" />} onClick={handleSubmit} loading={busy} disabled={!canWrite || (!awaitingConfirmation && (!returnLine || !newItem || !amountsKnown || effectiveReturnQty <= 0))}>
             {canWrite ? (awaitingConfirmation ? "Check posting status" : "Post exchange") : "No permission"}
           </Button>
         </div>
