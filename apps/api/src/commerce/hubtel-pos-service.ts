@@ -232,8 +232,14 @@ export async function verifySaleHubtelCheckout(
        current.merchant_collection_account!==config.collectionAccount||
        current.credential_source!==config.credentialSource||
        current.merchant_credential_revision!==config.merchantCredentialRevision||
-       Number(current.expected_amount_minor)!==Number(payment.amount_minor)||
-       Number(payment.amount_minor)!==Number(sale.total_minor)||
+       current.sale_id!==sale.id||current.branch_id!==sale.branch_id||
+       verified.collectionAccount!==current.merchant_collection_account||
+       verified.currencyCode!==sale.currency_code||payment.currency_code!==sale.currency_code||
+       !Number.isSafeInteger(Number(current.expected_amount_minor))||
+       Number(current.expected_amount_minor)<=0||
+       verified.amountMinor!==Number(current.expected_amount_minor)||
+       current.expected_amount_minor!==payment.amount_minor||
+       payment.amount_minor!==sale.total_minor||
        payment.branch_id!==sale.branch_id||sale.currency_code!=="GHS"){
       posFail("Hubtel verification does not match the owning sale.",
         "HUBTEL_POS_PAYMENT_MISMATCH",409);

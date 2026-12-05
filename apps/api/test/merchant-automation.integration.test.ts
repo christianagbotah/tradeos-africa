@@ -154,6 +154,57 @@ describe("owner-approved merchant action automation", () => {
     expect(records.rows[0].n).toBe(1);
   });
 
+  it("reports a bounded 30-day proposal cohort and excludes manual or foreign tasks",async()=>{
+    const a=await onboard("effectiveness-a"),b=await onboard("effectiveness-b");
+    const empty=(await app.inject({method:"GET",url:url(a),headers:a.headers})).json();
+    expect(empty.effectiveness).toMatchObject({windowDays:30,proposals:0,automatedTasksCreated:0,completionRate:null,medianCompletionHours:null});
+    await configure(a,true);await addAlert(a);
+    const first=(await propose(a)).json().pending[0];
+    expect((await decide(a,first.id,"APPROVE")).statusCode).toBe(200);
+    const task=(await pool.query("SELECT id FROM business_action_items WHERE source_automation_run_id=$1",[first.id])).rows[0].id;
+    const taskRevision=(await pool.query("SELECT updated_at FROM business_action_items WHERE id=$1",[task])).rows[0].updated_at.toISOString();
+    const completed=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:taskRevision,reviewOutcome:"USEFUL"}});
+    expect(completed.statusCode).toBe(200);
+    await addAlert(a);const manual=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+qs(a),headers:a.headers});
+    expect(manual.json().createdCount).toBe(1);
+    await addAlert(a);const rejected=(await propose(a)).json().pending[0];
+    expect((await decide(a,rejected.id,"REJECT")).statusCode).toBe(200);
+    await addAlert(a);const old=(await propose(a)).json().pending[0];
+    await pool.query("UPDATE business_automation_runs SET created_at=now()-interval '31 days' WHERE id=$1",[old.id]);
+    await configure(b,true);await addAlert(b);const foreign=(await propose(b)).json().pending[0];
+    expect((await decide(b,foreign.id,"APPROVE")).statusCode).toBe(200);
+    const result=await app.inject({method:"GET",url:url(a),headers:a.headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().effectiveness).toMatchObject({windowDays:30,proposals:2,approved:1,rejected:1,pending:0,canceled:0,other:0,automatedTasksCreated:1,automatedTasksCompleted:1,automatedTasksOpen:0,manualTasksCreated:1,completionRate:1});
+    expect(result.json().effectiveness.medianCompletionHours).toBeGreaterThanOrEqual(0);
+    expect(result.json().effectiveness.reviewFeedback).toEqual({useful:1,notUseful:0,unsure:0,unrated:0});
+    const reopen=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"OPEN",expectedState:"DONE",expectedUpdatedAt:completed.json().updatedAt}});
+    expect(reopen.statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:url(a),headers:a.headers})).json().effectiveness.reviewFeedback).toEqual({useful:0,notUseful:0,unsure:0,unrated:0});
+    const again=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+task+qs(a),headers:a.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:reopen.json().updatedAt}});
+    expect(again.statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:url(a),headers:a.headers})).json().effectiveness.reviewFeedback).toEqual({useful:0,notUseful:0,unsure:0,unrated:1});
+    expect((await app.inject({method:"GET",url:url(b),headers:b.headers})).json().effectiveness).toMatchObject({proposals:1,automatedTasksCreated:1,automatedTasksCompleted:0,completionRate:0,manualTasksCreated:0});
+  });
+  it("serializes concurrent policy changes and approvals without a deadlock",async()=>{
+    const owner=await onboard("policy-race");await configure(owner,true);await addAlert(owner);
+    const proposal=(await propose(owner)).json().pending[0];
+    const [changed,decision]=await Promise.all([configure(owner,false,"HIGH",1),decide(owner,proposal.id,"APPROVE")]);
+    expect(changed.statusCode).toBe(200);expect([200,409]).toContain(decision.statusCode);
+    const view=(await app.inject({method:"GET",url:url(owner),headers:owner.headers})).json();
+    expect(view.policy.enabled).toBe(false);expect(view.pending).toHaveLength(0);
+    const tasks=await pool.query("SELECT count(*)::int AS n FROM business_action_items WHERE business_id=$1",[owner.businessId]);
+    expect(tasks.rows[0].n).toBe(decision.statusCode===200?1:0);
+  });
+  it("does not approve changed alert content under an older review",async()=>{
+    const owner=await onboard("content-change");await configure(owner,true);const alert=await addAlert(owner);
+    const proposal=(await propose(owner)).json().pending[0];
+    await pool.query("UPDATE business_attention_items SET summary='Changed after review' WHERE id=$1",[alert]);
+    const result=await decide(owner,proposal.id,"APPROVE");
+    expect(result.statusCode).toBe(409);expect(result.json().error).toBe("MERCHANT_SOURCE_CHANGED");
+    expect((await decide(owner,proposal.id,"REJECT")).statusCode).toBe(200);
+    expect((await pool.query("SELECT count(*)::int AS n FROM business_action_items WHERE business_id=$1",[owner.businessId])).rows[0].n).toBe(0);
+  });
   it("enforces ownership and branch isolation for settings and approvals", async () => {
     const a = await onboard("scope-a"), b = await onboard("scope-b");
     expect((await app.inject({ method: "GET", url: url(a), headers: b.headers })).statusCode).toBe(403);

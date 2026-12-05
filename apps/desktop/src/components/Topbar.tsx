@@ -25,6 +25,8 @@ export interface TopbarProps {
   demoMode: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
+  onWorkspace:()=>void;
+  workspaceDisabled:boolean;
 }
 
 export function Topbar({
@@ -38,7 +40,7 @@ export function Topbar({
   ready,
   demoMode,
   onSignIn,
-  onSignOut,
+  onSignOut,onWorkspace,workspaceDisabled,
 }: TopbarProps) {
   const initials = ready ? ready.user.displayName.split(/\s+/).slice(0, 2).map((s) => s.charAt(0).toUpperCase()).join("") : "OP";
   return (
@@ -65,7 +67,7 @@ export function Topbar({
       </div>
       <div
         className={`dsk-topbar__status ${online ? "" : "dsk-topbar__status--offline"}`}
-        title={online ? "Connected to TradeOS API" : "Offline — sales will queue and sync automatically"}
+        title={online ? "Network enabled; API availability is checked by each request" : "Offline — sales are queued; use Sync & review when connected"}
       >
         {online ? <IconWifi width={14} height={14} /> : <IconWifiOff width={14} height={14} />}
         <span>{online ? "Online" : "Offline"}</span>
@@ -76,7 +78,7 @@ export function Topbar({
         </span>
       ) : ready ? (
         <div style={{ display: "flex", alignItems: "center", gap: "var(--tos-space-2)" }}>
-          <button type="button" className="dsk-topbar__profile" aria-label="Operator profile" title={ready.business.name}>
+          <button type="button" className="dsk-topbar__profile" aria-label="Switch business or branch" title={ready.business.name+" — switch workspace"} onClick={onWorkspace} disabled={workspaceDisabled}>
             <span className="dsk-topbar__avatar" aria-hidden>
               {initials}
             </span>

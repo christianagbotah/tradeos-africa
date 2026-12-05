@@ -1,9 +1,8 @@
 import {
-  OfflineMutationQueue,
+  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,selectHeldDeviceReceiptIds,
   type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
-  type SyncTransport,
   type QueuedMutation,
 } from "@tradeos/client-core/sync-runtime";
 import {
@@ -17,6 +16,7 @@ import {
 } from "./api-client";
 import {
   buildSaleMutation,
+  cartStockError,
   projectSellableItems,
   type MobileCartLine,
   type MobileImmediatePaymentMethod,
@@ -34,8 +34,8 @@ import { MobilePersistence } from "./storage";
 
 type RuntimeApi = Pick<
   MobileApiClient,
-  "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "push" | "logout"
-> & SyncTransport;
+  "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "pushForWorkspace" | "lookupDeviceReceiptEvidence" | "logout"
+>&Partial<Pick<MobileApiClient,"getPosElectronicReadiness">>;
 
 export type MobileReadyState = {
   status: "READY";
@@ -61,6 +61,8 @@ export type MobileCommerceSnapshot = {
 export type MobileSaleCaptureResult = {
   clientMutationId: string;
   completedSaleId?:string;
+  pendingElectronicSale?:{saleId:string;totalMinor:number};
+  completedSaleTotalMinor?:number;
   outcome: "SYNCED" | "PENDING" | "NEEDS_REVIEW";
   queue: QueueState;
   errorCode?: string;
@@ -89,6 +91,8 @@ export class MobileRuntimeBusyError extends MobileRuntimeError {}
 export class MobileRuntime {
   readonly queue: OfflineMutationQueue;
   private current: MobileReadyState | null = null;
+  private actor(ready:Pick<MobileReadyState,"user"|"membership">){return {userId:ready.user.id,role:ready.membership.role,staffId:ready.membership.staffId};}
+  private enqueueForActor(ready:MobileReadyState,mutation:QueuedMutation){return this.queue.enqueue(stampNativeMutation(mutation,this.actor(ready)));}
   private workspaceSwitching=false;
   private activeFlushes=0;
   private saleBusy=false;
@@ -109,7 +113,13 @@ export class MobileRuntime {
     });
   }
 
-  async bootstrap(): Promise<MobileBootstrapState> {
+  private async sessionTransition<T>(action:()=>Promise<T>):Promise<T>{
+    if(this.workspaceSwitching||this.transactionBusy())throw new MobileRuntimeBusyError("Wait for the current transaction or synchronization to finish.");
+    this.workspaceSwitching=true;this.current=null;
+    try{return await action();}finally{this.workspaceSwitching=false;}
+  }
+  async bootstrap():Promise<MobileBootstrapState>{return this.sessionTransition(()=>this.bootstrapCore());}
+  private async bootstrapCore():Promise<MobileBootstrapState>{
     const session = await this.options.persistence.loadSession();
     if (!session) return this.signedOut();
 
@@ -133,7 +143,11 @@ export class MobileRuntime {
 
     const saved = await this.options.persistence.loadWorkspaceSelection();
     const membership = memberships.find((candidate) => candidate.businessId === saved?.businessId) ?? memberships[0]!;
+    const verifiedSession=await this.options.persistence.loadSession();
+    if(!verifiedSession)throw new SessionExpiredError();
     const context = await this.options.api.getBusinessContext(membership.businessId);
+    const currentSession=await this.options.persistence.loadSession();
+    if(!currentSession||currentSession.accessToken!==verifiedSession.accessToken||currentSession.refreshToken!==verifiedSession.refreshToken||context.business.id!==membership.businessId||context.business.status!=="ACTIVE"||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)throw new SessionExpiredError("Business membership or session changed. Refresh before continuing.");
     const activeBranches = context.branches.filter((branch) => branch.active);
     const branch = (saved?.businessId === membership.businessId
       ? activeBranches.find((candidate) => candidate.id === saved.branchId)
@@ -153,7 +167,7 @@ export class MobileRuntime {
       membership,
       business: context.business,
       branch,
-      queue: await this.queue.getState(membership.businessId),
+      queue: await this.queue.getState(membership.businessId,branch.id,this.actor({user:me.user,membership})),
     };
     this.current = ready;
     return ready;
@@ -162,8 +176,8 @@ export class MobileRuntime {
   /** Select only a currently authorized business and active visible branch.
    * Never mutate a queued transaction's tenant or branch.
    */
-  async getCurrentBusinessPendingCount():Promise<number>{
-    const ready=this.requireReady();return (await this.queue.getSnapshot()).pending.filter(m=>m.businessId===ready.business.id).length;
+  async getCurrentBranchPendingCount():Promise<number>{
+    const ready=this.requireReady();return (await this.queue.getSnapshot()).pending.filter(m=>m.businessId===ready.business.id&&m.branchId===ready.branch.id&&matchesNativeCaptureActor(m,this.actor(ready))).length;
   }
 
   async switchWorkspace(businessId:string,branchId:string):Promise<MobileReadyState>{
@@ -174,8 +188,8 @@ export class MobileRuntime {
     try{
     const session=await this.options.persistence.loadSession();
     if(!session)throw new SessionExpiredError();
-    const pendingHere=()=>this.queue.getSnapshot().then(q=>q.pending.some(m=>m.businessId===previous.business.id));
-    if(await pendingHere())throw new MobileRuntimeError("Sync pending transactions in your current business before switching.");
+    const pendingHere=()=>this.queue.getSnapshot().then(q=>q.pending.some(m=>m.businessId===previous.business.id&&m.branchId===previous.branch.id&&matchesNativeCaptureActor(m,this.actor(previous))));
+    if(await pendingHere())throw new MobileRuntimeError("Sync pending transactions in your current branch before switching.");
     const me=await this.options.api.getMe();
     if(me.user.id!==previous.user.id)throw new SessionExpiredError("Account changed. Sign in again.");
     const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
@@ -184,7 +198,7 @@ export class MobileRuntime {
     const branch=context.branches.find(b=>b.id===branchId&&b.active);
     if(context.business.id!==businessId||context.business.status!=="ACTIVE"||!branch||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)
       throw new MobileRuntimeError("The selected workspace is no longer available.");
-    const targetQueue=await this.queue.getState(businessId);
+    const targetQueue=await this.queue.getState(businessId,branchId,this.actor({user:me.user,membership}));
     const active=await this.options.persistence.loadSession();
     if(this.current!==previous||!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)
       throw new MobileRuntimeError("Session changed. Refresh before switching.");
@@ -195,9 +209,8 @@ export class MobileRuntime {
     }finally{this.workspaceSwitching=false;}
   }
 
-  async login(identifier: string, password: string): Promise<MobileBootstrapState> {
-    await this.options.api.login(identifier, password);
-    return this.bootstrap();
+  async login(identifier:string,password:string):Promise<MobileBootstrapState>{
+    return this.sessionTransition(async()=>{await this.options.api.login(identifier,password);return this.bootstrapCore();});
   }
 
   async loadCommerce(online: boolean): Promise<MobileCommerceSnapshot> {
@@ -243,6 +256,28 @@ export class MobileRuntime {
     if(this.saleBusy)throw new MobileRuntimeError("A sale is already being recorded.");
     this.saleBusy=true;
     try{
+    if(paymentMethod==="ELECTRONIC"){
+      if(!online||!this.options.api.getPosElectronicReadiness||ready.business.currencyCode!=="GHS")throw new MobileRuntimeError("Electronic collection needs an online verified provider.");
+      const readiness=await this.options.api.getPosElectronicReadiness(ready.user.id,ready.business.id,ready.business.currencyCode);
+      if(!readiness.enabled||readiness.provider!=="HUBTEL")throw new MobileRuntimeError("The selected provider is not enabled for live electronic collection. Use Cash or direct MoMo.");
+      if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+    }
+    // Online: re-read real stock immediately before queueing. Offline:
+    // block repeat sales of items with unresolved local sale evidence.
+    // The server still atomically checks stock under its catalog locks.
+    const stockError=cartStockError(cart);if(stockError)throw new MobileRuntimeError(stockError);
+    if(online&&cart.some(l=>l.trackStock)){
+      const [catalog,inventory]=await Promise.all([this.options.api.getCatalog(ready.business.id),this.options.api.getInventory(ready.business.id,ready.branch.id)]);
+      const fresh=projectSellableItems(catalog.items,inventory.items);
+      const error=cartStockError(cart,fresh);if(error)throw new MobileRuntimeError(error);
+      if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+    }
+    if(cart.some(l=>l.trackStock)){
+      const pending=await this.queue.getSnapshot();
+      const earlier=[...pending.pending,...pending.failed.map(f=>f.mutation)].filter(m=>m.businessId===ready.business.id&&m.branchId===ready.branch.id&&m.mutationType==="SALE_CREATE");
+      const ids=new Set(cart.filter(l=>l.trackStock).map(l=>l.itemId));
+      if(earlier.some(m=>{const lines=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;return !Array.isArray(lines)||lines.some(l=>!!l.itemId&&ids.has(l.itemId));}))throw new MobileRuntimeError("An earlier sale of this product is awaiting synchronization or review. Resolve it before selling more.");
+    }
     const clientMutationId = this.options.createMutationId();
     const mutation = buildSaleMutation({
       clientId: await this.options.persistence.getOrCreateDeviceKey(),
@@ -254,7 +289,7 @@ export class MobileRuntime {
       occurredAt: this.options.now(),
       cart,
     });
-    const enqueued = await this.queue.enqueue(mutation);
+    const enqueued = await this.enqueueForActor(ready,mutation);
     if (!enqueued) throw new MobileRuntimeError("This sale is already present in the offline queue.");
 
     if (online) {
@@ -267,7 +302,7 @@ export class MobileRuntime {
 
     const snapshot = await this.queue.getSnapshot();
     const failed = snapshot.failed.find((entry) => entry.mutation.clientMutationId === clientMutationId);
-    const queue = await this.queue.getState(ready.membership.businessId);
+    const queue = await this.queue.getState(ready.membership.businessId,ready.branch.id,this.actor(ready));
     if(this.sameReadyScope(this.current,ready))this.current = { ...this.current!, queue };
     if (failed) {
       return {
@@ -281,9 +316,11 @@ export class MobileRuntime {
     if (snapshot.pending.some((entry) => entry.clientMutationId === clientMutationId)) {
       return { clientMutationId, outcome: "PENDING", queue };
     }
-    const completedSaleId=this.queue.getCompletedSaleId(clientMutationId,ready.business.id,ready.branch.id);
+    const electronic=this.queue.getElectronicSale(clientMutationId,ready.business.id,ready.branch.id);
+    if(paymentMethod==="ELECTRONIC"&&electronic?.status==="AWAITING_PAYMENT")return {clientMutationId,outcome:"SYNCED",queue,pendingElectronicSale:{saleId:electronic.saleId,totalMinor:electronic.totalMinor}};
+    const completed=this.queue.getCompletedSale(clientMutationId,ready.business.id,ready.branch.id);
     return this.queue.hasAppliedAcknowledgement(clientMutationId,ready.business.id,ready.branch.id)
-      ?{clientMutationId,outcome:"SYNCED",queue,...(completedSaleId?{completedSaleId}:{})}
+      ?{clientMutationId,outcome:"SYNCED",queue,...(completed?{completedSaleId:completed.saleId,completedSaleTotalMinor:completed.totalMinor}:{})}
       :{clientMutationId,outcome:"NEEDS_REVIEW",queue,errorCode:"ACKNOWLEDGEMENT_UNVERIFIED",errorMessage:"Posting could not be verified. Check server history before recording another sale."};
     }finally{this.saleBusy=false;}
   }
@@ -328,7 +365,7 @@ export class MobileRuntime {
       branchId:ready.branch.id,mutationType:closed?"SHIFT_CLOSE_CREATE":"SHIFT_OPEN_CREATE",
       occurredAt:this.options.now(),payload,
     };
-    if(!await this.queue.enqueue(mutation))throw new MobileRuntimeError(
+    if(!await this.enqueueForActor(ready,mutation))throw new MobileRuntimeError(
       "This shift submission was already queued.");
     try {await this.flush(true);}
     catch { /* Durable pending mutation remains for retry at the same ID. */ }
@@ -363,12 +400,12 @@ export class MobileRuntime {
         businessId:ready.business.id,branchId:ready.branch.id,mutationType:"CUSTOMER_PAYMENT_CREATE",
         occurredAt:this.options.now(),payload:{customerId:input.customerId,amountMinor:input.amountMinor,method:input.method,moneyAccountId:input.moneyAccountId},
       };
-      if(!await this.queue.enqueue(mutation))throw new MobileRuntimeError("Receipt already queued.");
+      if(!await this.enqueueForActor(ready,mutation))throw new MobileRuntimeError("Receipt already queued.");
       try{await this.flush(true);}catch{/* Retain original ID and pending evidence. */}
       const state=await this.queue.getSnapshot();
       if(state.failed.some(row=>row.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
       if(state.pending.some(row=>row.clientMutationId===clientMutationId))return "PENDING";
-      return this.queue.hasAppliedAcknowledgement(clientMutationId,ready.business.id,ready.branch.id)?"SYNCED":"NEEDS_REVIEW";
+      return this.queue.getCompletedCustomerPayment(clientMutationId,ready.business.id,ready.branch.id)?"SYNCED":"NEEDS_REVIEW";
     }finally{this.customerReceiptBusy=false;}
   }
 
@@ -381,7 +418,7 @@ export class MobileRuntime {
       const existing=await this.queue.getSnapshot();
       if([...existing.pending,...existing.failed.map(x=>x.mutation)].some(x=>x.businessId===ready.business.id&&x.mutationType==="INVENTORY_ADJUSTMENT_CREATE"&&(x.payload as Partial<StockAdjustment>)?.itemId===input.itemId))throw new MobileRuntimeError("Resolve the previous adjustment in the sync queue first.");
       const clientMutationId=this.options.createMutationId();
-      if(!await this.queue.enqueue({clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:"INVENTORY_ADJUSTMENT_CREATE",occurredAt:this.options.now(),payload}))throw new MobileRuntimeError("Adjustment already queued.");
+      if(!await this.enqueueForActor(ready,{clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:"INVENTORY_ADJUSTMENT_CREATE",occurredAt:this.options.now(),payload}))throw new MobileRuntimeError("Adjustment already queued.");
       try{await this.flush(true);}catch{/* Preserve durable submission. */}
       const state=await this.queue.getSnapshot();
       if(state.failed.some(x=>x.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
@@ -398,7 +435,7 @@ export class MobileRuntime {
       const state=await this.queue.getSnapshot();
       if([...state.pending,...state.failed.map(x=>x.mutation)].some(x=>x.businessId===ready.business.id&&["PURCHASE_RECEIVE_CREATE","SUPPLIER_PAYMENT_CREATE","PURCHASE_RETURN_CREATE"].includes(x.mutationType)&&(x.payload as {supplierId?:string})?.supplierId===input.payload.supplierId))throw new MobileRuntimeError("Resolve the previous supplier transaction in the sync queue first.");
       const clientMutationId=this.options.createMutationId();
-      if(!await this.queue.enqueue({clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Transaction already queued.");
+      if(!await this.enqueueForActor(ready,{clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Transaction already queued.");
       try{await this.flush(true);}catch{/* Preserve the original durable submission. */}
       const result=await this.queue.getSnapshot();
       if(result.failed.some(x=>x.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
@@ -416,7 +453,7 @@ export class MobileRuntime {
       const state=await this.queue.getSnapshot();
       if([...state.pending,...state.failed.map(x=>x.mutation)].some(x=>x.businessId===ready.business.id&&["EXPENSE_CREATE","MONEY_TRANSFER_CREATE","MONEY_RECONCILIATION_CREATE","MONEY_RECONCILIATION_RESOLVE"].includes(x.mutationType)))throw new MobileRuntimeError("Reconcile the previous finance transaction in the sync queue before submitting another.");
       const clientMutationId=this.options.createMutationId();
-      if(!await this.queue.enqueue({clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Transaction already queued.");
+      if(!await this.enqueueForActor(ready,{clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Transaction already queued.");
       try{await this.flush(true);}catch{/* Preserve original submission. */}
       const result=await this.queue.getSnapshot();
       if(result.failed.some(x=>x.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
@@ -435,7 +472,7 @@ export class MobileRuntime {
       const state=await this.queue.getSnapshot();
       if([...state.pending,...state.failed.map(x=>x.mutation)].some(x=>x.businessId===ready.business.id&&["RETURN_CREATE","REFUND_CREATE","EXCHANGE_CREATE"].includes(x.mutationType)&&(x.payload as {originalSaleId?:string})?.originalSaleId===input.payload.originalSaleId))throw new MobileRuntimeError("An earlier return or exchange requires reconciliation in the local sync queue.");
       const clientMutationId=this.options.createMutationId();
-      if(!await this.queue.enqueue({clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Return already queued.");
+      if(!await this.enqueueForActor(ready,{clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Return already queued.");
       try{await this.flush(true);}catch{/* Retain the original durable submission. */}
       const after=await this.queue.getSnapshot();
       if(after.failed.some(x=>x.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
@@ -455,7 +492,7 @@ export class MobileRuntime {
       const state=await this.queue.getSnapshot();
       if([...state.pending,...state.failed.map(x=>x.mutation)].some(x=>x.businessId===ready.business.id&&x.branchId===ready.branch.id&&(closing||allowed.includes(x.mutationType))))throw new MobileRuntimeError("Resolve pending or rejected branch transactions before changing this interval.");
       const clientMutationId=this.options.createMutationId();
-      if(!await this.queue.enqueue({clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Operation already queued.");
+      if(!await this.enqueueForActor(ready,{clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:input.type,occurredAt:this.options.now(),payload:input.payload}))throw new MobileRuntimeError("Operation already queued.");
       try{await this.flush(true);}catch{/* Preserve original submission. */}
       const result=await this.queue.getSnapshot();
       if(result.failed.some(x=>x.mutation.clientMutationId===clientMutationId))return "NEEDS_REVIEW";
@@ -470,7 +507,12 @@ export class MobileRuntime {
     const activeBusinessId=ready?.membership.businessId??null;
     this.activeFlushes++;
     try{
-      const summary=await this.queue.flush({activeBusinessId,online,transport:this.options.api});
+      const summary=await this.queue.flush({activeBusinessId,...(ready?{activeBranchId:ready.branch.id,activeActor:this.actor(ready)}:{}),online,transport:{
+        push:request=>{
+          if(!ready||!this.sameReadyScope(this.current,ready))throw new SessionExpiredError();
+          return this.options.api.pushForWorkspace({userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id,role:ready.membership.role,staffId:ready.membership.staffId},request);
+        },
+      }});
       if(this.sameReadyScope(this.current,ready))this.current={...this.current!,queue:{pending:summary.pending,blocked:summary.blocked,failed:summary.failed}};
       return summary;
     }finally{this.activeFlushes--;}
@@ -489,8 +531,21 @@ export class MobileRuntime {
       queue.pending.length===0&&queue.failed.length===0;
   }
 
+  async getHeldReceiptEvidence(){
+    const ready=this.requireReady();
+    if(!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role))throw Error("An authorized supervisor is required.");
+    const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
+    const snapshot=await this.queue.getSnapshot();
+    const scope={businessId:ready.business.id,branchId:ready.branch.id,deviceKey,actor:this.actor(ready)};
+    const selected=selectHeldDeviceReceiptIds(snapshot,scope);
+    if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    const evidence=selected.ids.length?await this.options.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids):null;
+    if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[]};
+  }
+
   async getQueueState(): Promise<QueueState> {
-    return this.queue.getState(this.current?.membership.businessId ?? null);
+    return this.queue.getState(this.current?.membership.businessId ?? null,this.current?.branch.id,this.current?this.actor(this.current):undefined);
   }
 
   async logout(): Promise<void> {

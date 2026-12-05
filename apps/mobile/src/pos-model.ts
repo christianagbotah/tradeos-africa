@@ -1,7 +1,8 @@
+import { matchesCatalogSearch, verifiedSellableStock } from "@tradeos/contracts";
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
 import type { MobileCatalogItem, MobileInventoryItem } from "./api-client";
 
-export type MobileImmediatePaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER";
+export type MobileImmediatePaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER" | "ELECTRONIC";
 
 export type MobileSellableItem = {
   key: string;
@@ -15,6 +16,7 @@ export type MobileSellableItem = {
   trackStock: boolean;
   stockUnitCode: string | null;
   availableStock: number | null;
+  stockPerSaleUnit?:number|null;
 };
 
 export type MobileCartLine = MobileSellableItem & { quantity: number };
@@ -30,7 +32,14 @@ export type MobileSaleMutationInput = {
   cart: readonly MobileCartLine[];
 };
 
-const immediatePayments = new Set<MobileImmediatePaymentMethod>(["CASH", "MOMO", "CARD", "BANK", "OTHER"]);
+const immediatePayments = new Set<MobileImmediatePaymentMethod>(["CASH", "MOMO", "CARD", "BANK", "OTHER","ELECTRONIC"]);
+
+/** Inventory availability is a last-known stock-unit hint, not a stock
+ * reservation or an authorization to post a sale. Old API responses without
+ * reservation fields remain compatible; incomplete evidence is unknown. */
+export function lastKnownSellableStock(row:MobileInventoryItem|undefined,stockUnit:string|null):number|null{
+ return verifiedSellableStock(row, stockUnit);
+}
 
 export function projectSellableItems(catalog: readonly MobileCatalogItem[], inventory: readonly MobileInventoryItem[]): MobileSellableItem[] {
   const inventoryByItem = new Map(inventory.map((item) => [item.id, item]));
@@ -47,52 +56,81 @@ export function projectSellableItems(catalog: readonly MobileCatalogItem[], inve
       priceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
-      availableStock: item.trackStock ? inventoryByItem.get(item.id)?.available ?? null : null,
+      stockPerSaleUnit: item.trackStock ? stockFactor(item,unit.code) : null,
+      availableStock: item.trackStock ? lastKnownSellableStock(inventoryByItem.get(item.id),item.stockUnitCode) : null,
     })));
 }
 
 // Match words across the item and its selling unit, not just within one field.
 // Keep the original item/unit identity and price intact; searching never
 // modifies the cart or automatically chooses a substitute.
-function normalizeSearch(value: string): string {
-  return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-}
-function compactSku(value: string): string {
-  return value.replace(/[\s._/-]+/g, "");
-}
 export function filterSellableItems(items: readonly MobileSellableItem[], query: string): MobileSellableItem[] {
-  const normalized = normalizeSearch(query);
-  if (!normalized) return [...items];
-  const terms = normalized.split(/\s+/);
-  return items.filter((item) => {
-    const fields = [item.name, item.sku ?? "", item.unitLabel, item.unitCode].map(normalizeSearch);
-    const sku = compactSku(fields[1] ?? "");
-    return terms.every(term => {
-      const code = compactSku(term);
-      return fields.some(value => value.includes(term)) ||
-        (code.length >= 2 && sku.includes(code));
-    });
-  });
+  return items.filter(item => matchesCatalogSearch(item, query));
 }
 
-/** Presentation guard only. Preserve Quick Serve's existing known-stock check;
- * Standard POS continues to defer inventory policy to authoritative sale processing. */
+/** Resolve product-specific selling-unit conversion, including reciprocal paths. */
+function stockFactor(item:MobileCatalogItem,from:string):number|null{
+ const to=item.stockUnitCode;if(!to)return null;
+ const graph=new Map<string,Array<{unit:string;factor:number}>>();
+ for(const r of item.conversions){
+  if(!Number.isFinite(r.factor)||r.factor<=0)return null;
+  for(const [a,b,f] of [[r.fromUnitCode,r.toUnitCode,r.factor],[r.toUnitCode,r.fromUnitCode,1/r.factor]] as const){
+   const edges=graph.get(a)??[];edges.push({unit:b,factor:f});graph.set(a,edges);
+  }
+ }
+ const known=new Map([[from,1]]),queue=[from];
+ while(queue.length){
+  const unit=queue.shift()!,factor=known.get(unit)!;
+  for(const edge of graph.get(unit)??[]){
+   const f=factor*edge.factor,prior=known.get(edge.unit);
+   if(!Number.isFinite(f)||f<=0)return null;
+   if(prior!==undefined){if(Math.abs(prior-f)>1e-9*Math.max(prior,f))return null;continue;}
+   known.set(edge.unit,f);queue.push(edge.unit);
+  }
+ }
+ return known.get(to)??null;
+}
+function factorFor(item:MobileSellableItem):number|null{
+ if(!item.stockUnitCode)return null;
+ const f=item.stockPerSaleUnit===undefined&&item.unitCode===item.stockUnitCode?1:item.stockPerSaleUnit;
+ return typeof f==="number"&&Number.isFinite(f)&&f>0?f:null;
+}
+/** All quantities for an item share one stock pool, even when selling different units.
+ * Missing tracked-stock evidence fails closed; non-stock services remain sellable. */
+export function cartStockError(cart:readonly MobileCartLine[],fresh?:readonly MobileSellableItem[]):string|null{
+ const demand=new Map<string,{used:number;available:number;name:string;unit:string}>();
+ for(const l of cart){
+  const item=fresh?fresh.find(x=>x.key===l.key&&x.itemId===l.itemId&&x.unitCode===l.unitCode):l;
+  if(!item)return l.name+" is no longer available for sale. Refresh the catalog.";
+  if(!item.trackStock)continue;
+  const f=factorFor(item),a=item.availableStock;
+  if(f===null||a===null||!Number.isFinite(a))return item.name+": stock cannot be verified. Refresh stock before selling.";
+  const used=l.quantity*f;
+  if(!Number.isFinite(used)||used<=0)return item.name+": invalid stock quantity.";
+  const old=demand.get(item.itemId),available=Math.min(old?.available??a,a),total=(old?.used??0)+used;
+  if(total>available+1e-9||available<=0)return item.name+": only "+Math.max(0,available)+" "+item.stockUnitCode+" available. Reduce the quantity.";
+  demand.set(item.itemId,{used:total,available,name:item.name,unit:item.stockUnitCode!});
+ }
+ return null;
+}
+function requireStock(cart:readonly MobileCartLine[]){const error=cartStockError(cart);if(error)throw new Error(error);}
+/** Standard and Quick Serve both prevent adding unavailable stock. */
 export function canAddPosItem(item: MobileSellableItem, canSell: boolean, checkoutBusy: boolean, quickServe: boolean): boolean {
-  return canSell && !checkoutBusy && !(quickServe && item.trackStock &&
-    item.availableStock !== null && item.availableStock <= 0);
+  return canSell && !checkoutBusy && cartStockError([{...item,quantity:1}])===null;
 }
 
 export function addCartItem(cart: readonly MobileCartLine[], item: MobileSellableItem): MobileCartLine[] {
   assertSellable(item);
   const existing = cart.find((line) => line.key === item.key);
-  if (!existing) return [...cart, { ...item, quantity: 1 }];
-  return cart.map((line) => line.key === item.key ? { ...line, ...item, quantity: line.quantity + 1 } : line);
+  const next=existing?cart.map(line=>line.key===item.key?{...line,...item,quantity:line.quantity+1}:line):[...cart,{...item,quantity:1}];
+  requireStock(next);return next;
 }
 
 export function setCartQuantity(cart: readonly MobileCartLine[], key: string, quantity: number): MobileCartLine[] {
   assertQuantity(quantity);
   if (!cart.some((line) => line.key === key)) throw new Error("Cart line was not found.");
-  return cart.map((line) => line.key === key ? { ...line, quantity } : line);
+  const next=cart.map(line=>line.key===key?{...line,quantity}:line);
+  const old=cart.find(l=>l.key===key)!;if(quantity>old.quantity)requireStock(next);return next;
 }
 
 export function removeCartLine(cart: readonly MobileCartLine[], key: string): MobileCartLine[] {
@@ -103,11 +141,17 @@ export function displayCartTotalMinor(cart: readonly MobileCartLine[]): number {
   return cart.reduce((sum, line) => sum + Math.round(line.priceMinor * line.quantity), 0);
 }
 
+/** Cached prices are review expectations, never authority to set server prices.
+ * Reject invalid or overflowing cart previews before creating a mutation. */
+export function validMobileCartPreview(cart:readonly MobileCartLine[]):boolean{
+ return cart.length>0&&cart.every(l=>Number.isSafeInteger(l.priceMinor)&&l.priceMinor>=0&&Number.isFinite(l.quantity)&&l.quantity>0&&Number.isSafeInteger(Math.round(l.priceMinor*l.quantity)))&&Number.isSafeInteger(displayCartTotalMinor(cart));
+}
 export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutation & {
   payload: {
     currencyCode: string;
-    paymentMethod: MobileImmediatePaymentMethod;
-    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number }>;
+    paymentMethod: Exclude<MobileImmediatePaymentMethod,"ELECTRONIC">;
+    paymentProvider?:"HUBTEL";
+    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number;expectedUnitPriceMinor:number }>;
   };
 } {
   if (input.cart.length === 0) throw new Error("Add at least one item before charging.");
@@ -118,6 +162,8 @@ export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutatio
     if (!line.itemId.trim() || !line.unitCode.trim()) throw new Error("Every sale line needs an item and sale unit.");
   }
 
+  requireStock(input.cart);
+  if(!validMobileCartPreview(input.cart))throw new Error("Review item prices and quantities before recording the sale.");
   return {
     clientId: input.clientId,
     clientMutationId: input.clientMutationId,
@@ -127,11 +173,13 @@ export function buildSaleMutation(input: MobileSaleMutationInput): QueuedMutatio
     occurredAt: input.occurredAt,
     payload: {
       currencyCode: input.currencyCode.toUpperCase(),
-      paymentMethod: input.paymentMethod,
+      paymentMethod: input.paymentMethod==="ELECTRONIC"?"MOMO":input.paymentMethod,
+      ...(input.paymentMethod==="ELECTRONIC"?{paymentProvider:"HUBTEL" as const}:{}),
       lines: input.cart.map((line) => ({
         itemId: line.itemId,
         saleUnitCode: line.unitCode,
         quantity: line.quantity,
+        expectedUnitPriceMinor:line.priceMinor,
       })),
     },
   };

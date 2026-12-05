@@ -370,3 +370,40 @@ describe("purchase order cancellation propagates to supplier email outbox",()=>{
     expect(await count(m,"supplier_document_delivery_attempts")).toBe(0);
   });
 });
+
+describe("supplier delivery exact-attempt acknowledgement",()=>{
+  it("preserves a recovered attempt and later authorized send when an old SMTP worker returns",async()=>{
+    const m=await merchant("late-smtp");await issue(m);enableTestSender();
+    const created=await prepare(m);const did=created.json().delivery.id as string;
+    expect(created.statusCode).toBe(201);
+    expect((await action(m,did,"authorize",{recipientEmail:"supplier@example.com",recipientConfirmed:true,consentConfirmed:true})).statusCode).toBe(200);
+    const old=await processSupplierDeliveryOnce(pool,async(job)=>{
+      expect(job.attempt_count).toBe(1);
+      await pool.query("UPDATE supplier_document_deliveries SET last_attempt_at=now()-interval '6 minutes' WHERE business_id=$1 AND id=$2",[m.businessId,did]);
+      expect(await processSupplierDeliveryOnce(pool,async()=>{throw new Error("Stale attempt must not resend");})).toBe("EMPTY");
+      expect((await history(m)).json().deliveries[0].status).toBe("REVIEW_REQUIRED");
+      expect((await action(m,did,"retry",{confirmedNoDelivery:true})).statusCode).toBe(200);
+      expect(await processSupplierDeliveryOnce(pool,async(newJob)=>{
+        expect(newJob.attempt_count).toBe(2);
+        return {messageId:"new-accepted",accepted:true};
+      })).toBe("ACCEPTED");
+      return {messageId:"late-old-accepted",accepted:true};
+    });
+    expect(old).toBe("REVIEW_REQUIRED");
+    expect((await history(m)).json().deliveries[0]).toMatchObject({status:"ACCEPTED",attemptCount:2,providerMessageId:"new-accepted",deliveryConfirmed:false});
+    const attempts=await pool.query("SELECT attempt_number,status,provider_message_id FROM supplier_document_delivery_attempts WHERE business_id=$1 AND delivery_id=$2 ORDER BY attempt_number",[m.businessId,did]);
+    expect(attempts.rows).toEqual([{attempt_number:1,status:"REVIEW_REQUIRED",provider_message_id:null},{attempt_number:2,status:"ACCEPTED",provider_message_id:"new-accepted"}]);
+    const audit=await pool.query("SELECT event_type,payload FROM audit_events WHERE business_id=$1 AND entity_id=$2 AND event_type IN ('SUPPLIER_DOCUMENT_EMAIL_ACCEPTED','SUPPLIER_DOCUMENT_LATE_SMTP_OUTCOME') ORDER BY event_type",[m.businessId,did]);
+    expect(audit.rows).toHaveLength(2);
+    expect(audit.rows.find(x=>x.event_type==="SUPPLIER_DOCUMENT_LATE_SMTP_OUTCOME")?.payload).toMatchObject({attempt:1,observedAcceptance:true,currentAttempt:2});
+    expect(await count(m,"cashbook_entries")).toBe(0);
+    expect(await count(m,"inventory_movements")).toBe(0);
+  });
+  it("does not accept a provider response without a message reference",async()=>{
+    const m=await merchant("missing-smtp-id");await issue(m);enableTestSender();
+    const d=await prepare(m);
+    expect((await action(m,d.json().delivery.id,"authorize",{recipientEmail:"supplier@example.com",recipientConfirmed:true,consentConfirmed:true})).statusCode).toBe(200);
+    expect(await processSupplierDeliveryOnce(pool,async()=>({messageId:"",accepted:true}))).toBe("REVIEW_REQUIRED");
+    expect((await history(m)).json().deliveries[0]).toMatchObject({status:"REVIEW_REQUIRED",lastErrorCode:"SMTP_ACKNOWLEDGEMENT_MISSING",deliveryConfirmed:false});
+  });
+});

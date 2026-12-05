@@ -14,6 +14,7 @@ const contractsSrc = fileURLToPath(
 export default defineConfig({
   resolve: {
     alias: [
+      { find: "@tradeos/client-core/session-fence", replacement: fileURLToPath(new URL("../../packages/client-core/src/session-fence.ts", import.meta.url)) },
       { find: "@tradeos/client-core/sync-runtime", replacement: clientCoreSyncRuntime },
       { find: /^@tradeos\/client-core$/, replacement: clientCoreSrc },
       { find: /^@tradeos\/contracts$/, replacement: contractsSrc },
@@ -23,10 +24,6 @@ export default defineConfig({
     environment: "node",
     include: ["src/**/*.test.ts"],
     globals: false,
-    // Tests that need window/localStorage use happy-dom
-    environmentMatchGlobs: [
-      ["src/lib/native-session.test.ts", "happy-dom"],
-      ["src/lib/api-endpoint.test.ts", "happy-dom"],
-    ],
+    // DOM-dependent tests declare their own environment (Vitest 4).
   },
 });

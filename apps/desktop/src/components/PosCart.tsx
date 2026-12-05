@@ -7,6 +7,7 @@
  * hints are visible in the footer. Empty state when no lines.
  */
 import type { DesktopCartLine } from "../lib/types.js";
+import {desktopCartPreview} from "../lib/desktop-price-review.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { IconSell, IconTrash, IconUser, IconMinus, IconPlus, IconKeyboard } from "./icons.js";
 
@@ -21,6 +22,7 @@ export interface PosCartProps {
   onCharge: () => void;
   taxRate: number;
   pendingSale: boolean;
+  currencyCode?:string;
 }
 
 export function PosCart({
@@ -33,11 +35,12 @@ export function PosCart({
   onClear,
   onCharge,
   taxRate,
-  pendingSale,
+  pendingSale,currencyCode="GHS",
 }: PosCartProps) {
-  const subtotalMinor = lines.reduce((sum, l) => sum + l.displayPriceMinor * l.quantity, 0);
+  const subtotalMinor = desktopCartPreview(lines)??NaN;
   const taxMinor = Math.round(subtotalMinor * taxRate);
   const totalMinor = subtotalMinor + taxMinor;
+  const money=(n:number)=>Number.isSafeInteger(n)?fmtMoneyMinor(n,currencyCode):"—";
   const count = lines.reduce((n, l) => n + l.quantity, 0);
 
   return (
@@ -77,7 +80,7 @@ export function PosCart({
               <div>
                 <div className="dsk-cartline__name">{line.displayName}</div>
                 <div className="dsk-cartline__unit">
-                  {line.displaySku ?? line.itemId} · {fmtMoneyMinor(line.displayPriceMinor)} / {line.displayUnitLabel}
+                  {line.displaySku ?? line.itemId} · {money(line.displayPriceMinor)} / {line.displayUnitLabel}
                 </div>
                 <div className="dsk-cartline__qty">
                   <button
@@ -101,7 +104,7 @@ export function PosCart({
                 </div>
               </div>
               <div className="dsk-cartline__right">
-                <span className="dsk-cartline__total tnum">{fmtMoneyMinor(line.displayPriceMinor * line.quantity)}</span>
+                <span className="dsk-cartline__total tnum">{money(Math.round(line.displayPriceMinor * line.quantity))}</span>
                 <button
                   type="button"
                   className="dsk-cartline__remove"
@@ -118,15 +121,15 @@ export function PosCart({
       <div className="dsk-cart__totals">
         <div className="dsk-cart__total-row">
           <span>Subtotal (preview)</span>
-          <span className="dsk-cart__total-val tnum">{fmtMoneyMinor(subtotalMinor)}</span>
+          <span className="dsk-cart__total-val tnum">{money(subtotalMinor)}</span>
         </div>
         <div className="dsk-cart__total-row">
           <span>Tax estimate ({Math.round(taxRate * 100)}%)</span>
-          <span className="dsk-cart__total-val tnum">{fmtMoneyMinor(taxMinor)}</span>
+          <span className="dsk-cart__total-val tnum">{money(taxMinor)}</span>
         </div>
         <div className="dsk-cart__total-row dsk-cart__total-row--grand">
-          <span>Total (server-authoritative)</span>
-          <span className="dsk-cart__total-val tnum">{fmtMoneyMinor(totalMinor)}</span>
+          <span>Total (preview)</span>
+          <span className="dsk-cart__total-val tnum">{money(totalMinor)}</span>
         </div>
         {pendingSale ? (
           <div className="dsk-cart__total-row" style={{ color: "var(--tos-warning)" }}>
@@ -140,9 +143,9 @@ export function PosCart({
           type="button"
           className="dsk-btn dsk-btn--gold dsk-btn--lg dsk-btn--block"
           onClick={onCharge}
-          disabled={lines.length === 0}
+          disabled={lines.length === 0||!Number.isSafeInteger(totalMinor)}
         >
-          Charge {fmtMoneyMinor(totalMinor)}
+          Charge {money(totalMinor)}
         </button>
         <div className="dsk-cart__shortcuts" aria-hidden>
           <span className="dsk-cart__shortcut">

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { formatMoney } from "@tradeos/contracts";
+import { formatMoney,purchaseOrderInsight } from "@tradeos/contracts";
 import { useWorkspace } from "../../../components/workspace/use-workspace";
 import { useApiFetch } from "../../../../lib/use-api-fetch";
 import { PurchaseReceiptBuilder } from "../../../components/purchases/purchase-receipt-builder";
@@ -62,6 +62,8 @@ export default function SupplierPurchaseOrderPreview(){
   if(error||!order)return <main className={styles.failure} role="alert">
     {error||"Purchase order is unavailable."}</main>;
   const money=(minor:number)=>formatMoney(minor,order.currencyCode);
+  const showInsight=queue.online&&session?.businessId===order.businessId&&session?.branchId===order.branchId&&session?.currencyCode===order.currencyCode&&order.id===params.orderId&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(role);
+  const insight=showInsight?purchaseOrderInsight(order):null;
   return <main className={styles.wrapper}>
     <div className={styles.actions}>
       <Link href="/purchase-orders">Back to purchase orders</Link>
@@ -166,6 +168,7 @@ export default function SupplierPurchaseOrderPreview(){
         <p>{order.orderNumber} · {order.businessName}</p>
       </footer>
     </article>
+    {showInsight?<section className={styles.fulfillment} aria-label="Receiving insight"><div><h2>Receiving insight</h2>{insight?<><p>{insight.completeLines} of {insight.totalLines} lines fully received · {insight.outstandingLines} outstanding</p><p>Posted delivery cost: {money(insight.actualMinor)}</p><p>Ordered cost for received goods: {money(insight.orderedEquivalentMinor)}</p><p>{insight.varianceMinor>0?"Above ordered cost":insight.varianceMinor<0?"Below ordered cost":"No cost difference"}: {money(Math.abs(insight.varianceMinor))}</p><small>{insight.receiptCount} posted receipts. Not a supplier balance or payment instruction.</small></>:<p>Receiving insight unavailable. Refresh the order.</p>}</div></section>:null}
     {order.status==="ISSUED" &&
       ["OWNER","ADMIN","MANAGER","ACCOUNTANT","INVENTORY"].includes(role) ?
       <SupplierDocumentDelivery

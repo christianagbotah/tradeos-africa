@@ -10,6 +10,10 @@ import { formatRelativeTime } from "../lib/format";
 export type DashboardScreenProps = {
   snapshot: MobileAppSnapshot;
   marketplaceAlert?:React.ReactNode;
+  briefing?:React.ReactNode;
+  tasks?:React.ReactNode;
+  syncReview?:React.ReactNode;
+  automation?:React.ReactNode;
   onGoToSell: () => void;
   onGoToSales: () => void;
   onGoToMore: () => void;
@@ -18,7 +22,7 @@ export type DashboardScreenProps = {
 };
 
 export function DashboardScreen({
-  snapshot, marketplaceAlert, onGoToSell, onGoToSales, onGoToMore, onSync, onRefreshCatalog,
+  snapshot, marketplaceAlert, briefing, tasks, automation, syncReview, onGoToSell, onGoToSales, onGoToMore, onSync, onRefreshCatalog,
 }: DashboardScreenProps) {
   if (snapshot.bootstrap?.status !== "READY") return null;
   const ready = snapshot.bootstrap;
@@ -52,6 +56,10 @@ export function DashboardScreen({
       {commerce?.warning ? <Banner tone="warning" message={commerce.warning} title="Catalog notice" /> : null}
 
       {marketplaceAlert}
+      {briefing}
+      {syncReview}
+      {tasks}
+      {automation}
       <Text accessibilityRole="header" style={styles.sectionLabel}>Catalog overview</Text>
       <View style={styles.statGrid}>
         <StatCard style={styles.statTile} label="Sellable items"

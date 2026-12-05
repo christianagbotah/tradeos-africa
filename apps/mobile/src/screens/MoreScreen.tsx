@@ -24,6 +24,7 @@ export type MoreScreenProps = {
   onGoToWorkspaceSwitch:()=>void;
   onGoToProviders:()=>void;
   onGoToBusinessAdmin:()=>void;
+  onGoToBilling?:()=>void;
   onGoToReports:()=>void;
   onGoToOperations:()=>void;
   onGoToFinance:()=>void;
@@ -43,7 +44,7 @@ export function MoreScreen({
   onRefreshCatalog,
   onGoToNotifications,
   onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryOrders,onGoToDeliveryRoster,
-  onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToProviders,onGoToWorkspaceSwitch,
+  onGoToCatalog,onGoToInventory,onGoToDocuments,onGoToSuppliers,onGoToPurchaseOrders,onGoToFinance,onGoToOperations,onGoToReports,onGoToBusinessAdmin,onGoToBilling,onGoToProviders,onGoToWorkspaceSwitch,
   onLogout,
 }: MoreScreenProps) {
   if (snapshot.bootstrap?.status !== "READY") return null;
@@ -107,6 +108,7 @@ export function MoreScreen({
       <Text accessibilityRole="header" style={styles.groupTitle}>Business settings</Text>
       <Card padding="none" variant="flat">
         <MenuRow icon="shield" label="Business administration" accessibilityLabel="Open business administration" onPress={onGoToBusinessAdmin} first />
+        {onGoToBilling&&["OWNER","ADMIN","ACCOUNTANT"].includes(ready.membership.role)?<MenuRow icon="currency" label="Subscription & billing" accessibilityLabel="Open subscription billing" onPress={onGoToBilling}/>:null}
         {["OWNER","ADMIN"].includes(ready.membership.role)?<MenuRow icon="currency" label="Payment & SMS integrations" accessibilityLabel="Open payment and SMS settings" onPress={onGoToProviders}/>:null}
       </Card>
       <Card padding="default" style={styles.section}>
@@ -119,7 +121,7 @@ export function MoreScreen({
             tone={queue.pending > 0 ? "warning" : "neutral"}
           />
           <StatCard
-            label="Other business"
+            label="Held for review"
             value={String(queue.blocked)}
             tone="info"
           />
@@ -178,7 +180,7 @@ export function MoreScreen({
       {["OWNER", "ADMIN", "MANAGER", "ACCOUNTANT"].includes(ready.membership.role) ? (
         <Card padding="default" style={styles.section}>
           <Text style={styles.kicker}>Business intelligence</Text>
-          <Text style={styles.sectionTitle}>Notifications and approvals</Text>
+          <Text style={styles.sectionTitle}>Business Pulse</Text>
           <Text style={styles.sectionCopy}>
             Check recorded business alerts and pending reviews for this branch. Read confirmations
             synchronize with your TradeOS web dashboard.
@@ -189,7 +191,7 @@ export function MoreScreen({
           </Button>
           <Button variant="secondary" fullWidth accessibilityLabel="Open business notifications"
             onPress={onGoToNotifications}>
-            Open notifications
+            Open Business Pulse
           </Button>
         </Card>
       ) : null}

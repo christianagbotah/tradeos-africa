@@ -24,6 +24,7 @@ describe("Hubtel refund safety",()=>{
     const fetchImpl=vi.fn(async(url:string,init:RequestInit)=>{
       expect(url).toBe("https://refund-api.hubtel.com/refund/11684/order/"+original.orderId);
       expect(init.method).toBe("POST");
+      expect(init?.redirect).toBe("error");
       expect(JSON.parse(String(init.body))).toEqual({callbackUrl:original.callbackUrl});
       expect((init.headers as Record<string,string>).authorization).toBe(
         "Basic "+Buffer.from(config.apiId+":"+config.apiKey).toString("base64"));

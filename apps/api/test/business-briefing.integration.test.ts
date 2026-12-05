@@ -1,3 +1,4 @@
+import { validBriefing } from "@tradeos/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
@@ -66,6 +67,12 @@ describe("tenant business briefing", () => {
       signals: [],
     });
     expect(briefing.currencyCode).toBe("GHS");
+    expect(validBriefing(briefing, owner.businessId, owner.branchId, "GHS", "today")).toBe(true);
+    for (const range of ["week", "month"] as const) {
+      const report = await app.inject({ method: "GET", url: route(owner.businessId, owner.branchId, range), headers: owner.headers });
+      expect(report.statusCode).toBe(200);
+      expect(validBriefing(report.json(), owner.businessId, owner.branchId, "GHS", range)).toBe(true);
+    }
     expect(Date.parse(briefing.generatedAt)).not.toBeNaN();
     expect(briefing.period.timezone).toBeTruthy();
     expect((await app.inject({ method: "GET", url: route(owner.businessId, owner.branchId, "year"), headers: owner.headers })).statusCode).toBe(400);
@@ -124,6 +131,8 @@ describe("tenant business briefing", () => {
     expect(briefingResponse.statusCode).toBe(200);
     expect(financialResponse.statusCode).toBe(200);
     const briefing = briefingResponse.json(), financial = financialResponse.json();
+    expect(validBriefing(briefing, owner.businessId, owner.branchId, "GHS", "today")).toBe(true);
+    expect(validBriefing(briefing, owner.businessId, owner.branchId, "GHS", "month")).toBe(false);
     expect(briefing.metrics.salesCount).toBe(1);
     expect(briefing.metrics.netRevenueMinor).toBe(1000);
     expect(briefing.metrics.netRevenueMinor).toBe(financial.flow.netRevenueMinor);

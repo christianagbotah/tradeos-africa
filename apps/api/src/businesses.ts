@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
+import {getBusinessEntitlementOverview} from "./auth/entitlements.js";
 import { visibleBranchesForAccess } from "./auth/branch-scope.js";
 import {
   createBranch,
@@ -43,6 +44,15 @@ export function registerBusinessRoutes(app: FastifyInstance, pool: DatabasePool)
       }
     },
   );
+
+  app.get<{Params:{businessId:string}}>("/v1/businesses/:businessId/entitlements",async(request,reply)=>{
+    reply.header("Cache-Control","private, no-store, max-age=0");
+    try{
+      const auth=await authenticateAccessToken(pool,request.headers.authorization);
+      const access=await requireBusinessRole(pool,auth,request.params.businessId,["OWNER","ADMIN"]);
+      return await getBusinessEntitlementOverview(pool,access.businessId,auth.userId);
+    }catch(error){return sendBusinessError(request,reply,error,"BUSINESS_ENTITLEMENTS_FAILED","Plan limits could not be verified.");}
+  });
 
   app.get<{ Params: { businessId: string } }>("/v1/businesses/:businessId/context", async (request, reply) => {
     try {

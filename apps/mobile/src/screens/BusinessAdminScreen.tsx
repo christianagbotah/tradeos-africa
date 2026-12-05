@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {ActivityIndicator,Pressable,ScrollView,Text,View,StyleSheet,Share} from "react-native";
-import type {BusinessRole,StaffDirectoryItem} from "@tradeos/contracts";
+import {validBusinessEntitlementOverview,branchEntitlementLabel,aiEntitlementLabel,type BusinessEntitlementOverview,type BusinessRole,type StaffDirectoryItem} from "@tradeos/contracts";
 import type {MobileApiClient,MobileBusinessContext,MobileBusinessPatch,MobileBranchPatch} from "../api-client";
 import {canManageBusiness,canReadStaff,assignableRoles,canEditStaff,validateName,validateBranchCode,validateAssignments,canDeactivateBranch} from "../business-admin-workspace";
 import type {MobileActionFeedback} from "../action-feedback";
@@ -10,7 +10,7 @@ import {Input} from "../components/Input";
 import {Banner} from "../components/Banner";
 import {Icon} from "../components/icons";
 import {colors,radius,spacing,touch,typography} from "../theme";
-type Props={api:MobileApiClient;businessId:string;branchId:string;role:string;staffId:string|null;online:boolean;portalOrigin:string;onChanged:()=>void;onFeedback:(f:MobileActionFeedback)=>void;onBack:()=>void};
+type Props={api:MobileApiClient;userId:string;businessId:string;branchId:string;role:string;staffId:string|null;online:boolean;portalOrigin:string;onChanged:()=>void;onFeedback:(f:MobileActionFeedback)=>void;onBack:()=>void};
 type Draft={kind:"profile"|"branch"|"staff";id?:string;values:Record<string,string>;original:Record<string,string>};
 const contacts=["email","phone","addressLine1","addressLine2","city","region","postalCode"] as const;
 const businessFields=["name","legalName","registrationNumber","taxId",...contacts,"timezone"] as const;
@@ -19,23 +19,25 @@ const staffFields=["displayName","email","phone"] as const;
 const names:Record<string,string>={name:"Name",legalName:"Legal name",registrationNumber:"Registration number",taxId:"Tax ID",email:"Email",phone:"Phone (international format)",addressLine1:"Address line 1",addressLine2:"Address line 2",city:"City",region:"Region",postalCode:"Postal code",timezone:"Time zone (IANA)",code:"Branch code (optional)",displayName:"Staff name"};
 function valuesFrom(row:object,keys:readonly string[]){return Object.fromEntries(keys.map(k=>[k,String((row as Record<string,unknown>)[k]??"")]));}
 function makeDraft(kind:Draft["kind"],row:object,keys:readonly string[],id?:string):Draft{const values=valuesFrom(row,keys);return {kind,...(id?{id}:{}),values,original:{...values}};}
-export function BusinessAdminScreen({api,businessId,branchId,role,staffId,online,portalOrigin,onChanged,onFeedback,onBack}:Props){
+export function BusinessAdminScreen({api,userId,businessId,branchId,role,staffId,online,portalOrigin,onChanged,onFeedback,onBack}:Props){
  const manage=canManageBusiness(role),readStaff=canReadStaff(role);
  const [context,setContext]=useState<MobileBusinessContext|null>(null),[staff,setStaff]=useState<StaffDirectoryItem[]>([]),[tab,setTab]=useState<"profile"|"branches"|"team">("profile");
  const [draft,setDraft]=useState<Draft|null>(null),[staffRole,setStaffRole]=useState<BusinessRole>("CASHIER");
  const [confirm,setConfirm]=useState<{kind:"branch"|"staff"|"invite";id:string;label:string;active?:boolean}|null>(null),[assignment,setAssignment]=useState<{id:string;label:string;branchIds:string[]}|null>(null);
  const [invite,setInvite]=useState<{url:string;expiresAt:string;label:string}|null>(null),[search,setSearch]=useState("");
+ const [plan,setPlan]=useState<BusinessEntitlementOverview|null>(null);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState<string|null>(null);
  const seq=useRef(0),lock=useRef(false),live=useRef(true);
  useEffect(()=>{live.current=true;return()=>{live.current=false;++seq.current;}},[]);
  const refresh=useCallback(async()=>{
-  const n=++seq.current;if(!online){setContext(null);setStaff([]);return;}
+  const n=++seq.current;setPlan(null);if(!online){setContext(null);setStaff([]);return;}
   setLoading(true);
-  try{const [c,t]=await Promise.all([api.getBusinessContext(businessId),readStaff?api.getStaff(businessId):Promise.resolve({staff:[]})]);
-   if(n===seq.current){if(c.business.id!==businessId||c.membership.role!==role)throw new Error("Workspace changed. Sign in again.");setContext(c);setStaff(t.staff.filter(s=>s.businessId===businessId));}}
+  try{const [c,t,p]=await Promise.all([api.getBusinessContext(businessId),readStaff?api.getStaff(businessId):Promise.resolve({staff:[]}),
+   manage?api.getBusinessEntitlementOverview(userId,businessId).catch(()=>null):Promise.resolve(null)]);
+   if(n===seq.current){if(c.business.id!==businessId||c.membership.role!==role)throw new Error("Workspace changed. Sign in again.");setContext(c);setStaff(t.staff.filter(s=>s.businessId===businessId));setPlan(validBusinessEntitlementOverview(p,businessId)?p:null);}}
   catch{if(n===seq.current){setContext(null);setStaff([]);setError("Could not verify the business profile and team.");}}
   finally{if(n===seq.current)setLoading(false);}
- },[api,businessId,online,readStaff,role]);
+ },[api,userId,businessId,online,readStaff,manage,role]);
  useEffect(()=>{void refresh();return()=>{++seq.current;}},[refresh]);
  useEffect(()=>{if(!online){setDraft(null);setConfirm(null);setAssignment(null);setInvite(null);}},[online]);
  const editing=!!(draft||confirm||assignment||invite);
@@ -111,7 +113,7 @@ export function BusinessAdminScreen({api,businessId,branchId,role,staffId,online
  {context&&!editing&&tab==="profile"?<Card style={styles.section}><Text style={styles.title}>{context.business.name}</Text><Text style={styles.muted}>{context.business.businessType.replaceAll("_"," ")} · {context.business.countryCode} · {context.business.currencyCode==="GHS"?"₵":context.business.currencyCode}</Text>
  {businessFields.filter(k=>k!=="name").map(k=><View key={k} style={styles.line}><Text style={[styles.muted,styles.flex]}>{names[k]}</Text><Text style={styles.flex}>{String(context.business[k]??"—")}</Text></View>)}
  {manage?<Button variant="gold" accessibilityLabel="Edit business profile" onPress={()=>setDraft(makeDraft("profile",context.business,businessFields,context.business.id))}>Edit business profile</Button>:null}<Text style={styles.muted}>Base currency and country are not editable here.</Text></Card>:null}
- {context&&!editing&&tab==="branches"?<Card style={styles.section}><Text style={styles.heading}>Business branches</Text>{manage?<Button variant="gold" accessibilityLabel="Add branch" onPress={()=>setDraft(makeDraft("branch",{timezone:context.business.timezone},branchFields))}>Add branch</Button>:null}
+ {context&&!editing&&tab==="branches"?<Card style={styles.section}><Text style={styles.heading}>Business branches</Text>{manage?<><Text style={styles.muted}>{plan?branchEntitlementLabel(plan.branches):loading?"Checking plan capacity…":"Plan capacity could not be verified."}</Text>{plan&&<Text style={styles.muted}>{aiEntitlementLabel(plan.aiInsights)}</Text>}<Text style={styles.muted}>Latest policy is checked by the server. Existing branches are retained.</Text></>:null}{manage?<Button variant="gold" accessibilityLabel="Add branch" onPress={()=>setDraft(makeDraft("branch",{timezone:context.business.timezone},branchFields))}>Add branch</Button>:null}
  {context.branches.map(b=><View key={b.id} style={styles.record}><Text style={styles.heading}>{b.name}</Text><Text style={styles.muted}>{b.code}</Text><Text style={styles.muted}>{b.active?"Active":"Inactive"} · {b.timezone}{b.id===branchId?" · Current branch":""}</Text>{manage?<View style={styles.wrap}><Button size="compact" variant="secondary" accessibilityLabel={"Edit "+b.name} onPress={()=>setDraft(makeDraft("branch",b,branchFields,b.id))}>Edit</Button>{!b.active||canDeactivateBranch(b,context.branches,branchId)?<Button variant="secondary" size="compact" accessibilityLabel={(b.active?"Deactivate ":"Reactivate ")+b.name} onPress={()=>setConfirm({kind:"branch",id:b.id,label:b.name,active:!b.active})}>{b.active?"Deactivate":"Reactivate"}</Button>:null}</View>:null}</View>)}</Card>:null}
  {context&&!editing&&tab==="team"&&readStaff?<Card style={styles.section}><Text style={styles.heading}>Team &amp; access</Text><Input label="Search staff" accessibilityLabel="Search staff" value={search} onChangeText={setSearch} placeholder="Name, role or email" leftAdornment={<Icon name="search" size={18} color={colors.textMuted}/>} rightAdornment={search?<Pressable accessibilityRole="button" accessibilityLabel="Clear staff search" onPress={()=>setSearch("")} style={styles.iconButton}><Icon name="close" size={18}/></Pressable>:undefined}/>{manage?<Button variant="gold" accessibilityLabel="Add staff member" onPress={()=>beginStaff()}>Add staff</Button>:null}
  {staff.filter(s=>(s.displayName+" "+s.role+" "+(s.email??"")).toLowerCase().includes(search.toLowerCase())).map(s=><View key={s.id} style={styles.record}><Text style={styles.heading}>{s.displayName}</Text><Text style={styles.muted}>{s.role.replaceAll("_"," ")} · {s.active?"Active":"Suspended"} · {s.access.membershipStatus??s.access.invitationStatus??"Not invited"}</Text><Text style={styles.muted}>{s.email??s.phone??"No contact"}</Text>{canEditStaff(role,s,staffId)?<View style={styles.wrap}><Button variant="secondary" size="compact" accessibilityLabel={"Edit "+s.displayName} onPress={()=>beginStaff(s)}>Edit</Button><Button variant="secondary" size="compact" accessibilityLabel={(s.active?"Suspend ":"Reactivate ")+s.displayName} onPress={()=>setConfirm({kind:"staff",id:s.id,label:s.displayName,active:!s.active})}>{s.active?"Suspend":"Reactivate"}</Button>{s.active&&s.access.membershipStatus!=="ACTIVE"&&(s.email||s.phone)?<Button variant="gold" size="compact" accessibilityLabel={"Invite "+s.displayName} onPress={()=>setConfirm({kind:"invite",id:s.id,label:s.displayName})}>Invite</Button>:null}{s.active&&s.role==="POS_ATTENDANT"?<Button variant="secondary" size="compact" accessibilityLabel={"Assign branches to "+s.displayName} onPress={()=>void loadAssignments(s)}>Branches</Button>:null}</View>:null}</View>)}</Card>:null}

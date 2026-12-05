@@ -307,3 +307,47 @@ describe("draft editing authorization and atomic rollback",()=>{
     expect(audits.rows.map(a=>a.event_type)).toEqual(["PURCHASE_ORDER_CREATED"]);
   });
 });
+
+it("returns scoped read-only order evidence and hides a different branch reference",async()=>{
+ const m=await merchant("read-snapshot"),other=await merchant("read-other");
+ const created=await request(m,payload(m));expect(created.statusCode).toBe(201);
+ const order=created.json().order;
+ const root="/v1/purchase-orders/"+order.id+"?businessId="+m.businessId;
+ const read=(suffix:string)=>app.inject({method:"GET",url:root+suffix,headers:m.headers});
+ const exact=await read("&branchId="+m.branchId);expect(exact.statusCode,exact.body).toBe(200);expect(exact.headers["cache-control"]).toContain("no-store");
+ expect(exact.json().order).toMatchObject({id:order.id,branchId:m.branchId,fulfillmentStatus:"NOT_RECEIVED",receivedTotalMinor:0,receiptCount:0,receipts:[]});
+ expect((await read("&branchId="+other.branchId)).statusCode).toBe(404);
+ expect((await read("&branchId=invalid")).statusCode).toBe(400);
+ expect((await read("")).statusCode).toBe(200);
+ expect(await tableCount("supplier_purchase_orders",m.businessId)).toBe(1);
+ expect(await tableCount("purchases",m.businessId)).toBe(0);
+});
+
+it("rejects desktop draft creation in a stale currency and revision from a different branch",async()=>{
+ const m=await merchant("draft-scope-guard");
+ const wrongCurrency=await request(m,{...payload(m),expectedCurrencyCode:"TND"});
+ expect(wrongCurrency.statusCode).toBe(409);
+ const created=await request(m,{...payload(m),expectedCurrencyCode:"GHS"});
+ expect(created.statusCode,created.body).toBe(201);
+ const order=created.json().order;
+ const edited=await app.inject({method:"PATCH",url:"/v1/purchase-orders/"+order.id,headers:m.headers,payload:{...payload(m),branchId:"00000000-0000-4000-8000-000000000000",expectedUpdatedAt:order.updatedAt}});
+ expect(edited.statusCode).toBe(404);
+ const stale=await app.inject({method:"PATCH",url:"/v1/purchase-orders/"+order.id,headers:m.headers,payload:{...payload(m),expectedCurrencyCode:"TND",expectedUpdatedAt:order.updatedAt}});
+ expect(stale.statusCode).toBe(409);
+ const state=await app.inject({method:"GET",url:"/v1/purchase-orders/"+order.id+"?businessId="+m.businessId,headers:m.headers});
+ expect(state.json().order.updatedAt).toBe(order.updatedAt);
+});
+
+it("requires reviewed status evidence to match the locked purchase order",async()=>{
+ const m=await merchant("reviewed-status");
+ const created=await request(m,payload(m));expect(created.statusCode).toBe(201);
+ const order=created.json().order;
+ const body={businessId:m.businessId,branchId:m.branchId,expectedUpdatedAt:order.updatedAt,expectedCurrencyCode:order.currencyCode,expectedReceiptCount:0,expectedReceivedTotalMinor:0};
+ const issue=(payload:object)=>app.inject({method:"POST",url:"/v1/purchase-orders/"+order.id+"/issue",headers:m.headers,payload});
+ expect((await issue({...body,expectedReceiptCount:1})).statusCode).toBe(409);
+ expect((await issue({...body,expectedUpdatedAt:"2000-01-01T00:00:00Z"})).statusCode).toBe(409);
+ expect((await issue({...body,branchId:"00000000-0000-4000-8000-000000000000"})).statusCode).toBe(404);
+ expect((await issue({businessId:m.businessId,branchId:m.branchId})).statusCode).toBe(400);
+ const confirmed=await issue(body);expect(confirmed.statusCode,confirmed.body).toBe(200);
+ expect(confirmed.json().order.status).toBe("ISSUED");
+});

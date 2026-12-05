@@ -13,22 +13,24 @@
  *     currencyCode: "GHS",
  *     customerId?: "uuid",
  *     paymentMethod: "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER",
- *     lines: [{ itemId, saleUnitCode, quantity }, ...]
+ *     lines: [{ itemId, saleUnitCode, quantity, expectedUnitPriceMinor }, ...]
  *   }
  *
- * No `priceMinor`, no `totalMinor`, no `unitPrice` — those are server-derived.
+ * Expected price is a comparison guard only. No price override or total is sent.
  */
 
+import {desktopCartPreview} from "./desktop-price-review.js";
 import type { QueuedMutation } from "@tradeos/client-core/sync-runtime";
-import type { DesktopCartLine, DesktopPaymentMethod } from "./types.js";
+import type { DesktopCartLine, DesktopPaymentMethod, DesktopCheckoutMethod } from "./types.js";
 
 /** Payment methods accepted for immediate desktop checkout. */
-const IMMEDIATE_PAYMENTS: ReadonlySet<DesktopPaymentMethod> = new Set([
+const IMMEDIATE_PAYMENTS: ReadonlySet<DesktopPaymentMethod|DesktopCheckoutMethod> = new Set([
   "CASH",
   "MOMO",
   "CARD",
   "BANK",
   "OTHER",
+  "ELECTRONIC",
 ]);
 
 export interface DesktopSaleMutationInput {
@@ -37,7 +39,7 @@ export interface DesktopSaleMutationInput {
   businessId: string;
   branchId: string;
   currencyCode: string;
-  paymentMethod: DesktopPaymentMethod;
+  paymentMethod: DesktopPaymentMethod|DesktopCheckoutMethod;
   occurredAt: string;
   cart: readonly DesktopCartLine[];
   /** Optional customer id; omitted means walk-in. */
@@ -46,14 +48,14 @@ export interface DesktopSaleMutationInput {
 
 /**
  * Server-authoritative SALE_CREATE mutation shape. The payload contains only
- * `{ currencyCode, customerId?, paymentMethod, lines: [{itemId, saleUnitCode, quantity}] }`.
- * No client-side prices/totals are sent.
+ * IDs, quantities and reviewed price expectations. Server derives all prices and totals.
  */
 export type DesktopSaleMutation = QueuedMutation & {
   payload: {
     currencyCode: string;
     paymentMethod: DesktopPaymentMethod;
-    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number }>;
+    paymentProvider?:"HUBTEL";
+    lines: Array<{ itemId: string; saleUnitCode: string; quantity: number;expectedUnitPriceMinor:number }>;
   } & ({ customerId: string } | { customerId?: undefined });
 };
 
@@ -78,17 +80,22 @@ export function buildSaleMutation(input: DesktopSaleMutationInput): DesktopSaleM
     }
   }
 
+  if(desktopCartPreview(input.cart)===null)throw Error("Review item prices and quantities before recording the sale.");
   const currencyCode = input.currencyCode.toUpperCase();
   const lines = input.cart.map((line) => ({
     itemId: line.itemId,
     saleUnitCode: line.saleUnitCode,
     quantity: line.quantity,
+    expectedUnitPriceMinor:line.displayPriceMinor,
   }));
 
   // customerId is included only when provided (walk-in is the default).
-  const payload: DesktopSaleMutation["payload"] = input.customerId
-    ? { currencyCode, paymentMethod: input.paymentMethod, customerId: input.customerId, lines }
-    : { currencyCode, paymentMethod: input.paymentMethod, lines };
+  if(input.paymentMethod==="ELECTRONIC"&&currencyCode!=="GHS")throw Error("Electronic checkout requires the supported currency.");
+  const payload:DesktopSaleMutation["payload"]={
+    currencyCode,paymentMethod:input.paymentMethod==="ELECTRONIC"?"MOMO":input.paymentMethod,lines,
+    ...(input.customerId?{customerId:input.customerId}:{}),
+    ...(input.paymentMethod==="ELECTRONIC"?{paymentProvider:"HUBTEL" as const}:{})
+  };
 
   return {
     clientId: input.clientId,

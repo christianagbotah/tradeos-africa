@@ -29,6 +29,29 @@ async function ask(owner: Owner, question: string, previousQuestion?: string) {
 }
 
 describe("grounded merchant questions", () => {
+  it("enforces explicit AI entitlement with expiring tenant overrides and preserves basic account access",async()=>{
+    const a=await createOwner("ai-limited"),b=await createOwner("ai-independent");
+    const plan=(await pool.query<{id:string}>(`INSERT INTO subscription_plans(code,name,currency_code,amount_minor,billing_interval)
+      VALUES('AI_LIMIT_TEST','AI limited','GHS',1000,'MONTHLY') RETURNING id`)).rows[0]!.id;
+    await pool.query("INSERT INTO business_subscriptions(business_id,plan_id,status) VALUES($1,$2,'ACTIVE')",[a.businessId,plan]);
+    await pool.query("INSERT INTO plan_entitlements(plan_id,entitlement_code,entitlement_value) VALUES($1,'AI_INSIGHTS','false')",[plan]);
+    const denied=await ask(a,"What sold best this week?");
+    expect(denied.statusCode,denied.body).toBe(403);expect(denied.json().error).toBe("AI_INSIGHTS_NOT_ENTITLED");
+    const query="?businessId="+a.businessId+"&branchId="+a.branchId;
+    for(const [method,path] of [["GET","briefing"],["GET","inventory"],["POST","actions/generate"]] as const){
+      const r=await app.inject({method,url:"/v1/intelligence/"+path+query,headers:a.headers});
+      expect(r.statusCode,r.body).toBe(403);expect(r.json().error).toBe("AI_INSIGHTS_NOT_ENTITLED");
+    }
+    expect((await ask(b,"What sold best this week?")).statusCode).toBe(200);
+    expect((await app.inject({method:"GET",url:"/v1/businesses/"+a.businessId+"/context",headers:a.headers})).statusCode).toBe(200);
+    await pool.query("INSERT INTO business_entitlement_overrides(business_id,entitlement_code,entitlement_value,reason,expires_at) VALUES($1,'AI_INSIGHTS','true','Approved pilot',now()+interval '1 day')",[a.businessId]);
+    expect((await ask(a,"What sold best this week?")).statusCode).toBe(200);
+    await pool.query("UPDATE business_entitlement_overrides SET expires_at=now()-interval '1 second' WHERE business_id=$1",[a.businessId]);
+    expect((await ask(a,"What sold best this week?")).statusCode).toBe(403);
+    await pool.query("UPDATE plan_entitlements SET entitlement_value='1' WHERE plan_id=$1",[plan]);
+    expect((await ask(a,"What sold best this week?")).json().error).toBe("ENTITLEMENT_INTEGRITY_REVIEW");
+  });
+
   it("classifies questions conservatively without passing text to SQL", () => {
     expect(classifyBusinessQuestion("What sold best this week?")).toBe("TOP_ITEMS");
     expect(classifyBusinessQuestion("How much did we sell today?")).toBe("SALES");
@@ -323,6 +346,31 @@ describe("grounded merchant questions", () => {
       items:[{id:customer.rows[0]!.id,label:"Ama the Trader",detail:"₵35.00 overdue"}],
     });
     expect(response.json().answer).toContain("₵35.00");
+    const path="/v1/intelligence/accounts/customer/"+customer.rows[0]!.id+"?businessId="+owner.businessId+"&branchId="+owner.branchId;
+    const overview=await app.inject({method:"GET",url:path,headers:owner.headers});
+    expect(overview.statusCode).toBe(200);
+    expect(overview.headers["cache-control"]).toContain("no-store");
+    expect(overview.json()).toMatchObject({openMinor:3500,pastDueMinor:3500,dueWithin7DaysMinor:0,laterMinor:0,openCount:1,pastDueCount:1});
+
+    // More than a typical account detail page: no pagination limit may affect financial totals.
+    await pool.query(`
+      WITH inserted AS (
+        INSERT INTO sales(business_id,branch_id,customer_id,status,currency_code,client_mutation_id,subtotal_net_minor,total_minor,completed_at)
+        SELECT $1,$2,$3,'COMPLETED','GHS',gen_random_uuid()::text,100,100,now()-interval '1 day'
+        FROM generate_series(1,301) RETURNING id
+      )
+      INSERT INTO customer_credit_obligations(business_id,branch_id,customer_id,sale_id,currency_code,original_minor,open_minor,issued_at,due_at)
+      SELECT $1,$2,$3,id,'GHS',100,100,now()-interval '1 day',now()+interval '3 days' FROM inserted
+    `,[owner.businessId,owner.branchId,customer.rows[0]!.id]);
+    const complete=await app.inject({method:"GET",url:path,headers:owner.headers});
+    expect(complete.statusCode).toBe(200);
+    expect(complete.json()).toMatchObject({openMinor:33600,openCount:302,pastDueMinor:3500,pastDueCount:1,dueWithin7DaysMinor:30100,dueWithin7DaysCount:301,laterMinor:0});
+    const other=await createOwner("account-overview-other");
+    expect((await app.inject({method:"GET",url:path,headers:other.headers})).statusCode).toBe(403);
+    expect((await app.inject({method:"GET",url:path.replace(owner.branchId,other.branchId),headers:owner.headers})).statusCode).toBe(404);
+    expect((await app.inject({method:"GET",url:path})).statusCode).toBe(401);
+    await pool.query("UPDATE business_memberships SET role='CASHIER' WHERE business_id=$1",[owner.businessId]);
+    expect((await app.inject({method:"GET",url:path,headers:owner.headers})).statusCode).toBe(403);
   });
 
   it("protects business questions from forged tenants, branches and cashier access", async () => {

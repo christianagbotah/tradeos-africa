@@ -7,6 +7,7 @@ describe("POS cash / electronic checkout",()=>{
   it("separates primary tenders and pay-later customer credit",()=>{
     expect(checkout).toContain('tos-pay-card__label">Cash');
     expect(checkout).toContain('tos-pay-card__label">Electronic');
+    expect(checkout).toContain('tos-pay-card__label">MoMo');
     expect(checkout).toContain('tos-pay-card__label">Pay later</span>');
     expect(checkout).toContain('tos-pay-cards--primary');
     expect(checkout).not.toContain('Count physical cash');
@@ -35,10 +36,13 @@ describe("POS cash / electronic checkout",()=>{
     expect(checkout).toContain('onClick={closeCheckout} disabled={busy} aria-label="Close checkout"');
     expect(checkout).toContain('onClick={closeCheckout} disabled={busy}>Cancel');
   });
-  it("uses pending Hubtel for both MoMo and card",()=>{
+  it("separates direct wallet receipt from pending hosted MoMo and card",()=>{
     expect(checkout).toContain('onClick={()=>chooseTender("MOMO")}');
-    expect(checkout).toContain('onClick={()=>chooseTender("CARD")}');
-    expect(checkout).toContain('setHubtelSelected(next==="MOMO"||next==="CARD")');
+    expect(checkout).toContain('onClick={()=>chooseTender("CARD",true)}');
+    expect(checkout).toContain('onClick={()=>chooseTender("MOMO",true)}');
+    expect(checkout).toContain("momoReceiptKey===reviewedMomoKey");
+    expect(checkout).toContain("(!directMomo||momoConfirmed)");
+    expect(checkout).toContain('setHubtelSelected(electronic&&(next==="MOMO"||next==="CARD"))');
     expect(checkout).toContain('(!hubtelSelected||(online&&hubtelAvailable))');
     expect(checkout).toContain('(payload as Record<string,unknown>).paymentProvider="HUBTEL"');
     expect(checkout).toContain('resultData?.status!=="AWAITING_PAYMENT"');

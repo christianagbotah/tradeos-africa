@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useWorkspace } from "../workspace/use-workspace";
+import { AccountObligationSummary } from "../business/account-obligation-summary";
 import { MoneyValue } from "../business/money-value";
 import { MoneyInput } from "../ui/money-input";
 import { Button } from "../ui/button";
@@ -209,6 +210,7 @@ export function SupplierSheet({ supplier, onClose, onMutated }: SupplierSheetPro
           </div>
 
           {/* Contact info — phone / email rows */}
+          <AccountObligationSummary kind="supplier" id={supplier.id}/>
           <div className="tos-section tos-animate-fade-in-up">
             <div className="tos-section__head">
               <h3 className="tos-section__title">Contact</h3>

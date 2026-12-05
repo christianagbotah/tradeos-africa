@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # Avoid redundant native builds: feature branches validate on pull requests;
 # main continues to validate every landed commit.
@@ -47,7 +48,7 @@ jobs:
         run: corepack enable
 
       - name: Install
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Validate PostgreSQL migrations
         env:
@@ -168,7 +169,7 @@ jobs:
             file
 
       - name: Install pnpm dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build contracts + client-core
         run: |
@@ -183,6 +184,10 @@ jobs:
 
       - name: Desktop Vite build
         run: pnpm --filter @tradeos/desktop build
+
+      - name: Native payment URL validation tests
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --lib payment_url_tests
 
       - name: Tauri native build (Ubuntu)
         run: pnpm --filter @tradeos/desktop desktop:build

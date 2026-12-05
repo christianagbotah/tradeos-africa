@@ -77,6 +77,7 @@ export class HubtelStatusClient {
             Buffer.from(this.options.apiId + ":" + this.options.apiKey).toString("base64"),
           accept:"application/json",
         },
+        redirect:"error",
         signal:AbortSignal.timeout(10000),
       });
     } catch {

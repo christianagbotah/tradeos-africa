@@ -46,7 +46,7 @@ export function WorkspaceSwitchScreen({api,ready,online,cartCount,syncing,getCur
  <Card style={styles.section}><Text style={styles.muted}>CURRENT WORKSPACE</Text><Text style={styles.heading}>{ready.business.name} · {ready.branch.name}</Text><Text style={styles.muted}>{ready.membership.role.replaceAll("_"," ")} · {ready.business.currencyCode==="GHS"?"₵":ready.business.currencyCode}</Text></Card>
  {!online?<Banner tone="warning" message="Workspace switching requires an online permissions check."/>:null}
  {cartCount>0?<Banner tone="warning" message="Complete or clear your current sale cart before switching."/>:null}
- {pendingHere!==0?<Banner tone="warning" message={pendingHere===null?"Verifying pending transactions.":"Sync pending transactions in the current business before switching."}/>:null}
+ {pendingHere!==0?<Banner tone="warning" message={pendingHere===null?"Verifying pending transactions.":"Sync your eligible pending transactions in the current branch before switching. Other operators and legacy records stay on this device."}/>:null}
  {ready.queue.failed>0?<Banner tone="info" message="Rejected records remain in their original business queue for review."/>:null}
  {error?<Banner tone="warning" message={error}/>:null}
  <Card style={styles.section}><Text style={styles.heading}>Your businesses</Text>{memberships.map(m=><Button key={m.businessId} variant={businessId===m.businessId?"gold":"secondary"} disabled={busy||review} accessibilityLabel={"Select "+m.businessName} onPress={()=>{if(m.businessId!==businessId){++generation.current;setContext(null);setBranchId("");setBusinessId(m.businessId);}}}>{m.businessName} · {m.role.replaceAll("_"," ")}</Button>)}

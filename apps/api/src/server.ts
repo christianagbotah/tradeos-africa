@@ -4,6 +4,7 @@ import { startPlatformAutomationScheduler } from "./platform-admin/automation-sc
 import { startBusinessAttentionScheduler } from "./business-intelligence/attention-scheduler.js";
 import { startHubtelPosReconciliationScheduler } from "./commerce/hubtel-pos-reconciliation-scheduler.js";
 import { startSupplierDeliveryScheduler } from "./supplier-document-delivery-worker.js";
+import { startCommercialEmailScheduler } from "./commercial-document-email.js";
 import { startInternalEventFeedWorker } from "./commerce/internal-event-feed.js";
 
 const pool = createPool();
@@ -12,6 +13,7 @@ const automationScheduler = startPlatformAutomationScheduler(pool);
 const businessAttentionScheduler = startBusinessAttentionScheduler(pool);
 const hubtelPosReconciliationScheduler = startHubtelPosReconciliationScheduler(pool);
 const supplierDeliveryScheduler = startSupplierDeliveryScheduler(pool);
+const commercialEmailScheduler = startCommercialEmailScheduler(pool);
 const internalEventFeedWorker = startInternalEventFeedWorker(pool);
 
 const port = Number(process.env.PORT ?? 4000);
@@ -23,6 +25,7 @@ const shutdown = async (signal: string) => {
   businessAttentionScheduler.stop();
   hubtelPosReconciliationScheduler.stop();
   supplierDeliveryScheduler.stop();
+  commercialEmailScheduler.stop();
   internalEventFeedWorker.stop();
   await app.close();
   await pool.end();
@@ -39,6 +42,7 @@ try {
   businessAttentionScheduler.stop();
   hubtelPosReconciliationScheduler.stop();
   supplierDeliveryScheduler.stop();
+  commercialEmailScheduler.stop();
   internalEventFeedWorker.stop();
   app.log.error(error);
   await pool.end();

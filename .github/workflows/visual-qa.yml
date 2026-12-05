@@ -1774,7 +1774,7 @@ jobs:
               const checkout=p.getByRole("dialog",{name:"Checkout",exact:true});
               const tenders=checkout.getByRole("group",{name:"Payment method",exact:true});
               const labels=await tenders.getByRole("button").allTextContents();
-              if(JSON.stringify(labels.map(x=>x.trim()))!==JSON.stringify(["Cash","Electronic","Pay later"]))
+              if(JSON.stringify(labels.map(x=>x.trim()))!==JSON.stringify(["Cash","MoMo","Electronic"]))
                 throw new Error("Unexpected primary tender labels: "+JSON.stringify(labels));
               const rects=await tenders.getByRole("button").evaluateAll(buttons=>buttons.map(b=>{
                 const r=b.getBoundingClientRect();return {top:r.top,right:r.right,left:r.left,width:r.width,height:r.height};
@@ -1787,15 +1787,24 @@ jobs:
               if(await approval.getAttribute("href")!=="/pricing")throw new Error("Missing pricing approval destination");
               await tenders.getByRole("button",{name:"Cash",exact:true}).click();
               await checkout.getByLabel("Cash received").waitFor();
+              await tenders.getByRole("button",{name:"MoMo",exact:true}).click();
+              if(await tenders.getByRole("button",{name:"MoMo",exact:true}).getAttribute("aria-pressed")!=="true")
+                throw new Error("Direct MoMo tender did not select");
+              const directReceipt=checkout.getByRole("region",{name:"Direct mobile money receipt",exact:true});
+              await directReceipt.waitFor();
+              const receiptConfirmation=directReceipt.getByRole("checkbox",{name:/I confirm that/});
+              if(await receiptConfirmation.isChecked())throw new Error("Direct MoMo must not be pre-confirmed");
               await tenders.getByRole("button",{name:"Electronic",exact:true}).click();
+              await directReceipt.waitFor({state:"hidden"});
               const electronic=checkout.getByRole("group",{name:"Electronic payment type",exact:true});
               await electronic.getByRole("button",{name:/Mobile money/}).waitFor();
               await electronic.getByRole("button",{name:/Bank card/}).click();
               if(await electronic.getByRole("button",{name:/Bank card/}).getAttribute("aria-pressed")!=="true")
                 throw new Error("Card tender did not select");
-              await tenders.getByRole("button",{name:"Pay later",exact:true}).click();
+              const credit=checkout.getByRole("group",{name:"Customer credit",exact:true});
+              await credit.getByRole("button",{name:"Pay later",exact:true}).click();
               await checkout.getByText(/Pay later requires an active selected customer/).waitFor();
-              if(await tenders.getByRole("button",{name:"Pay later",exact:true}).getAttribute("aria-pressed")!=="true")
+              if(await credit.getByRole("button",{name:"Pay later",exact:true}).getAttribute("aria-pressed")!=="true")
                 throw new Error("Pay later tender did not select");
               await tenders.getByRole("button",{name:"Cash",exact:true}).click();
               await checkout.getByLabel("Cash received").waitFor();

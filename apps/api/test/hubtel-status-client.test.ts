@@ -29,6 +29,7 @@ describe("Hubtel verified collection status",()=>{
         "https://api-txnstatus.hubtel.com/transactions/11684/status?clientReference=INV123-01",
       );
       expect(init?.method).toBe("GET");
+      expect(init?.redirect).toBe("error");
       const auth=(init?.headers as Record<string,string>).authorization;
       expect(auth).toBe("Basic "+Buffer.from("test-id:test-private-key").toString("base64"));
       expect(String(init?.body)).toBe("undefined");

@@ -9,6 +9,7 @@ import { useWorkspace } from "../../../components/workspace/use-workspace";
 import { prepareCommercialPdf, sharePreparedCommercialPdf } from "../../../../lib/commercial-document-pdf";
 import { downloadReceiptPdfFile, RECEIPT_PAPER_OPTIONS, type ReceiptPaper } from "../../../../lib/receipt-pdf";
 import { IconDownload, IconShare, IconPrint } from "../../../components/ui/icons";
+import {CommercialEmailPanel} from "../../../components/documents/commercial-email-panel";
 import styles from "./document.module.css";
 
 type Kind="QUOTATION"|"PROFORMA";
@@ -125,6 +126,7 @@ export default function CommercialDocumentDetail() {
       {notice?<p role="status" className={styles.pdfNotice}>{notice}</p>:null}
       {pdfError?<p role="alert" className={styles.pdfNotice}>{pdfError}</p>:null}
     </div>
+    <CommercialEmailPanel documentId={document.id} businessId={document.businessId} branchId={document.branchId} recipient={document.customerEmail} shareable={canPrepare}/>
     <article id="tradeos-commercial-document" className={`tos-print-document ${styles.document}`}>
       <header className={styles.header}>
         <div className={styles.brandHeader}><div className={styles.brandDetails}><h1>{business?.name||session?.businessName||"Business"}</h1>

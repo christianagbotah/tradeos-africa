@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {ActivityIndicator,Pressable,ScrollView,Text,View,StyleSheet} from "react-native";
-import type {FinancialSummaryReport,CreditAgingReport,CashForecastResponse,CreditAgingSide} from "@tradeos/contracts";
+import {FINANCIAL_METRICS,explainFinancialMetric,type FinancialMetricKey,type FinancialSummaryReport,type CreditAgingReport,type CashForecastResponse,type CreditAgingSide} from "@tradeos/contracts";
 import type {MobileApiClient} from "../api-client";
 import {canReadReports,canViewAllBranches,reportRanges,forecastHorizons,assertReportScope,reportOverview,agingBuckets,verifyForecast,signedBar,type ReportRange} from "../report-workspace";
 import {Button} from "../components/Button";
@@ -26,6 +26,7 @@ function Aging({title,side,currency}:{title:string;side:CreditAgingSide;currency
 export function ReportsScreen({api,businessId,branchId,branchName,role,currencyCode,online,onBack}:Props){
  const read=canReadReports(role),allAllowed=canViewAllBranches(role);
  const [all,setAll]=useState(false),[range,setRange]=useState<ReportRange>("month"),[tab,setTab]=useState<Tab>("overview"),[horizon,setHorizon]=useState<7|14|30>(14);
+ const [metric,setMetric]=useState<FinancialMetricKey>("netRevenue");
  const [financial,setFinancial]=useState<FinancialSummaryReport|null>(null),[aging,setAging]=useState<CreditAgingReport|null>(null),[forecast,setForecast]=useState<CashForecastResponse|null>(null);
  const [loading,setLoading]=useState(false),[error,setError]=useState<string|null>(null);
  const seq=useRef(0),scope=all&&allAllowed?null:branchId,mode=tab==="credit"?"credit":tab==="forecast"?"forecast":"financial";
@@ -42,7 +43,8 @@ export function ReportsScreen({api,businessId,branchId,branchName,role,currencyC
  },[api,businessId,scope,currencyCode,mode,range,horizon,online,read]);
  useEffect(()=>{void refresh();return()=>{++seq.current;}},[refresh]);
  // Render only data matching the current view, including the brief render before the effect runs.
- const financialScoped=financial&&financial.branchId===scope?financial:null;
+ const financialScoped=financial&&financial.businessId===businessId&&financial.branchId===scope&&financial.currencyCode===currencyCode?financial:null;
+ const detail=financialScoped?explainFinancialMetric(financialScoped,metric):null;
  const agingScoped=aging&&aging.branchId===scope?aging:null;
  const forecastScoped=forecast&&forecast.branchId===scope&&forecast.horizonDays===horizon?forecast:null;
  function changeRange(r:ReportRange){if(r!==range){++seq.current;setFinancial(null);setRange(r);}}
@@ -59,6 +61,8 @@ export function ReportsScreen({api,businessId,branchId,branchName,role,currencyC
  {mode==="financial"&&financialScoped?<><Text style={styles.muted}>Period: {new Date(financialScoped.period.from).toLocaleString("en-GB",{timeZone:financialScoped.period.timezone})} — {new Date(financialScoped.period.to).toLocaleString("en-GB",{timeZone:financialScoped.period.timezone})} · {financialScoped.period.timezone}</Text>
  {tab==="overview"?<>
  <View style={styles.stats}>{reportOverview(financialScoped).map(s=><StatCard key={s.label} label={s.label} value={formatMoney(s.value,currencyCode)} tone={s.value<0?"danger":"neutral"} style={styles.stat}/>)}</View>
+ <Card style={styles.section}><Text style={styles.heading}>Understand your figures</Text><View style={styles.wrap}>{FINANCIAL_METRICS.map(m=><Button key={m.key} size="compact" variant={metric===m.key?"gold":"secondary"} accessibilityLabel={"Explain "+m.label} onPress={()=>setMetric(m.key)}>{m.label}</Button>)}</View>
+ {detail?<><MoneyRow label={detail.label} value={detail.valueMinor} currency={currencyCode}/><Text style={styles.muted}>{detail.definition}</Text>{detail.components.map(c=><MoneyRow key={c.label} label={c.label} value={c.valueMinor} currency={currencyCode}/>)}{detail.previousMinor!==null&&detail.deltaMinor!==null?<><MoneyRow label="Previous period" value={detail.previousMinor} currency={currencyCode}/><MoneyRow label="Change" value={detail.deltaMinor} currency={currencyCode}/></>:null}<Text style={styles.muted}>{detail.limitation}</Text></>:<Text style={styles.muted}>This figure cannot be reconciled. Refresh the report.</Text>}</Card>
  <Card style={styles.section}><Text style={styles.heading}>Operating profit and loss</Text>
  {([{label:"Gross revenue",value:financialScoped.flow.grossRevenueMinor},{label:"Returns reversal",value:-financialScoped.flow.returnsRevenueMinor},{label:"Net revenue",value:financialScoped.flow.netRevenueMinor},{label:"Cost of goods sold (net)",value:-financialScoped.flow.netCogsMinor},{label:"Gross profit",value:financialScoped.flow.grossProfitMinor},{label:"Operating expenses",value:-financialScoped.flow.expenseMinor},{label:"Purchase return variance",value:financialScoped.flow.purchaseReturnVarianceMinor},{label:"Operating profit",value:financialScoped.flow.operatingProfitMinor},{label:"Net sales tax (separate)",value:financialScoped.flow.netTaxMinor}]).map(r=><MoneyRow key={r.label} {...r} currency={currencyCode}/>)}
  <Text style={styles.muted}>Operating profit from recorded trade activity; not a statutory full income statement.</Text></Card>

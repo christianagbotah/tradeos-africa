@@ -320,7 +320,7 @@ export function majorToMinor(major: number, currencyCode: string): number | null
  *   formatMoney(500,  "UGX") → "USh 500"
  *   formatMoney(1234, "TND") → "DT 1.234"
  *   formatMoney(1234, "XOF") → "CFA 1,234"
- *   formatMoney(1234, "XXX") → "XXX 12.34"   (unsupported — no fallback)
+ *   formatMoney(1234, "XXX") → "XXX 1234"   (unsupported — no fallback)
  */
 export function formatMoney(minor: number, currencyCode: string): string {
   const meta = getCurrencyMeta(currencyCode);
@@ -328,11 +328,9 @@ export function formatMoney(minor: number, currencyCode: string): string {
     // Unsupported currency: show code + raw value, never silently fall back.
     return `${currencyCode.toUpperCase()} ${minor}`;
   }
-  const major = minorToMajor(minor, currencyCode);
-  if (major === null) return `${meta.symbol} ${minor}`;
-  const formatted = major.toLocaleString("en", {
-    minimumFractionDigits: meta.decimalPlaces,
-    maximumFractionDigits: meta.decimalPlaces,
-  });
-  return `${meta.symbol} ${formatted}`;
+  const exact = formatMoneyInput(minor, currencyCode);
+  if (exact === null) return `${meta.symbol} ${minor}`;
+  const [whole, fraction] = exact.split(".");
+  const grouped = whole!.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return meta.symbol + " " + grouped + (fraction === undefined ? "" : "." + fraction);
 }

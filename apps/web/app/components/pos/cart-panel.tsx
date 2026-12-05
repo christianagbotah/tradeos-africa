@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import {cartLinePreviewMinor,cartSubtotalPreviewMinor} from "../../../lib/cart-preview";
 import { formatMoney } from "@tradeos/contracts";
 import type { SellableItem } from "../../../lib/catalog-read-model";
 import { MoneyValue } from "../business/money-value";
@@ -42,7 +43,7 @@ export function CartPanel({
   const [confirmingClear, setConfirmingClear] = useState(false);
 
   // Display-only total — the server prices every sale from its own catalog.
-  const totalMinor = lines.reduce((sum, l) => sum + l.sellable.priceMinor * l.quantity, 0);
+  const totalMinor = cartSubtotalPreviewMinor(lines);
   const itemCount = lines.reduce((sum, l) => sum + l.quantity, 0);
 
   const handleClearClick = () => {
@@ -144,7 +145,7 @@ export function CartPanel({
                   </button>
                 </div>
                 <div className="tos-cart-line__total">
-                  <MoneyValue minor={line.sellable.priceMinor * line.quantity} currencyCode={currencyCode} />
+                  <MoneyValue minor={cartLinePreviewMinor(line.sellable.priceMinor,line.quantity)} currencyCode={currencyCode} />
                 </div>
               </div>
             </div>
@@ -162,18 +163,19 @@ export function CartPanel({
         <div className="tos-cart-total">
           <span className="tos-cart-total__label">Total</span>
           <span className="tos-cart-total__val">
-            {formatMoney(totalMinor, currencyCode)}
+            {totalMinor===null?"—":formatMoney(totalMinor, currencyCode)}
           </span>
         </div>
+        {totalMinor===null&&<p role="alert">Check item prices and quantities before charging.</p>}
         <Button
           variant="gold"
           size="lg"
           block
           icon={<IconSell className="tos-btn__icon" />}
           onClick={onCheckout}
-          disabled={lines.length === 0 || busy}
+          disabled={lines.length === 0 || busy || totalMinor===null}
         >
-          {lines.length === 0 ? "Charge" : `Charge ${formatMoney(totalMinor, currencyCode)}`}
+          {lines.length === 0 || totalMinor===null ? "Charge" : `Charge ${formatMoney(totalMinor, currencyCode)}`}
         </Button>
       </div>
     </aside>

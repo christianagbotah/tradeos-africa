@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   addCartItem,
   canAddPosItem,
+  cartStockError,
   buildSaleMutation,
   displayCartTotalMinor,
+  validMobileCartPreview,
   filterSellableItems,
   groupMobileQuickServeItems,
   visibleQuickServeGroups,
   QUICK_SERVE_PAGE_SIZE,
   projectSellableItems,
+  lastKnownSellableStock,
   removeCartLine,
   setCartQuantity,
   type MobileCartLine,
@@ -85,6 +88,22 @@ describe("mobile POS sellable projection", () => {
     expect(items[2]).toMatchObject({ name: "Delivery service", trackStock: false, availableStock: null });
   });
 
+  it("uses sellable stock after pickup holds instead of physical stock, preserving legacy and unknown states",()=>{
+    const physical=inventory[0]!;
+    const held={...physical,reservedForPickup:28,sellableAvailable:0};
+    const items=projectSellableItems(catalog,[held]);
+    expect(items[0]?.availableStock).toBe(0);
+    expect(items[1]?.availableStock).toBe(0);
+    expect(canAddPosItem(items[0]!,true,false,true)).toBe(false);
+    expect(canAddPosItem(items[0]!,true,false,false)).toBe(false);
+    expect(lastKnownSellableStock({...physical,reservedForPickup:10,sellableAvailable:18},"bag")).toBe(18);
+    expect(lastKnownSellableStock(physical,"bag")).toBe(28);
+    expect(lastKnownSellableStock(physical,"ton")).toBeNull();
+    for(const bad of [{...physical,reservedForPickup:10},{...physical,sellableAvailable:18},{...held,sellableAvailable:28},{...held,available:NaN}])
+      expect(lastKnownSellableStock(bad,"bag")).toBeNull();
+    expect(lastKnownSellableStock(undefined,"bag")).toBeNull();
+  });
+
   it("matches product and unit words in either order, including compact SKU searches", () => {
     const items = projectSellableItems(catalog, inventory);
     expect(filterSellableItems(items, "cement bag").map(x=>x.key)).toEqual(["item-1:bag"]);
@@ -144,7 +163,7 @@ describe("mobile POS cart", () => {
 });
 
 describe("mobile POS SALE_CREATE mutation", () => {
-  it("builds the server-authoritative sale shape without client prices or totals", () => {
+  it("builds server-authoritative sales with reviewed price expectations but no override or total", () => {
     const [bag, , trip] = projectSellableItems(catalog, inventory);
     let cart: MobileCartLine[] = [];
     cart = addCartItem(cart, bag!);
@@ -173,13 +192,14 @@ describe("mobile POS SALE_CREATE mutation", () => {
         currencyCode: "GHS",
         paymentMethod: "MOMO",
         lines: [
-          { itemId: "item-1", saleUnitCode: "bag", quantity: 1 },
-          { itemId: "item-2", saleUnitCode: "trip", quantity: 2 },
+          { itemId: "item-1", saleUnitCode: "bag", quantity: 1,expectedUnitPriceMinor:12000 },
+          { itemId: "item-2", saleUnitCode: "trip", quantity: 2,expectedUnitPriceMinor:3500 },
         ],
       },
     });
     const serialized = JSON.stringify(mutation);
-    expect(serialized).not.toContain("priceMinor");
+    expect(serialized).not.toContain('"priceMinor"');
+    expect(serialized).toContain('"expectedUnitPriceMinor"');
     expect(serialized).not.toContain("totalMinor");
   });
 
@@ -194,6 +214,11 @@ describe("mobile POS SALE_CREATE mutation", () => {
     const [bag] = projectSellableItems(catalog, inventory);
     const badCart = [{ ...addCartItem([], bag!)[0]!, quantity: -1 }];
     expect(() => buildSaleMutation({ ...base, paymentMethod: "CASH", cart: badCart })).toThrow(/greater than zero/i);
+    for(const priceMinor of [NaN,-1,2.5,Number.MAX_SAFE_INTEGER]){
+      const cart=[{...addCartItem([],bag!)[0]!,priceMinor,quantity:2}];
+      expect(validMobileCartPreview(cart)).toBe(false);
+      expect(()=>buildSaleMutation({...base,paymentMethod:"CASH",cart})).toThrow(/review item prices/i);
+    }
     expect(() => buildSaleMutation({ ...base, paymentMethod: "CUSTOMER_CREDIT" as never, cart: addCartItem([], bag!) })).toThrow(/payment method/i);
   });
 });
@@ -272,14 +297,48 @@ describe("mobile POS presentation guards", () => {
       expect(canAddPosItem(item, true, false, quickServe)).toBe(true);
     }
   });
-  it("preserves known-stock Quick Serve restrictions without inventing a Standard POS stock policy", () => {
+  it("blocks unavailable or unknown stock in both POS modes", () => {
     const [item, , service] = projectSellableItems(catalog, inventory);
     for (const availableStock of [0, -1]) {
       const soldOut = {...item!, availableStock};
       expect(canAddPosItem(soldOut, true, false, true)).toBe(false);
-      expect(canAddPosItem(soldOut, true, false, false)).toBe(true);
+      expect(canAddPosItem(soldOut, true, false, false)).toBe(false);
     }
-    expect(canAddPosItem({...item!, availableStock:null}, true, false, true)).toBe(true);
+    expect(canAddPosItem({...item!, availableStock:null}, true, false, true)).toBe(false);
     expect(canAddPosItem(service!, true, false, true)).toBe(true);
   });
+});
+
+it("blocks zero, unknown and over-limit stock before a sale enters the queue",()=>{
+ const [bag,tonne,service]=projectSellableItems(catalog,[{...inventory[0]!,available:3}]);
+ let cart=addCartItem([],bag!);cart=setCartQuantity(cart,bag!.key,3);
+ expect(()=>addCartItem(cart,bag!)).toThrow(/only 3/);
+ expect(()=>setCartQuantity(cart,bag!.key,4)).toThrow(/only 3/);
+ expect(()=>addCartItem([],tonne!)).toThrow(/only 3/);
+ expect(()=>addCartItem([],{...bag!,availableStock:0})).toThrow(/only 0/);
+ expect(()=>addCartItem([],{...bag!,availableStock:null})).toThrow(/cannot be verified/);
+ expect(addCartItem([],service!)).toHaveLength(1);
+ const [largeBag,largeTonne]=projectSellableItems(catalog,inventory);
+ const combined=addCartItem(addCartItem([],largeBag!),largeTonne!);
+ expect(()=>setCartQuantity(combined,largeBag!.key,9)).toThrow(/only 28/);
+ expect(cartStockError(cart,[{...bag!,availableStock:2}])).toMatch(/only 2/);
+});
+
+it("distinguishes direct MoMo from provider-initiated electronic collection",()=>{
+ const cart=addCartItem([],projectSellableItems(catalog,inventory)[0]!);
+ const base={clientId:"device",clientMutationId:"original",businessId:"business",branchId:"branch",currencyCode:"GHS",occurredAt:"2026-12-01T00:00:00Z",cart};
+ expect(buildSaleMutation({...base,paymentMethod:"MOMO"}).payload).not.toHaveProperty("paymentProvider");
+ expect(buildSaleMutation({...base,paymentMethod:"ELECTRONIC"}).payload).toMatchObject({paymentMethod:"MOMO",paymentProvider:"HUBTEL"});
+});
+
+it("refuses contradictory conversion evidence even for the stock unit and tiny zero-stock sales",()=>{
+ const product=catalog.find(x=>x.trackStock)!;
+ const [rule]=product.conversions;
+ if(!rule)throw Error("Fixture requires conversion");
+ const broken={...product,conversions:[...product.conversions,{...rule,factor:rule.factor*2}]};
+ const items=projectSellableItems([broken],inventory);
+ expect(items.length).toBeGreaterThan(0);
+ for(const item of items)expect(canAddPosItem(item,true,false,false)).toBe(false);
+ const [item]=projectSellableItems([product],inventory);
+ expect(cartStockError([{...item!,availableStock:0,quantity:1e-12}])).toMatch(/only 0/);
 });

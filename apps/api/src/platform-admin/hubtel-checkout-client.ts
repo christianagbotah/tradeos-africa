@@ -137,6 +137,7 @@ export class HubtelCheckoutClient {
           merchantAccountNumber:this.options.merchantAccountNumber,
           clientReference:input.clientReference,
         }),
+        redirect:"error",
         signal:AbortSignal.timeout(10000),
       });
     } catch {

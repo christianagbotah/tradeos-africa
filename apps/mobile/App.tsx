@@ -1,7 +1,8 @@
+import {mobileCheckoutQuoteReady} from "./src/mobile-price-review";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NetInfo from "@react-native-community/netinfo";
 import * as Crypto from "expo-crypto";
-import { Platform, StatusBar, View } from "react-native";
+import { Linking, Platform, StatusBar, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from "react-native-safe-area-context";
 import { AndroidUpdatePanel } from "./src/components/AndroidUpdatePanel";
 import { WorkspaceHeader } from "./src/components/WorkspaceHeader";
@@ -12,6 +13,10 @@ import { saleActionFeedback, signOutFeedback, type MobileActionFeedback } from "
 import { BottomNav, type BottomNavTab } from "./src/components/BottomNav";
 import { createNativeMobilePersistence, createNativeQueueStorage } from "./src/native-storage";
 import { MobileRuntime } from "./src/runtime";
+import {BusinessAutomationCard} from "./src/screens/BusinessAutomationCard";
+import {SyncReviewCard} from "./src/screens/SyncReviewCard";
+import {BusinessTasksCard} from "./src/screens/BusinessTasksCard";
+import {BusinessBriefingCard} from "./src/screens/BusinessBriefingCard";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { NearMeScreen } from "./src/screens/NearMeScreen";
@@ -20,6 +25,7 @@ import { MerchantDeliveryQuoteScreen } from "./src/screens/MerchantDeliveryQuote
 import { MerchantDeliveryOrderScreen } from "./src/screens/MerchantDeliveryOrderScreen";
 import { DeliveryRosterScreen } from "./src/screens/DeliveryRosterScreen";
 import { MarketplaceRequestAlert } from "./src/screens/MarketplaceRequestAlert";
+import { MerchantBillingScreen } from "./src/screens/MerchantBillingScreen";
 import { MoreScreen } from "./src/screens/MoreScreen";
 import { NotificationsScreen } from "./src/screens/NotificationsScreen";
 import { BusinessQuestionsScreen } from "./src/screens/BusinessQuestionsScreen";
@@ -92,7 +98,7 @@ function MobileWorkspace() {
   const [feedback,setFeedback]=useState<MobileActionFeedback|null>(null);
   const [consumerMode,setConsumerMode]=useState(false);
   const checkoutLock=useRef(false);
-  const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "providers" | "workspaceSwitch" | "pickupRequests" | "deliveryRoster" | "deliveryQuotes" | "deliveryOrders">("dashboard");
+  const [screen, setScreen] = useState<BottomNavTab | "notifications" | "questions" | "catalog" | "inventory" | "documents" | "suppliers" | "purchaseOrders" | "finance" | "operations" | "reports" | "businessAdmin" | "billing" | "providers" | "workspaceSwitch" | "pickupRequests" | "deliveryRoster" | "deliveryQuotes" | "deliveryOrders">("dashboard");
 
   useEffect(() => {
     let mounted = true;
@@ -121,15 +127,26 @@ function MobileWorkspace() {
     if(next.error)setFeedback({tone:"danger",title:"Sync needs attention",message:next.error});
     else if(next.phase==="READY"&&next.online===true)void refreshCommerce();
   };
-  const checkout = async (quickServe:boolean) => {
-    if(checkoutLock.current||!canSubmitMobileSale(model.snapshot))return;
+  const checkout = async (quickServe:boolean,reviewKey:string|null,quote:unknown) => {
+    if(checkoutLock.current||!canSubmitMobileSale(model.snapshot)||!mobileCheckoutQuoteReady(model.snapshot,reviewKey,quote))return;
     checkoutLock.current=true;
     try{
       const operation=model.checkout();setSnapshot(model.snapshot);
       const next=await operation;setSnapshot(next);
       if(next.phase==="READY"){
-        setFeedback(saleActionFeedback(next.saleNotice,next.error,quickServe));
-        if(next.saleNotice?.tone==="success"&&next.online===true)void refreshCommerce();
+        const electronic=next.saleNotice?.pendingElectronicSale,ready=next.bootstrap;
+        if(electronic&&ready?.status==="READY"){
+          const actor={userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id};
+          try{
+            const url=await api.preparePosElectronicCheckout(actor,electronic.saleId,electronic.totalMinor,Crypto.randomUUID());
+            const current=model.snapshot.bootstrap;
+            if(current?.status!=="READY"||current.user.id!==actor.userId||current.business.id!==actor.businessId||current.branch.id!==actor.branchId)throw Error("Workspace changed.");
+            await Linking.openURL(url);
+            setFeedback({tone:"info",title:"Awaiting electronic payment",message:"Customer approval and server verification are required. Open Sales to check this original payment."});
+            setScreen("sales");
+          }catch{setFeedback({tone:"warning",title:"Payment not completed",message:"The original sale is awaiting payment. Resume it from Sales; do not create another sale."});setScreen("sales");}
+        }else setFeedback(saleActionFeedback(next.saleNotice,next.error,quickServe));
+        if(next.online===true&&(next.saleNotice||next.error))void refreshCommerce();
       }
     }finally{checkoutLock.current=false;}
   };
@@ -138,7 +155,7 @@ function MobileWorkspace() {
     if(!safe())return false;
     try{return await runtime.canPrepareAppUpdate()&&safe();}catch{return false;}
   },[model,runtime]);
-  const getCurrentPending=useCallback(()=>runtime.getCurrentBusinessPendingCount(),[runtime]);
+  const getCurrentPending=useCallback(()=>runtime.getCurrentBranchPendingCount(),[runtime]);
   const getOwnCashShift = useCallback((businessId:string,branchId:string)=>
     api.getOwnCashShift(businessId,branchId),[api]);
   const ownCashShift = async (
@@ -205,8 +222,12 @@ function MobileWorkspace() {
   };
   const retry = async () => setSnapshot(await model.start());
 
-  const addCart = (item: Parameters<typeof model.addCart>[0]) => setSnapshot(model.addCart(item));
-  const changeQuantity = (key: string, quantity: number) => setSnapshot(model.setCartQuantity(key, quantity));
+  const addCart = (item: Parameters<typeof model.addCart>[0]) => {
+    const next=model.addCart(item);setSnapshot(next);if(next.error)setFeedback({tone:"warning",title:"Stock limit",message:next.error});
+  };
+  const changeQuantity = (key: string, quantity: number) => {
+    const next=model.setCartQuantity(key,quantity);setSnapshot(next);if(next.error)setFeedback({tone:"warning",title:"Stock limit",message:next.error});
+  };
   const removeCart = (key: string) => setSnapshot(model.removeCart(key));
   const selectPayment = (method: Parameters<typeof model.selectPaymentMethod>[0]) =>
     setSnapshot(model.selectPaymentMethod(method));
@@ -217,7 +238,7 @@ function MobileWorkspace() {
   const workspaceReady=snapshot.phase==="READY"&&ready!==null;
   const attendantOnly=ready?.membership.role==="POS_ATTENDANT";
   const activeScreen=attendantOnly?"sell":screen;
-  const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",providers:"Payment & SMS integrations",pickupRequests:"Pickup requests",deliveryQuotes:"Delivery quotations",deliveryOrders:"Delivery order requests",deliveryRoster:"Delivery personnel",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
+  const titleByScreen={dashboard:"Dashboard",sell:"Sell (POS)",sales:"Sales",customers:"Customers",catalog:"Catalog",inventory:"Inventory",documents:"Quotes & proformas",suppliers:"Suppliers & purchases",purchaseOrders:"Purchase orders",finance:"Cashbook & expenses",operations:"Operating days & shifts",reports:"Reports & analytics",businessAdmin:"Business administration",billing:"Subscription & billing",providers:"Payment & SMS integrations",pickupRequests:"Pickup requests",deliveryQuotes:"Delivery quotations",deliveryOrders:"Delivery order requests",deliveryRoster:"Delivery personnel",workspaceSwitch:"Switch workspace",more:"More",notifications:"Notifications",questions:"Business intelligence"} as const;
   const consumerUserId=snapshot.bootstrap?.status==="READY"||snapshot.bootstrap?.status==="NEEDS_BUSINESS"?snapshot.bootstrap.user.id:null;
   if(consumerMode&&!attendantOnly&&["SIGNED_OUT","NEEDS_BUSINESS","READY"].includes(snapshot.phase))return <SafeAreaView style={[styles.safeArea,styles.workspaceSafeArea]}><StatusBar barStyle="dark-content"/><NearMeScreen key={consumerUserId??"guest"} api={api} userId={consumerUserId} online={snapshot.online===true} onBack={()=>setConsumerMode(false)}/></SafeAreaView>;
   return (
@@ -260,6 +281,10 @@ function MobileWorkspace() {
             <View style={styles.flex}>
               {activeScreen === "dashboard" ? (
                 <DashboardScreen
+                  briefing={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessBriefingCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} currencyCode={ready.business.currencyCode} online={snapshot.online===true}/>:null}
+                  tasks={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessTasksCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
+                  syncReview={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<SyncReviewCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
+                  automation={ready&&ready.membership.role==="OWNER"?<BusinessAutomationCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
                   marketplaceAlert={ready&&ready.membership.role==="OWNER"&&snapshot.online===true?<MarketplaceRequestAlert key={[ready.user.id,ready.business.id,ready.branch.id].join(":")} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} onOpen={()=>setScreen("pickupRequests")}/>:null}
                   snapshot={snapshot}
                   onGoToSell={() => setScreen("sell")}
@@ -272,6 +297,9 @@ function MobileWorkspace() {
               {activeScreen === "sell" ? (
                 <PosScreen
                   receiptApi={api}
+                  pricingApi={api}
+                  paymentApi={api}
+                  onApplyPriceReview={(key,quote)=>setSnapshot(model.applyPosPriceReview(key,quote))}
                   snapshot={snapshot}
                   search={search}
                   onSearch={setSearch}
@@ -280,7 +308,7 @@ function MobileWorkspace() {
                   onQuantity={changeQuantity}
                   onRemove={removeCart}
                   onPayment={selectPayment}
-                  onCheckout={(quickServe) => { void checkout(quickServe); }}
+                  onCheckout={(quickServe,reviewKey,quote) => { void checkout(quickServe,reviewKey,quote); }}
                   getOwnCashShift={getOwnCashShift}
                   onOwnCashShift={ownCashShift}
                 />
@@ -291,13 +319,14 @@ function MobileWorkspace() {
                   snapshot={snapshot}
                   onSync={() => { void sync(); }}
                   onGoToSell={() => setScreen("sell")}
+                  onLookupHeldReceipts={()=>runtime.getHeldReceiptEvidence()}
                   onReversal={recordSaleReversal} onFeedback={setFeedback}
                 />
               ) : null}
               {activeScreen === "customers" && ready ? (
                 <CustomersScreen
-                  key={ready.user.id+":"+ready.membership.businessId+":"+ready.membership.role}
-                  api={api} businessId={ready.membership.businessId}
+                  key={ready.user.id+":"+ready.membership.businessId+":"+ready.branch.id+":"+ready.membership.role}
+                  api={api} userId={ready.user.id} businessId={ready.membership.businessId}
                   role={ready.membership.role} currencyCode={ready.business.currencyCode}
                   branchId={ready.branch.id} onReceipt={recordCustomerReceipt}
                   timezone={ready.branch.timezone} online={snapshot.online===true}
@@ -305,7 +334,7 @@ function MobileWorkspace() {
               ) : null}
               {(activeScreen==="catalog"||activeScreen==="inventory")&&ready ? (
                 <CatalogStockScreen key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role+":"+activeScreen}
-                  mode={activeScreen} api={api} businessId={ready.business.id} branchId={ready.branch.id}
+                  mode={activeScreen} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id}
                   currencyCode={ready.business.currencyCode} role={ready.membership.role} online={snapshot.online===true}
                   queueVersion={ready.queue.pending+":"+ready.queue.failed} onBack={()=>setScreen("more")}
                   onFeedback={setFeedback} onAdjustment={recordStockAdjustment} onCatalogChanged={()=>{void refreshCommerce();}}/>
@@ -313,12 +342,12 @@ function MobileWorkspace() {
               {activeScreen==="documents"&&ready?<DocumentsScreen
                 feedbackOpen={Boolean(feedback)}
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
-                api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
+                api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 online={snapshot.online===true} currencyCode={ready.business.currencyCode}
                 onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="suppliers"&&ready?<SuppliersScreen
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
-                api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
+                api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 online={snapshot.online===true} currencyCode={ready.business.currencyCode}
                 onRecord={recordSupplierTransaction} onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="purchaseOrders"&&ready?<PurchaseOrdersScreen
@@ -341,9 +370,12 @@ function MobileWorkspace() {
                 api={api} businessId={ready.business.id} branchId={ready.branch.id} branchName={ready.branch.name}
                 role={ready.membership.role} online={snapshot.online===true} currencyCode={ready.business.currencyCode}
                 onBack={()=>setScreen("more")}/>:null}
+              {activeScreen==="billing"&&ready?<MerchantBillingScreen
+                key={[ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId,snapshot.online===true].join(":")}
+                api={api} userId={ready.user.id} businessId={ready.business.id} role={ready.membership.role} online={snapshot.online===true} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="businessAdmin"&&ready?<BusinessAdminScreen
                 key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
-                api={api} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
+                api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} role={ready.membership.role}
                 staffId={ready.membership.staffId} online={snapshot.online===true}
                 portalOrigin={process.env.EXPO_PUBLIC_TRADEOS_API_BASE??DEFAULT_API_BASE}
                 onChanged={()=>{if(!checkoutLock.current){checkoutLock.current=true;void model.start().then(setSnapshot).finally(()=>{checkoutLock.current=false;});}}}
@@ -378,6 +410,7 @@ function MobileWorkspace() {
                   onGoToWorkspaceSwitch={()=>setScreen("workspaceSwitch")}
                   onGoToProviders={()=>setScreen("providers")}
                   onGoToBusinessAdmin={()=>setScreen("businessAdmin")}
+                  onGoToBilling={()=>setScreen("billing")}
                   onGoToReports={()=>setScreen("reports")}
                   onGoToOperations={()=>setScreen("operations")}
                   onGoToFinance={()=>setScreen("finance")}
@@ -422,7 +455,7 @@ function MobileWorkspace() {
               ) : null}
             </View>
             <BottomNav
-              active={activeScreen === "notifications" || activeScreen === "questions" || activeScreen==="catalog" || activeScreen==="inventory" || activeScreen==="documents" || activeScreen==="suppliers" || activeScreen==="purchaseOrders" || activeScreen==="finance" || activeScreen==="operations" || activeScreen==="reports" || activeScreen==="businessAdmin" || activeScreen==="providers" || activeScreen==="workspaceSwitch" || activeScreen==="pickupRequests" || activeScreen==="deliveryRoster" || activeScreen==="deliveryQuotes" || activeScreen==="deliveryOrders" ? "more" : activeScreen}
+              active={activeScreen === "notifications" || activeScreen === "questions" || activeScreen==="catalog" || activeScreen==="inventory" || activeScreen==="documents" || activeScreen==="suppliers" || activeScreen==="purchaseOrders" || activeScreen==="finance" || activeScreen==="operations" || activeScreen==="reports" || activeScreen==="businessAdmin" || activeScreen==="billing" || activeScreen==="providers" || activeScreen==="workspaceSwitch" || activeScreen==="pickupRequests" || activeScreen==="deliveryRoster" || activeScreen==="deliveryQuotes" || activeScreen==="deliveryOrders" ? "more" : activeScreen}
               onChange={next=>{if(!checkoutLock.current)setScreen(next);}}
               attendantOnly={attendantOnly}
               onSignOut={()=>{if(!checkoutLock.current)setFeedback(signOutFeedback);}}

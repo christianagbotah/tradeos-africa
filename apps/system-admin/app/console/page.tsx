@@ -1,4 +1,5 @@
 "use client";
+import {formatAdminMoney as formatMoney} from "../components/admin-money";
 
 import { useEffect, useState, type ComponentType, type SVGProps } from "react";
 import Link from "next/link";
@@ -245,9 +246,6 @@ function MetricFact({ label, value }: { label: string; value: string }) {
   return <div><span>{label}</span><strong>{value}</strong></div>;
 }
 
-function formatMoney(amountMinor: number, currencyCode: string): string {
-  return `${currencyCode} ${(amountMinor / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
 
 interface QuickLinkProps {
   href: string;

@@ -22,7 +22,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
 
   app.get("/api/admin/automation/policies", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { policies: await listAutomationPolicies(pool, admin) };
     } catch (error) {
       return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_POLICIES_FAILED", "Automation policies could not be loaded.");
@@ -31,7 +31,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
 
   app.post<{ Body: Record<string, unknown> }>("/api/admin/automation/policies", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       const policy = await createAutomationPolicy(pool, admin, request.body ?? {});
       return reply.code(201).send({ policy });
     } catch (error) {
@@ -43,7 +43,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
     "/api/admin/automation/policies/:policyId",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { policy: await updateAutomationPolicyVersion(pool, admin, request.params.policyId, request.body ?? {}) };
       } catch (error) {
         return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_POLICY_UPDATE_FAILED", "Automation policy could not be updated.");
@@ -53,7 +53,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
 
   app.get("/api/admin/automation/runs", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { runs: await listAutomationRuns(pool, admin) };
     } catch (error) {
       return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_RUNS_FAILED", "Automation runs could not be loaded.");
@@ -62,7 +62,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
 
   app.post<{ Body: Record<string, unknown> }>("/api/admin/automation/evaluate", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { run: await evaluateAutomationPolicy(pool, admin, request.body ?? {}) };
     } catch (error) {
       return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_EVALUATION_FAILED", "Automation policy could not be evaluated.");
@@ -73,7 +73,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
     "/api/admin/automation/runs/:runId/approve",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { run: await approvePinnedAutomationRun(pool, admin, request.params.runId, request.body ?? {}) };
       } catch (error) {
         return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_APPROVAL_FAILED", "Automation run could not be approved.");
@@ -85,7 +85,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
     "/api/admin/automation/runs/:runId/reject",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { run: await rejectPinnedAutomationRun(pool, admin, request.params.runId, request.body ?? {}) };
       } catch (error) {
         return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_REJECTION_FAILED", "Automation run could not be rejected.");
@@ -97,7 +97,7 @@ export function registerPlatformAdminAutomationRoutes(app: FastifyInstance, pool
     "/api/admin/automation/runs/:runId/retry",
     async (request, reply) => {
       try {
-        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+        const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
         return { run: await retryFailedAutomationRun(pool, admin, request.params.runId, request.body ?? {}) };
       } catch (error) {
         return sendAutomationError(request, reply, error, "ADMIN_AUTOMATION_RETRY_FAILED", "Automation run could not be retried.");

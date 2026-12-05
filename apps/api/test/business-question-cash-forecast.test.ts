@@ -98,6 +98,23 @@ describe("Ask TradeOS cash forecast", () => {
     expect(result.limitations.join(" ")).toMatch(/not guaranteed balances/);
   });
 
+  it("renders the same canonical obligation scenario with correct currency exponents", () => {
+    for (const [currencyCode, displayed] of [["UGX", "−USh 6,500"], ["TND", "−DT 6.500"]] as const) {
+      const actual = buildCashForecast(input({
+        currencyCode, openingCashMinor:10000, horizonDays:3,
+        obligations:[{date:"2026-11-16",customerInflowsMinor:1500,overdueCustomerInflowsMinor:0,
+          customerObligationCount:1,supplierOutflowsMinor:18000,overdueSupplierOutflowsMinor:0,
+          supplierObligationCount:1}],
+        openCustomerObligationCount:1,openSupplierObligationCount:1,
+      }));
+      const result = summarizeCashForecast(actual, base);
+      expect(result.answer).toContain(displayed);
+      expect(result.evidence).toEqual(expect.arrayContaining([
+        expect.objectContaining({key:"projectedClosingCashMinor",value:-6500}),
+      ]));
+    }
+  });
+
   it("marks a 14-day operating history scenario as limited, never bank-verified", () => {
     const dates=Array.from({length:14},(_,i)=>{
       const date=new Date(Date.UTC(2026,9,31+i)).toISOString().slice(0,10);

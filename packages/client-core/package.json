@@ -14,6 +14,11 @@
       "types": "./src/sync-runtime.ts",
       "react-native": "./src/sync-runtime.ts",
       "default": "./dist/sync-runtime.js"
+    },
+    "./session-fence": {
+      "types": "./src/session-fence.ts",
+      "react-native": "./src/session-fence.ts",
+      "default": "./dist/session-fence.js"
     }
   },
   "scripts": {
@@ -24,7 +29,7 @@
   },
   "devDependencies": {
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "4.1.12"
   },
   "dependencies": {
     "@tradeos/contracts": "workspace:*"

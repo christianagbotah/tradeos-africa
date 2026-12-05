@@ -337,8 +337,13 @@ export function validateCatalogInput(body: CreateCatalogItemBody) {
     return { fromUnitCode, toUnitCode, factor: conversion.factor };
   });
 
+  let converter: UnitConverter;
+  try {
+    converter = new UnitConverter(conversions.map((conversion) => ({ from: conversion.fromUnitCode, to: conversion.toUnitCode, factor: conversion.factor })));
+  } catch {
+    throw new CatalogError("Conversion factors must define consistent, representable unit paths", 400, "CONVERSION_GRAPH_INVALID");
+  }
   if (trackStock && stockUnitCode) {
-    const converter = new UnitConverter(conversions.map((conversion) => ({ from: conversion.fromUnitCode, to: conversion.toUnitCode, factor: conversion.factor })));
     for (const unit of units.filter((candidate) => candidate.canPurchase || candidate.canSell)) {
       if (unit.code === stockUnitCode) continue;
       try { converter.convert(1, unit.code, stockUnitCode); }

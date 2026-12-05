@@ -1,0 +1,7 @@
+.panel{padding:16px;border:1px solid var(--tos-border,#dbe1e8);background:var(--tos-surface,#fff);border-radius:12px;display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.heading h3{margin:0;font-size:1rem;font-weight:700}.heading p,.message,.delivery p{margin:0;font-size:.85rem}
+.panel button{padding:8px 12px;border:1px solid var(--tos-border,#9ca8b5);border-radius:8px;cursor:pointer;background:var(--tos-surface,#fff);color:var(--tos-text,#152235);font-size:.85rem;justify-self:start}
+.panel button:disabled{opacity:.55;cursor:not-allowed}.delivery{display:grid;gap:9px;padding:10px;border:1px solid var(--tos-border,#dbe1e8);border-radius:8px;min-width:0}
+.delivery .heading span{font-size:.75rem;font-weight:700}.confirm{display:grid;gap:8px}.confirm label{display:flex;gap:8px;align-items:flex-start;font-size:.85rem}.confirm input{flex-shrink:0;margin-top:3px}
+@media print{.panel{display:none!important}}

@@ -1,3 +1,4 @@
+import { remainingSaleQuantity } from "@tradeos/contracts";
 import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
@@ -402,13 +403,24 @@ export function registerSalesReadRoutes(app: FastifyInstance, pool: DatabasePool
           line_cost_minor: string | number;
           line_total_minor: string | number;
           quantity_returned: string | number;
+          line_net_minor: string | number;
+          net_reversed_minor: string | number;
+          tax_reversed_minor: string | number;
         }>(
           `SELECT sl.id,sl.item_id,sl.item_name_snapshot,sl.item_kind,sl.quantity,sl.sale_unit_code,
-                  sl.unit_net_minor,sl.unit_tax_minor,sl.line_tax_minor,sl.unit_cost_minor,sl.line_cost_minor,sl.line_total_minor,
+                  sl.unit_net_minor,sl.unit_tax_minor,sl.line_net_minor,sl.line_tax_minor,sl.unit_cost_minor,sl.line_cost_minor,sl.line_total_minor,
                   COALESCE((SELECT SUM(rl.quantity)
                     FROM return_lines rl JOIN return_cases rc ON rc.id=rl.return_case_id
                     WHERE rl.original_sale_line_id=sl.id
-                      AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS quantity_returned
+                      AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS quantity_returned,
+              COALESCE((SELECT SUM(rl.net_revenue_reversal_minor) FROM return_lines rl
+                JOIN return_cases rc ON rc.id=rl.return_case_id
+                WHERE rl.original_sale_line_id=sl.id
+                  AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS net_reversed_minor,
+              COALESCE((SELECT SUM(rl.tax_reversal_minor) FROM return_lines rl
+                JOIN return_cases rc ON rc.id=rl.return_case_id
+                WHERE rl.original_sale_line_id=sl.id
+                  AND rc.status IN ('PENDING_APPROVAL','APPROVED','PROCESSING','COMPLETED')),0) AS tax_reversed_minor
            FROM sale_lines sl
            WHERE sl.sale_id=$1 AND sl.business_id=$2
            ORDER BY sl.created_at,sl.id`,
@@ -453,7 +465,7 @@ export function registerSalesReadRoutes(app: FastifyInstance, pool: DatabasePool
                 itemKind: line.item_kind,
                 quantity,
                 quantityReturned,
-                quantityReturnable: Math.max(0, quantity - quantityReturned),
+                quantityReturnable: remainingSaleQuantity(quantity, quantityReturned),
                 saleUnitCode: line.sale_unit_code,
                 unitNetMinor: Number(line.unit_net_minor),
                 unitTaxMinor: Number(line.unit_tax_minor),
@@ -461,6 +473,10 @@ export function registerSalesReadRoutes(app: FastifyInstance, pool: DatabasePool
                 unitCostMinor: Number(line.unit_cost_minor),
                 lineCostMinor: Number(line.line_cost_minor),
                 lineTotalMinor: Number(line.line_total_minor),
+                returnAmountBasis: {
+                  netMinor: Number(line.line_net_minor), taxMinor: Number(line.line_tax_minor),
+                  netReversedMinor: Number(line.net_reversed_minor), taxReversedMinor: Number(line.tax_reversed_minor),
+                },
               };
             }),
             payments: payments.rows.map((payment) => ({

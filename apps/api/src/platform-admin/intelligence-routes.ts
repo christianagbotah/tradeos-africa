@@ -12,7 +12,7 @@ export function registerPlatformAdminIntelligenceRoutes(app: FastifyInstance, po
 
   app.post<{ Body: Record<string, unknown> }>("/api/admin/intelligence/query", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return await service.query(admin, request.body ?? {});
     } catch (error) {
       return sendIntelligenceError(request, reply, error, "ADMIN_AI_QUERY_FAILED", "Platform intelligence query could not be completed.");
@@ -21,7 +21,7 @@ export function registerPlatformAdminIntelligenceRoutes(app: FastifyInstance, po
 
   app.post<{ Body: Record<string, unknown> }>("/api/admin/intelligence/briefing", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return await service.briefing(admin, request.body ?? {});
     } catch (error) {
       return sendIntelligenceError(request, reply, error, "ADMIN_AI_BRIEFING_FAILED", "Platform intelligence briefing could not be completed.");

@@ -97,6 +97,13 @@ async function count(table:string,businessId:string) {
 describe("supplier PO linked stock receipts",()=>{
   it("posts two partial deliveries through the existing stock/payable path with invoice cost variance",async()=>{
     const m=await setup("two-deliveries");
+    await pool.query("UPDATE supplier_purchase_orders SET expected_delivery_at=current_date-1 WHERE id=$1",[m.orderId]);
+    const supplierActivity=async()=>{
+      const r=await app.inject({method:"GET",url:`/v1/intelligence/accounts/supplier/${m.supplierId}?businessId=${m.businessId}&branchId=${m.branchId}`,headers:m.headers});
+      expect(r.statusCode,r.body).toBe(200);
+      return r.json().supplierActivity;
+    };
+    expect(await supplierActivity()).toMatchObject({openOrderCount:1,overdueOrderCount:1,undatedOrderCount:0,receiptCount:0,receiptMinor:0});
     const initial=await order(m);
     expect(initial).toMatchObject({receiptCount:0,fulfillmentStatus:"NOT_RECEIVED",
       canReceive:true,priceVarianceMinor:0});
@@ -113,6 +120,7 @@ describe("supplier PO linked stock receipts",()=>{
     const replayChange=await receive(m,"po-partial-a",payload(m,[5,1]));
     expect(replayChange).toMatchObject({status:"REJECTED",
       errorCode:"PURCHASE_REPLAY_CONFLICT"});
+    expect(await supplierActivity()).toMatchObject({openOrderCount:1,overdueOrderCount:1,receiptCount:1,receiptMinor:16000,creditReceiptMinor:16000});
     const partial=await order(m);
     expect(partial).toMatchObject({receiptCount:1,fulfillmentStatus:"PARTIAL",
       canReceive:true,receivedTotalMinor:16000});
@@ -121,6 +129,7 @@ describe("supplier PO linked stock receipts",()=>{
     const second=await receive(m,"po-partial-b",payload(m,[6,2],[1600,10000]));
     expect(second.status).toBe("APPLIED");
     expect(second.result?.totalMinor).toBe(29_600);
+    expect(await supplierActivity()).toMatchObject({openOrderCount:0,overdueOrderCount:0,receiptCount:2,receiptMinor:45600,creditReceiptMinor:45600,otherReceiptMinor:0});
     const complete=await order(m);
     expect(complete).toMatchObject({receiptCount:2,fulfillmentStatus:"RECEIVED",
       canReceive:false,receivedTotalMinor:45600,priceVarianceMinor:600});

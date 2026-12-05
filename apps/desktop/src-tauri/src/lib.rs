@@ -132,6 +132,43 @@ fn hex_encode(bytes: [u8; 32]) -> String {
     s
 }
 
+// Only a verified provider payment page may leave the privileged webview.
+fn verified_payment_url(raw: &str) -> Result<tauri::Url, String> {
+    if raw.len() > 4096 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid payment page.".into());
+    }
+    let url = tauri::Url::parse(raw).map_err(|_| "Invalid payment page.")?;
+    if url.scheme() != "https" || url.host_str() != Some("pay.hubtel.com")
+        || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some() || url.fragment().is_some() {
+        return Err("Untrusted payment page.".into());
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_verified_payment_page(url: String) -> Result<(), String> {
+    let verified = verified_payment_url(&url)?;
+    // The Rust-only opener exposes no broad shell or path capability.
+    tauri_plugin_opener::open_url(verified.as_str(), None::<&str>)
+        .map_err(|_| "Payment page could not be opened in the system browser.".into())
+}
+
+#[cfg(test)]
+mod payment_url_tests {
+    use super::verified_payment_url;
+    #[test]
+    fn only_official_https_payment_host() {
+        assert!(verified_payment_url("https://pay.hubtel.com/checkout/example").is_ok());
+        for invalid in [
+            "http://pay.hubtel.com/a", "https://pay.hubtel.com.evil.test/a",
+            "https://pay.hubtel.com@evil.test/a", "https://user@pay.hubtel.com/a",
+            "https://pay.hubtel.com:444/a", "https://pay.hubtel.com/a#fragment",
+            "file:///tmp/a", "javascript:alert(1)", "https://pay.hubtel.com/a b",
+        ] { assert!(verified_payment_url(invalid).is_err(), "accepted {invalid}"); }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The salt is resolved at startup and stored in a thread-local so the
@@ -185,7 +222,7 @@ pub fn run() {
             key.to_vec()
         })
         .build())
-        .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret])
+        .invoke_handler(tauri::generate_handler![get_vault_secret, delete_vault_secret, open_verified_payment_page])
         .run(tauri::generate_context!())
         .expect("error while running TradeOS desktop application");
 }

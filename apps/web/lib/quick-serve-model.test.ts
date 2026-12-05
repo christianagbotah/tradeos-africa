@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SellableItem } from "./catalog-read-model";
-import { quickServeStorageKey, cleanQuickServeFavourites, quickServeTiles, quickServeGroups } from "./quick-serve-model";
+import { quickServeStorageKey, cleanQuickServeFavourites, quickServeTiles, quickServeGroups, visibleQuickServeGroups, QUICK_SERVE_GROUP_PAGE } from "./quick-serve-model";
 
 const create=(name:string,priceMinor:number,kind:SellableItem["kind"]="PREPARED_PRODUCT"):SellableItem=>({
   key:name+":PORTION", itemId:name, name, sku:null, kind, unitCode:"PORTION",
@@ -64,4 +64,19 @@ describe("Quick Serve: fast food-vendor catalogue",()=>{
     expect(quickServeTiles([small,large],[])).toHaveLength(2);
     expect(new Set([small.key,large.key]).size).toBe(2);
   });
+});
+
+describe("Quick Serve menu expansion",()=>{
+ it("keeps all matching products accessible and keeps each price group intact",()=>{
+  const items=Array.from({length:80},(_,i)=>create("Meal "+String(i).padStart(2,"0"),1000));
+  const last=items[79]!;
+  const extra={...last,key:last.itemId+":LARGE",unitCode:"LARGE",priceMinor:2000};
+  const groups=quickServeGroups([...items,extra],[last.key]);
+  const initial=visibleQuickServeGroups(groups,QUICK_SERVE_GROUP_PAGE);
+  expect(initial.total).toBe(80);expect(initial.groups).toHaveLength(24);expect(initial.hasMore).toBe(true);
+  expect(initial.groups[0]?.options).toHaveLength(2);
+  const all=visibleQuickServeGroups(groups,96);
+  expect(all.groups).toHaveLength(80);expect(all.hasMore).toBe(false);
+  expect(new Set(all.groups.flatMap(g=>g.options.map(i=>i.key))).size).toBe(81);
+ });
 });
