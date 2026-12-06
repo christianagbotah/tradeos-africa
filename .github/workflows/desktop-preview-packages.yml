@@ -149,7 +149,12 @@ jobs:
           $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger-stderr.txt'
           # Stop at a second-chance exception, not the first benign AV.
           # k emits stack frames only; never dump memory or environment.
-          $arguments = '-c "sxd av;g;.lastevent;.ecxr;k 24;q" "' + $exe + '"'
+          $commands = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger.cmd'
+          @'
+          sxd -c2 ".echo TRADEOS_STACK_BEGIN;.ecxr;kn 24;lm a @rip;.echo TRADEOS_STACK_END;q" av
+          g
+          '@ | Set-Content -LiteralPath $commands -Encoding ascii
+          $arguments = '-cf "' + $commands + '" "' + $exe + '"'
           $debugger = Start-Process -FilePath $cdb -ArgumentList $arguments -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderr
           try {
             if (!$debugger.WaitForExit(90000)) {
@@ -163,13 +168,21 @@ jobs:
           if (Test-Path -LiteralPath $log) {
             # Print exception code and native frame names only; omit raw addresses,
             # parameters, register state, source paths and other debugger text.
+            $inside = $false
+            $frames = 0
             foreach ($line in Get-Content -LiteralPath $log) {
-              if ($line -match '(?i)(?:exception code|code)\s*[:=]?\s*(c0000005|80000003|c0000409)\b') {
-                Write-Host ("Native exception: " + $Matches[1])
-              } elseif ($line -match '^\s*[0-9a-fA-F]{2}\s+[0-9a-fA-F`]+\s+[0-9a-fA-F`]+\s+([A-Za-z0-9_.-]+![A-Za-z0-9_:$?@<>.,~+-]+(?:\+0x[0-9a-fA-F]+)?)') {
+              if ($line.Trim() -eq 'TRADEOS_STACK_BEGIN') { $inside = $true; continue }
+              if ($line.Trim() -eq 'TRADEOS_STACK_END') { $inside = $false; continue }
+              if (!$inside) { continue }
+              # Match symbolized and module+offset frames. Never print raw addresses or memory.
+              if ($frames -lt 30 -and $line -match '^\s*[0-9a-fA-F]{2}\s+(?:[0-9a-fA-F`]+\s+){1,3}([A-Za-z_][A-Za-z0-9_.-]*(?:![A-Za-z0-9_:$?@<>.,~+-]+)?\+0x[0-9a-fA-F]+|[A-Za-z_][A-Za-z0-9_.-]*![A-Za-z0-9_:$?@<>.,~+-]+)') {
                 Write-Host ("Native frame: " + $Matches[1])
+                $frames++
+              } elseif ($line -match '^\s*[0-9a-fA-F`]+\s+[0-9a-fA-F`]+\s+([A-Za-z_][A-Za-z0-9_.-]+)\s*$') {
+                Write-Host ("Fault module: " + $Matches[1])
               }
             }
+            Write-Host "Sanitized native frames collected: $frames"
           }
           Write-Host 'Diagnostic attempt completed. Original Windows launch failure remains authoritative.'
 
