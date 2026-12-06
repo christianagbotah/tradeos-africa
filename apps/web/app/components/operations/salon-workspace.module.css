@@ -1,0 +1,13 @@
+.shell{display:grid;gap:16px;max-width:1440px;margin:auto;padding:16px 12px 40px;color:var(--tos-text,#17263d)}
+.header,.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;min-width:0}
+.header>div{min-width:0}.header h1{font-size:27px;line-height:1.2;margin:3px 0 6px;font-weight:750}.header h2,.panel h2{font-size:17px;line-height:1.35;margin:4px 0;font-weight:700;overflow-wrap:anywhere}
+.eyebrow{font-size:11px;font-weight:700;letter-spacing:.055em;color:var(--tos-text-muted,#63748a);margin:0;text-transform:uppercase}
+.muted{font-size:13px;line-height:1.5;color:var(--tos-text-muted,#63748a);margin:0;overflow-wrap:anywhere}
+.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}.toolbar,.panel,.card{border:1px solid var(--tos-border,#dce5ee);background:var(--tos-surface,#fff);border-radius:12px;padding:14px;min-width:0}
+.panel,.card{display:grid;gap:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px;align-items:start}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px}.panel fieldset{border:0;padding:0;margin:0;display:grid;gap:12px;min-width:0}
+.shell label{display:grid;gap:6px;font-size:13px;font-weight:600;min-width:0}.shell input,.shell select{font:inherit;min-height:44px;width:100%;min-width:0;box-sizing:border-box;padding:8px 10px;border:1px solid var(--tos-border,#a9bacb);border-radius:8px;background:var(--tos-surface,#fff);color:inherit}
+.time{margin:0;color:var(--tos-text-muted,#63748a);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.badge{font-size:12px;font-weight:650;border:1px solid var(--tos-border,#a9bacb);border-radius:6px;padding:5px 8px;white-space:nowrap}.badge[data-state="COMPLETED"]{color:#166534;background:#dcfce7}.badge[data-state="IN_SERVICE"]{color:#854d0e;background:#fef3c7}
+.warning,.success{font-size:13px;line-height:1.5;padding:10px 12px;border-radius:8px;margin:0;overflow-wrap:anywhere}.warning{color:#9f1239;background:#fff1f2}.success{color:#166534;background:#dcfce7}
+@media(max-width:520px){.shell{padding:8px 4px 28px;gap:12px}.header h1{font-size:23px}.toolbar,.panel,.card{padding:12px}.toolbar>label{width:100%}.toolbar>.actions{width:100%}.toolbar>.actions>label{flex:1;min-width:120px}.card .actions>button{flex:1}}

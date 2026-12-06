@@ -30,3 +30,10 @@ it("prioritizes food preparation for eligible owners but never grants kitchen ac
   expect(dashboardQuickActionSegments("OWNER", "RETAIL_HARDWARE")).not.toContain("kitchen");
   expect(dashboardQuickActionSegments("POS_ATTENDANT", "FOOD")).toEqual(["sell"]);
 });
+
+it("offers salon appointment shortcuts only in an eligible salon workspace",()=>{
+ expect(dashboardQuickActionSegments("OWNER","SALON_BARBER")).toEqual(["sell","salon","catalog","customers"]);
+ expect(dashboardQuickActionSegments("MANAGER","SALON_BARBER")).toContain("salon");
+ expect(dashboardQuickActionSegments("CASHIER","SALON_BARBER")).not.toContain("salon");
+ expect(dashboardQuickActionSegments("OWNER","FOOD")).not.toContain("salon");
+});

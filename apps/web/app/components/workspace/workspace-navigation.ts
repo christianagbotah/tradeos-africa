@@ -58,6 +58,7 @@ export interface WorkspaceNavItem {
   visibleTo?: readonly WorkspaceRole[];
   /** Whether this item is "primary" (shown in the mobile bottom nav). */
   primary?: boolean;
+  businessTypes?: readonly string[];
 }
 
 const ALL_ROLES: readonly WorkspaceRole[] = [
@@ -99,6 +100,7 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavItem[] = [
   { id: "dashboard", segment: "dashboard", label: "Dashboard", shortLabel: "Home", group: "Trade", icon: IconDashboard, primary: true },
   { id: "sell", segment: "sell", label: "Sell (POS)", shortLabel: "Sell", group: "Trade", icon: IconSell, visibleTo: WRITE_ROLES, primary: true },
   { id: "sales", segment: "sales", label: "Sales", shortLabel: "Sales", group: "Trade", icon: IconSales, primary: true },
+  { id: "salon", segment: "salon", label: "Appointments", shortLabel: "Bookings", group: "Trade", icon: IconOperations, visibleTo: ["OWNER","ADMIN","MANAGER"], businessTypes:["SALON_BARBER"] },
   { id: "kitchen", segment: "kitchen", label: "Kitchen & bar", shortLabel: "Kitchen", group: "Trade", icon: IconOperations, visibleTo: ["OWNER","ADMIN","MANAGER"] },
   { id: "documents", segment: "documents", label: "Quotes & proformas", shortLabel: "Quotes", group: "Trade", icon: IconReceipt },
   { id: "pricing", segment: "pricing", label: "Prices & approvals",
@@ -119,25 +121,25 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavItem[] = [
 ];
 
 /** Returns the nav items visible to the given role. */
-export function visibleNavItems(role: WorkspaceRole | null | undefined): readonly WorkspaceNavItem[] {
+export function visibleNavItems(role: WorkspaceRole | null | undefined, businessType?: string): readonly WorkspaceNavItem[] {
   if (!role) return [];
   // SELL is shared with wider WRITE_ROLES; never let this list implicitly
   // grant attendant access to pricing/inventory or future write modules.
   if (role === "POS_ATTENDANT") return WORKSPACE_NAV_ITEMS.filter(item=>item.segment==="sell");
-  return WORKSPACE_NAV_ITEMS.filter((item) => (item.visibleTo ?? ALL_ROLES).includes(role));
+  return WORKSPACE_NAV_ITEMS.filter((item) => (item.visibleTo ?? ALL_ROLES).includes(role) && (!item.businessTypes || (businessType !== undefined && item.businessTypes.includes(businessType))));
 }
 
 /** Returns the primary nav items (mobile bottom nav). Falls back to first 4. */
-export function primaryNavItems(role: WorkspaceRole | null | undefined): readonly WorkspaceNavItem[] {
-  const visible = visibleNavItems(role);
+export function primaryNavItems(role: WorkspaceRole | null | undefined, businessType?: string): readonly WorkspaceNavItem[] {
+  const visible = visibleNavItems(role, businessType);
   const primary = visible.filter((item) => item.primary);
   return primary.length >= 4 ? primary : visible.slice(0, 4);
 }
 
 /** Returns the secondary (overflow) nav items shown in the mobile "more" sheet. */
-export function secondaryNavItems(role: WorkspaceRole | null | undefined): readonly WorkspaceNavItem[] {
-  const visible = visibleNavItems(role);
-  const primaryIds = new Set(primaryNavItems(role).map((item) => item.id));
+export function secondaryNavItems(role: WorkspaceRole | null | undefined, businessType?: string): readonly WorkspaceNavItem[] {
+  const visible = visibleNavItems(role, businessType);
+  const primaryIds = new Set(primaryNavItems(role, businessType).map((item) => item.id));
   return visible.filter((item) => !primaryIds.has(item.id));
 }
 
@@ -149,8 +151,9 @@ export function findNavItem(segment: string): WorkspaceNavItem | undefined {
 /** Groups visible items by their `group` field for sidebar rendering. */
 export function groupedNavItems(
   role: WorkspaceRole | null | undefined,
+  businessType?: string,
 ): readonly { readonly group: WorkspaceNavItem["group"]; readonly items: readonly WorkspaceNavItem[] }[] {
-  const visible = visibleNavItems(role);
+  const visible = visibleNavItems(role, businessType);
   const order: readonly WorkspaceNavItem["group"][] = ["Trade", "Inventory", "Master data", "Money", "Insights", "System"];
   return order.map((group) => ({
     group,
@@ -173,11 +176,11 @@ export interface MobileMoreGroup {
   items: readonly MobileMoreLink[];
 }
 
-export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefined): readonly MobileMoreGroup[] {
+export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefined, businessType?: string): readonly MobileMoreGroup[] {
   if (!role) return [];
   // A dedicated POS login must never promote other workspace routes.
   if (role === "POS_ATTENDANT") return [];
-  const secondary = secondaryNavItems(role);
+  const secondary = secondaryNavItems(role, businessType);
   const linksFor = (segments: readonly string[]) => secondary
     .filter((item) => segments.includes(item.segment))
     .map((item) => ({ id: item.id, label: item.label, href: `/${item.segment}`, icon: item.icon }));
@@ -197,7 +200,7 @@ export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefine
 
   return [
     { id: "stock", title: "Sales & stock", items: linksFor(["documents", "pricing", "catalog", "marketplace", "marketplace/delivery", "inventory", "returns", "purchases", "purchase-orders"]) },
-    { id: "insights", title: "Operations & insights", items: linksFor(["cashbook", "operations", "kitchen", "business-pulse", "reports"]) },
+    { id: "insights", title: "Operations & insights", items: linksFor(["cashbook", "operations", "salon", "kitchen", "business-pulse", "reports"]) },
     { id: "account", title: "Business & account", items: accountLinks },
   ].filter((group) => group.items.length > 0);
 }
