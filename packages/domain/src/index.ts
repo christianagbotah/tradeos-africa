@@ -11,3 +11,5 @@ export * from "./marketplace-quote.js";
 export * from "./marketplace-dispatch.js";
 
 export * from "./kitchen-tickets.js";
+
+export * from "./salon-bookings.js";

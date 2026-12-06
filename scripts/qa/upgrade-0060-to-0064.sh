@@ -63,7 +63,7 @@ migration_source="$(realpath packages/db/migrations)"
 # The new 0084 kitchen proposal is tested independently by its synthetic schema workflow.
 migration_dir="$base/review-migrations"
 mkdir -p "$migration_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0084_kitchen_preparation_tickets.sql' -exec cp {} "$migration_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0084_kitchen_preparation_tickets.sql' ! -name '0085_salon_bookings.sql' -exec cp {} "$migration_dir"/ \;
 test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir"
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 82
@@ -124,18 +124,35 @@ printf 'Historical outbox rehearsal passed: real durable feed acknowledgement; n
 # Preserve fingerprints of every pre-kitchen table, including feed receipts.
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-kitchen.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-kitchen.sql" > "$base/pre-kitchen"
-test "$(find "$migration_source" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
+test "$(find "$migration_source" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 84
+kitchen_dir="$base/kitchen-inventory"
+mkdir "$kitchen_dir"
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' -exec cp {} "$kitchen_dir"/ \;
+test "$(find "$kitchen_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
 test -f "$migration_source/0084_kitchen_preparation_tickets.sql"
 test -z "$(find "$migration_source" -maxdepth 1 -name '0083*.sql' -print)"
-pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/kitchen-upgrade"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$kitchen_dir" | tee "$base/kitchen-upgrade"
 grep -F '1 applied, 82 already applied' "$base/kitchen-upgrade"
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 83
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 83
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM kitchen_preparation_tickets")" -eq 0
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM business_event_feed")" -eq 6
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM outbox_events WHERE published_at IS NULL")" -eq 0
-pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/kitchen-replay"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$kitchen_dir" | tee "$base/kitchen-replay"
 grep -F '0 applied, 83 already applied' "$base/kitchen-replay"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-kitchen.sql" > "$base/post-kitchen"
 cmp "$base/pre-kitchen" "$base/post-kitchen"
 printf 'Combined upgrade verified: schema 60 -> 82 -> 83 files including 0084; six reconciled historical events and all pre-kitchen tables preserved. Synthetic only.\n'
+
+# Verify the proposed salon migration on the same restored predecessor.
+psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-salon.sql"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-salon.sql" > "$base/pre-salon"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/salon-upgrade"
+grep -F '1 applied, 83 already applied' "$base/salon-upgrade"
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 84
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM salon_bookings")" -eq 0
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/salon-replay"
+grep -F '0 applied, 84 already applied' "$base/salon-replay"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-salon.sql" > "$base/post-salon"
+cmp "$base/pre-salon" "$base/post-salon"
+printf 'Salon migration rehearsal passed; existing table fingerprints preserved. Synthetic only.\n'
