@@ -174,6 +174,12 @@ jobs:
           Write-Host "SDK debugger version: $version"
           $log = Join-Path $env:RUNNER_TEMP 'tradeos-native-stack.log'
           $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger-stderr.txt'
+          # Only rerun under the debugger for an actual crash, not a live-window storage failure.
+          $startupLog = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stderr.txt'
+          if ((Test-Path -LiteralPath $startupLog) -and (Select-String -LiteralPath $startupLog -Pattern '^TRADEOS_STARTUP snapshot_failed$' -Quiet)) {
+            Write-Host 'Native window survived; inspect fixed secure-storage failure milestones instead.'
+            exit 0
+          }
           # Stop at a second-chance exception, not the first benign AV.
           # k emits stack frames only; never dump memory or environment.
           $commands = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger.cmd'

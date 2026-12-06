@@ -116,24 +116,31 @@ async function resolveSecureBackend(): Promise<SecureStoreBackend | null> {
         return null;
       }
     }
+    let failurePhase = "credential_request_failed";
     try {
       // 1. Get the per-installation vault secret from the OS credential
       //    manager via the Rust `get_vault_secret` Tauri command.
-      const { invoke } = await import(/* @vite-ignore */ "@tauri-apps/api/core");
-      const vaultSecret: string = await invoke("get_vault_secret");
+      const { invoke } = await import("@tauri-apps/api/core");
       const milestone = async (phase: string) => { try { await invoke("report_desktop_startup", { phase }); } catch { /* diagnostics cannot block secure storage */ } };
 
+      await milestone("credential_request");
+      const vaultSecret: string = await invoke("get_vault_secret");
+      if (typeof vaultSecret !== "string" || !/^[0-9a-f]{64}$/i.test(vaultSecret)) throw new Error("Invalid vault credential");
+      failurePhase = "snapshot_path_failed";
+
       // 2. Resolve the Stronghold snapshot path via appDataDir().
-      const { appDataDir } = await import(/* @vite-ignore */ "@tauri-apps/api/path");
+      const { appDataDir } = await import("@tauri-apps/api/path");
       const dataDir: string = await appDataDir();
       const snapshotPath = `${dataDir}/${SNAPSHOT_FILENAME}`;
 
+      failurePhase = "snapshot_load_failed";
       // 3. Load the Stronghold instance with the real API.
-      const { Stronghold } = await import(/* @vite-ignore */ "@tauri-apps/plugin-stronghold");
+      const { Stronghold } = await import("@tauri-apps/plugin-stronghold");
       await milestone("snapshot_begin");
       const stronghold = await Stronghold.load(snapshotPath, vaultSecret);
       await milestone("snapshot_open");
 
+      failurePhase = "snapshot_client_failed";
       // 4. Load or create the named client.
       let client: import("@tauri-apps/plugin-stronghold").Client;
       try {
@@ -164,7 +171,7 @@ async function resolveSecureBackend(): Promise<SecureStoreBackend | null> {
         },
       };
     } catch {
-      try { const { invoke } = await import("@tauri-apps/api/core"); await invoke("report_desktop_startup", { phase: "snapshot_failed" }); } catch { /* no secret-bearing logs */ }
+      try { const { invoke } = await import("@tauri-apps/api/core"); await invoke("report_desktop_startup", { phase: failurePhase }); await invoke("report_desktop_startup", { phase: "snapshot_failed" }); } catch { /* no secret-bearing logs */ }
       // Stronghold or OS credential store unavailable — surface as "no
       // backend" so the caller refuses to persist rather than silently
       // downgrading to localStorage.

@@ -202,6 +202,8 @@ mod payment_url_tests {
 #[tauri::command]
 fn report_desktop_startup(phase: String) -> Result<(), String> {
     match phase.as_str() {
+        "credential_request" | "credential_request_failed" | "snapshot_path_failed" |
+        "snapshot_load_failed" | "snapshot_client_failed" |
         "snapshot_begin" | "snapshot_open" | "snapshot_ready" | "snapshot_failed" => {
             eprintln!("TRADEOS_STARTUP {}", phase);
             Ok(())

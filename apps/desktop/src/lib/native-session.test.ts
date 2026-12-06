@@ -282,3 +282,17 @@ describe("native session storage architecture (Stronghold v2)", () => {
     expect(localStorage.getItem("tradeos.desktop.session.v1")).toBeNull();
   });
 });
+
+describe("native IPC configuration", () => {
+  it("permits the packaged Tauri IPC transport without allowing arbitrary insecure HTTP", () => {
+    const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../src-tauri/tauri.conf.json"), "utf8"));
+    const csp: string = config.app.security.csp;
+    const directives = new Map(csp.split(";").map(d => {
+      const [name, ...sources] = d.trim().split(/\s+/);
+      return [name, sources] as const;
+    }));
+    expect(directives.get("default-src")).toEqual(["'self'"]);
+    expect(directives.get("connect-src")).toEqual(["'self'", "ipc:", "http://ipc.localhost", "https:", "http://127.0.0.1:*", "http://localhost:*"]);
+    expect(config.app.security.dangerousDisableAssetCspModification).not.toBe(true);
+  });
+});
