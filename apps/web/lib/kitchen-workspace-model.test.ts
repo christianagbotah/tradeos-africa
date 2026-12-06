@@ -1,6 +1,6 @@
 import {test} from "vitest";
 import assert from "node:assert/strict";
-import {preparationDraft,NEXT_PREPARATION_ACTION,confirmPreparationResponse,matchesKitchenActor,kitchenRecoveryKey,decodeKitchenRecovery,persistKitchenRecovery,clearKitchenRecovery,type KitchenPendingRequest} from "./kitchen-workspace-model";
+import {preparationDraft,NEXT_PREPARATION_ACTION,confirmPreparationResponse,matchesKitchenActor,kitchenRecoveryKey,decodeKitchenRecovery,persistKitchenRecovery,clearKitchenRecovery,kitchenPickupAnnouncement,type KitchenPendingRequest} from "./kitchen-workspace-model";
 const row={id:"line-1",name:" Waakye ",quantity:"2",station:"KITCHEN" as const,modifiers:"No pepper, Extra gari",allergyNote:"Peanut allergy"};
 test("preserves explicit station, whole portions and preparation notes",()=>{
   assert.deepEqual(preparationDraft(" R-1 "," 001 ",[row]),{orderReference:"R-1",pickupNumber:"001",lines:[{id:"line-1",name:"Waakye",quantity:2,station:"KITCHEN",modifiers:["No pepper","Extra gari"],allergyNote:"Peanut allergy"}]});
@@ -80,4 +80,15 @@ test("recovery rejects wrong account, branch, endpoint, malformed command and in
 test("storage failures cannot be reported as a saved recovery",()=>{
  const store=storageForTest();
  assert.throws(()=>persistKitchenRecovery({...store,setItem:()=>{}},recoveryKey,actor,savedChange));
+});
+
+test("pickup announcement speaks only a confirmed ready ticket code, not private details",()=>{
+ const ready={...original,pickupNumber:"QA-390",state:"READY",revision:3,stations:{KITCHEN:"READY"}} as unknown as import("@tradeos/contracts").KitchenTicket;
+ assert.equal(kitchenPickupAnnouncement(ready,ready,actor),"Pickup Q A 3 9 0. Your order is ready.");
+ for(const bad of [{...ready,state:"SERVED"},{...ready,branchId:"other"},{...ready,revision:4},{...ready,pickupNumber:"QA-391"},{...ready,stations:{KITCHEN:"READY",BAR:"PREPARING"}}])
+  assert.equal(kitchenPickupAnnouncement(ready,bad,actor),null);
+ for(const code of ["Customer Name","Alice","123\n456","ABC-","1234567890123456789012345"]){
+  const bad={...ready,pickupNumber:code};
+  assert.equal(kitchenPickupAnnouncement(bad,bad,actor),null);
+ }
 });

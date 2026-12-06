@@ -117,3 +117,20 @@ export function clearKitchenRecovery(storage:Pick<Storage,"getItem"|"removeItem"
   storage.removeItem(key);
   if(storage.getItem(key)!==null)throw new Error("Preparation recovery could not be cleared.");
 }
+
+/** Public announcements use only a non-personal pickup code from a fresh scoped ticket. */
+export function kitchenPickupAnnouncement(expected:KitchenTicket, fresh:unknown, scope:KitchenScope):string|null{
+  if(!fresh||typeof fresh!=="object")return null;
+  const ticket=fresh as KitchenTicket;
+  if(ticket.id!==expected.id||ticket.businessId!==scope.businessId||ticket.branchId!==scope.branchId||
+    expected.businessId!==scope.businessId||expected.branchId!==scope.branchId||
+    expected.state!=="READY"||ticket.state!=="READY"||ticket.revision!==expected.revision||
+    ticket.pickupNumber!==expected.pickupNumber)return null;
+  // Refuse arbitrary free text, names without a numeric code, control characters,
+  // and unusually long identifiers. Never speak order references or line details.
+  const code=ticket.pickupNumber;
+  if(typeof code!=="string"||!(/^(?=[A-Za-z0-9-]{1,24}$)(?=.*[0-9])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/).test(code))return null;
+  const stations=Object.values(ticket.stations??{});
+  if(stations.length===0||!stations.every(state=>state==="READY"))return null;
+  return "Pickup "+code.split("").map(char=>char==="-"?"":char).filter(Boolean).join(" ")+". Your order is ready.";
+}

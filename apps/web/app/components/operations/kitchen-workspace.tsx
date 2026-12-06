@@ -8,7 +8,7 @@ import {getOfflineQueue} from "../../../lib/offline-sync";
 import {readApiErrorMessage} from "../../../lib/auth-fetch";
 import {Button} from "../ui/button";
 import {StatePanel} from "../ui/state-panel";
-import {KITCHEN_STATIONS,NEXT_PREPARATION_ACTION,preparationDraft,confirmPreparationResponse,matchesKitchenActor,kitchenRecoveryKey,decodeKitchenRecovery,persistKitchenRecovery,clearKitchenRecovery,type KitchenDraftLine,type KitchenPendingRequest,type KitchenActorScope} from "../../../lib/kitchen-workspace-model";
+import {KITCHEN_STATIONS,NEXT_PREPARATION_ACTION,preparationDraft,confirmPreparationResponse,matchesKitchenActor,kitchenRecoveryKey,decodeKitchenRecovery,persistKitchenRecovery,clearKitchenRecovery,kitchenPickupAnnouncement,type KitchenDraftLine,type KitchenPendingRequest,type KitchenActorScope} from "../../../lib/kitchen-workspace-model";
 import styles from "./kitchen-workspace.module.css";
 
 type PendingRequest=KitchenPendingRequest;
@@ -31,11 +31,21 @@ function KitchenBoard({accountId,actor,online}:{accountId:string;actor:KitchenAc
   const [lines,setLines]=useState<KitchenDraftLine[]>([blank("line-1")]);const nextId=useRef(2);
   const [pending,setPending]=useState<PendingRequest|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[notice,setNotice]=useState<string|null>(null);
   const locked=useRef(false),mounted=useRef(true);
+  const [announcing,setAnnouncing]=useState(false),[speechAvailable,setSpeechAvailable]=useState(false);
+  const speechRef=useRef<SpeechSynthesisUtterance|null>(null);
+  const speechTimeout=useRef<number|null>(null);
+  const announcementLock=useRef(false);
   const recoveryKey=kitchenRecoveryKey(accountId,actor);
   const [recoveryReady,setRecoveryReady]=useState(false);
   const [recoveryError,setRecoveryError]=useState<string|null>(null);
   const {data,loading,error:readError,refetch}=useApiFetch<TicketList>(endpoint+scope+(history?"&includeClosed=true":""));
-  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  useEffect(()=>{
+    mounted.current=true;
+    const synth=window.speechSynthesis;
+    const update=()=>setSpeechAvailable(Boolean(synth?.getVoices().some(voice=>voice.localService&&/^en(?:-|$)/i.test(voice.lang))));
+    if(synth&&typeof SpeechSynthesisUtterance!=="undefined"){update();synth.addEventListener("voiceschanged",update);}
+    return()=>{mounted.current=false;if(speechTimeout.current!==null)window.clearTimeout(speechTimeout.current);speechTimeout.current=null;synth?.removeEventListener("voiceschanged",update);if(speechRef.current){speechRef.current=null;synth?.cancel();}};
+  },[]);
   useEffect(()=>{
     try{
       const restored=decodeKitchenRecovery(window.sessionStorage.getItem(recoveryKey),recoveryKey,actor);
@@ -45,7 +55,7 @@ function KitchenBoard({accountId,actor,online}:{accountId:string;actor:KitchenAc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[recoveryKey]);
   useEffect(()=>{if(!online||busy||pending)return;const timer=window.setInterval(refetch,15000);return()=>window.clearInterval(timer);},[online,busy,pending,refetch]);
-  const disabled=!recoveryReady||Boolean(recoveryError)||!online||busy||Boolean(pending)||loading||Boolean(readError);
+  const disabled=!recoveryReady||Boolean(recoveryError)||!online||busy||announcing||Boolean(pending)||loading||Boolean(readError);
   async function send(request:PendingRequest){
     if(locked.current||!online||!recoveryReady||recoveryError)return;
     locked.current=true;setBusy(true);setError(null);setNotice(null);
@@ -73,6 +83,49 @@ function KitchenBoard({accountId,actor,online}:{accountId:string;actor:KitchenAc
       if(mounted.current)setError((err instanceof Error?err.message:"Connection interrupted.")+" Review the current ticket or retry the same request.");
     }finally{locked.current=false;if(mounted.current)setBusy(false);}
   }
+  async function announce(ticket:KitchenTicket){
+    if(disabled||announcementLock.current||!speechAvailable)return;
+    announcementLock.current=true;setAnnouncing(true);setError(null);
+    try{
+      const client=getOfflineQueue();
+      const currentActor=()=>mounted.current&&matchesKitchenActor(actor,client.sessions.load());
+      if(!currentActor())return;
+      const result=await client.authenticatedFetch(endpoint+scope,{method:"GET",cache:"no-store"});
+      if(!result.ok)throw new Error("Could not verify pickup readiness.");
+      const fresh:unknown=await result.json();
+      if(!currentActor())return;
+      const list=(fresh as TicketList|null)?.tickets;
+      const matching=Array.isArray(list)?list.find(row=>row?.id===ticket.id):null;
+      const message=kitchenPickupAnnouncement(ticket,matching,actor);
+      if(!message)throw new Error("Pickup changed or the code is unsuitable for public announcement. Refresh and check the ticket.");
+      const synth=window.speechSynthesis;
+      const voices=synth?.getVoices().filter(voice=>voice.localService&&/^en(?:-|$)/i.test(voice.lang))??[];
+      const voice=voices.find(v=>v.lang.toLowerCase()==="en-gh")??voices[0];
+      if(!voice||typeof SpeechSynthesisUtterance==="undefined")throw new Error("No local English announcement voice. Call the pickup code manually.");
+      // Never send a ticket to a network speech service or overlap announcements.
+      if(synth.speaking||synth.pending)throw new Error("Audio is busy. Try the pickup announcement again.");
+      const utterance=new SpeechSynthesisUtterance(message);
+      utterance.voice=voice;utterance.lang=voice.lang;
+      speechRef.current=utterance;
+      const finish=(failed:boolean)=>{
+        if(speechRef.current!==utterance)return;
+        speechRef.current=null;announcementLock.current=false;
+        if(speechTimeout.current!==null)window.clearTimeout(speechTimeout.current);speechTimeout.current=null;
+        if(currentActor()){setAnnouncing(false);if(failed)setError("Announcement could not play. Call the pickup code manually.");}
+      };
+      utterance.onend=()=>finish(false);
+      utterance.onerror=()=>finish(true);
+      speechTimeout.current=window.setTimeout(()=>{if(speechRef.current===utterance){finish(true);synth.cancel();}},30000);
+      synth.speak(utterance);
+    }catch(err){
+      if(speechTimeout.current!==null)window.clearTimeout(speechTimeout.current);speechTimeout.current=null;
+      speechRef.current=null;
+      if(mounted.current)setError(err instanceof Error?err.message:"Announcement unavailable.");
+      refetch();
+    }finally{
+      if(!speechRef.current){announcementLock.current=false;if(mounted.current)setAnnouncing(false);}
+    }
+  }
   function create(event:FormEvent){
     event.preventDefault();if(disabled)return;
     try{const body=preparationDraft(order,pickup,lines);void send({path:endpoint+scope,method:"POST",body});}
@@ -90,6 +143,7 @@ function KitchenBoard({accountId,actor,online}:{accountId:string;actor:KitchenAc
       <Button variant="primary" disabled={disabled} onClick={()=>setCreating(value=>!value)}>{creating?"Hide form":"New ticket"}</Button>
     </div></header>
     <p className={styles.note}>Preparation only. This workspace does not record sales, payments or stock movements.</p>
+    <p className={styles.note}>{speechAvailable?"Optional pickup announcements use a local voice and the pickup code only. Use a non-personal code, not a customer name.":"Local voice unavailable; call pickup codes manually."}</p>
     {!online?<p role="status" className={styles.note}>Offline — reconnect to verify and change preparation tickets.</p>:null}
     {recoveryError?<p role="alert" className={styles.error}>{recoveryError} Reload this tab or contact support; no new preparation changes will be sent.</p>:null}
     {error?<p role="alert" className={styles.error}>{error}</p>:null}
@@ -113,10 +167,10 @@ function KitchenBoard({accountId,actor,online}:{accountId:string;actor:KitchenAc
     <div className={styles.filters}><label>Station<select aria-label="Station" value={station} onChange={e=>setStation(e.target.value as KitchenStation|"ALL")}><option value="ALL">All stations</option>{KITCHEN_STATIONS.map(s=><option key={s}>{s}</option>)}</select></label><label className={styles.check}><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/> Include closed tickets</label></div>
     {readError?<StatePanel variant="error" title="Could not verify preparation queue" text={readError} actionLabel="Retry" onAction={refetch}/>:loading&&!data?<StatePanel variant="loading" title="Loading tickets"/>:!tickets.length?<StatePanel variant="empty" title="No matching tickets" text="Create a preparation ticket to begin."/>:null}
     {data?.hasMore?<p role="status" className={styles.note}>Latest 100 tickets shown. Additional records exist; the queue is not a complete history.</p>:null}
-    <div className={styles.grid}>{!readError?tickets.map(ticket=><TicketCard key={ticket.id} ticket={ticket} station={station} disabled={disabled} transition={transition}/>):null}</div>
+    <div className={styles.grid}>{!readError?tickets.map(ticket=><TicketCard key={ticket.id} ticket={ticket} station={station} disabled={disabled} transition={transition} announce={announce} speechAvailable={speechAvailable}/>):null}</div>
   </section>;
 }
-function TicketCard({ticket,station,disabled,transition}:{ticket:KitchenTicket;station:KitchenStation|"ALL";disabled:boolean;transition:(ticket:KitchenTicket,action:KitchenAction,station?:KitchenStation,reason?:string)=>void}){
+function TicketCard({ticket,station,disabled,transition,announce,speechAvailable}:{ticket:KitchenTicket;station:KitchenStation|"ALL";disabled:boolean;transition:(ticket:KitchenTicket,action:KitchenAction,station?:KitchenStation,reason?:string)=>void;announce:(ticket:KitchenTicket)=>Promise<void>;speechAvailable:boolean}){
   const [cancelOpen,setCancelOpen]=useState(false),[reason,setReason]=useState("");
   const terminal=ticket.state==="CLOSED"||ticket.state==="CANCELLED";
   return <article className={styles.ticket}><header className={styles.header}><div><h2>{ticket.pickupNumber}</h2><p>{ticket.orderReference}</p></div><strong className={styles.status}>{ticket.state}</strong></header>
@@ -128,6 +182,7 @@ function TicketCard({ticket,station,disabled,transition}:{ticket:KitchenTicket;s
       </section>;
     })}
     {!terminal?<div className={styles.actions}>
+      {ticket.state==="READY"&&speechAvailable&&kitchenPickupAnnouncement(ticket,ticket,ticket)?<Button variant="outline" disabled={disabled} onClick={()=>void announce(ticket)}>Announce pickup</Button>:null}
       {ticket.state==="SERVED"?<Button variant="positive" disabled={disabled} onClick={()=>transition(ticket,"CLOSE")}>Close ticket</Button>:null}
       {!Object.values(ticket.stations).includes("SERVED")?<Button variant="outline" disabled={disabled} onClick={()=>setCancelOpen(value=>!value)}>Cancel ticket</Button>:null}
     </div>:null}

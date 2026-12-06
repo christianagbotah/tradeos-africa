@@ -960,6 +960,17 @@ jobs:
             console.log("Session refresh regression guard completed");
           }
 
+          await loginPage.addInitScript(()=>{
+            const localVoice={name:"QA local English",lang:"en-GH",localService:true,default:true,voiceURI:"qa-local"};
+            window.__qaPickupSpeech=[];
+            const synth=new EventTarget();
+            Object.assign(synth,{getVoices:()=>[localVoice],speaking:false,pending:false,cancel:()=>{},speak:utterance=>{
+              window.__qaPickupSpeech.push({text:utterance.text,lang:utterance.lang,local:utterance.voice?.localService===true});
+              utterance.onend?.();
+            }});
+            Object.defineProperty(window,"speechSynthesis",{value:synth,configurable:true});
+            Object.defineProperty(window,"SpeechSynthesisUtterance",{value:class {constructor(text){this.text=text;}},configurable:true});
+          });
           // Exercise the real preparation UI and persisted API at desktop and phone sizes.
           for (const width of [390,1280]) {
             await loginPage.setViewportSize({width,height:900});
@@ -1027,12 +1038,22 @@ jobs:
             await advance("Mark ready","BAR","READY",6);
             await filter.selectOption("ALL");
             await loginPage.getByText("All stations ready for pickup.",{exact:true}).waitFor();
+            const announce=card.getByRole("button",{name:"Announce pickup",exact:true});
+            await announce.waitFor();
+            if(await loginPage.evaluate(()=>window.__qaPickupSpeech.length)!==0)throw Error("Pickup speech ran without staff action");
+            await announce.click();
+            await loginPage.waitForFunction(()=>window.__qaPickupSpeech.length===1);
+            const spoken=await loginPage.evaluate(()=>window.__qaPickupSpeech[0]);
+            const expectedSpeech="Pickup "+pickup.split("").filter(c=>c!=="-").join(" ")+". Your order is ready.";
+            if(spoken.text!==expectedSpeech||!spoken.local||spoken.lang!=="en-GH")throw Error("Unsafe or incorrect pickup announcement");
+            console.log("Explicit local pickup announcement verified at "+width);
             if(await loginPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Kitchen workspace horizontal overflow at "+width);
             await loginPage.screenshot({path:EVIDENCE+"/kitchen-ready-"+width+".png",fullPage:true});screenshotCount++;
             await loginPage.reload({waitUntil:"domcontentloaded"});
             await header.getByText("READY",{exact:true}).waitFor();
             await advance("Mark served","KITCHEN","READY",7);
             await advance("Mark served","BAR","SERVED",8);
+            if(await card.getByRole("button",{name:"Announce pickup",exact:true}).count())throw Error("Served pickup still announces");
             await filter.selectOption("ALL");
             const closed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
             await card.getByRole("button",{name:"Close ticket",exact:true}).click();
