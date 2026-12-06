@@ -8,7 +8,7 @@ import {getOfflineQueue} from "../../../lib/offline-sync";
 import {readApiErrorMessage} from "../../../lib/auth-fetch";
 import {Button} from "../ui/button";
 import {StatePanel} from "../ui/state-panel";
-import {KITCHEN_STATIONS,NEXT_PREPARATION_ACTION,preparationDraft,confirmPreparationResponse,matchesKitchenActor,type KitchenDraftLine,type KitchenPendingRequest,type KitchenActorScope} from "../../../lib/kitchen-workspace-model";
+import {KITCHEN_STATIONS,NEXT_PREPARATION_ACTION,preparationDraft,confirmPreparationResponse,matchesKitchenActor,kitchenRecoveryKey,decodeKitchenRecovery,persistKitchenRecovery,clearKitchenRecovery,type KitchenDraftLine,type KitchenPendingRequest,type KitchenActorScope} from "../../../lib/kitchen-workspace-model";
 import styles from "./kitchen-workspace.module.css";
 
 type PendingRequest=KitchenPendingRequest;
@@ -20,9 +20,9 @@ export function KitchenWorkspace(){
   if(!session||!account)return <StatePanel variant="loading" title="Loading restaurant workspace"/>;
   if(!["OWNER","ADMIN","MANAGER"].includes(role))return <StatePanel variant="error" title="Manager access required" text="Ask your business administrator for preparation workspace access."/>;
   const identity=[account.id,session.businessId,session.branchId,session.staffId,session.clientId,role].join(":");
-  return <KitchenBoard key={identity} actor={{businessId:session.businessId,branchId:session.branchId,staffId:session.staffId,clientId:session.clientId,role}} online={queue.online}/>;
+  return <KitchenBoard key={identity} accountId={account.id} actor={{businessId:session.businessId,branchId:session.branchId,staffId:session.staffId,clientId:session.clientId,role}} online={queue.online}/>;
 }
-function KitchenBoard({actor,online}:{actor:KitchenActorScope;online:boolean}){
+function KitchenBoard({accountId,actor,online}:{accountId:string;actor:KitchenActorScope;online:boolean}){
   const {businessId,branchId}=actor;
   const scope="?businessId="+encodeURIComponent(businessId)+"&branchId="+encodeURIComponent(branchId);
   const endpoint="/v1/kitchen/tickets";
@@ -31,27 +31,41 @@ function KitchenBoard({actor,online}:{actor:KitchenActorScope;online:boolean}){
   const [lines,setLines]=useState<KitchenDraftLine[]>([blank("line-1")]);const nextId=useRef(2);
   const [pending,setPending]=useState<PendingRequest|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[notice,setNotice]=useState<string|null>(null);
   const locked=useRef(false),mounted=useRef(true);
+  const recoveryKey=kitchenRecoveryKey(accountId,actor);
+  const [recoveryReady,setRecoveryReady]=useState(false);
+  const [recoveryError,setRecoveryError]=useState<string|null>(null);
   const {data,loading,error:readError,refetch}=useApiFetch<TicketList>(endpoint+scope+(history?"&includeClosed=true":""));
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  useEffect(()=>{
+    try{
+      const restored=decodeKitchenRecovery(window.sessionStorage.getItem(recoveryKey),recoveryKey,actor);
+      setPending(restored);setRecoveryError(null);setRecoveryReady(true);
+    }catch(err){setRecoveryError(err instanceof Error?err.message:"Preparation recovery is unavailable.");}
+    // The board is keyed by account, business, branch, staff, device and role.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[recoveryKey]);
   useEffect(()=>{if(!online||busy||pending)return;const timer=window.setInterval(refetch,15000);return()=>window.clearInterval(timer);},[online,busy,pending,refetch]);
-  const disabled=!online||busy||Boolean(pending)||loading||Boolean(readError);
+  const disabled=!recoveryReady||Boolean(recoveryError)||!online||busy||Boolean(pending)||loading||Boolean(readError);
   async function send(request:PendingRequest){
-    if(locked.current||!online)return;
-    locked.current=true;setBusy(true);setPending(request);setError(null);setNotice(null);
+    if(locked.current||!online||!recoveryReady||recoveryError)return;
+    locked.current=true;setBusy(true);setError(null);setNotice(null);
     try{
       const client=getOfflineQueue();
       if(!matchesKitchenActor(actor,client.sessions.load()))throw new Error("Workspace changed. Review the original request under its original account.");
+      persistKitchenRecovery(window.sessionStorage,recoveryKey,actor,request);
+      setPending(request);
       const result=await client.authenticatedFetch(request.path,{method:request.method,cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(request.body)});
       if(!mounted.current||!matchesKitchenActor(actor,client.sessions.load()))return;
       if(!result.ok){
         const message=await readApiErrorMessage(result);
         if(!mounted.current||!matchesKitchenActor(actor,client.sessions.load()))return;
-        if(result.status<500){setPending(null);refetch();setError(message);return;}
+        if([400,404,409,422].includes(result.status)){clearKitchenRecovery(window.sessionStorage,recoveryKey,request);setPending(null);refetch();setError(message);return;}
         throw new Error(message);
       }
       const payload:unknown=await result.json();
       if(!mounted.current||!matchesKitchenActor(actor,client.sessions.load()))return;
       const response=confirmPreparationResponse(request,payload,actor);
+      clearKitchenRecovery(window.sessionStorage,recoveryKey,request);
       setPending(null);setNotice(response.pickupBecameReady?"All stations ready for pickup.":response.replayed?"Previous preparation change confirmed.":"Preparation updated.");
       if(request.method==="POST"){setCreating(false);setOrder("");setPickup("");setLines([blank("line-1")]);nextId.current=2;}
       refetch();
@@ -77,9 +91,10 @@ function KitchenBoard({actor,online}:{actor:KitchenActorScope;online:boolean}){
     </div></header>
     <p className={styles.note}>Preparation only. This workspace does not record sales, payments or stock movements.</p>
     {!online?<p role="status" className={styles.note}>Offline — reconnect to verify and change preparation tickets.</p>:null}
+    {recoveryError?<p role="alert" className={styles.error}>{recoveryError} Reload this tab or contact support; no new preparation changes will be sent.</p>:null}
     {error?<p role="alert" className={styles.error}>{error}</p>:null}
     {notice?<p role="status" className={styles.note}>{notice}</p>:null}
-    {pending?<div className={styles.panel}><strong>Unconfirmed request</strong><p>Retry the original request, not a new preparation action.</p><Button variant="primary" disabled={!online||busy} onClick={()=>void send(pending)}>Retry same request</Button></div>:null}
+    {pending?<div className={styles.panel}><strong>Unconfirmed request</strong><p>Retry the original request, not a new preparation action. This tab retains the request across reloads until confirmation.</p><Button variant="primary" disabled={!online||busy} onClick={()=>void send(pending)}>Retry same request</Button></div>:null}
     {creating?<form className={styles.panel} onSubmit={create}>
       <h2>Create preparation ticket</h2>
       <fieldset disabled={disabled}><div className={styles.fields}>
