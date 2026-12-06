@@ -1,6 +1,13 @@
 name: Build TradeOS desktop preview packages
 
 on:
+  pull_request:
+    branches:
+      - feat/document-delivery-20261116
+    paths:
+      - 'apps/desktop/src-tauri/**'
+      - 'apps/desktop/src/lib/session-store.ts'
+      - '.github/workflows/desktop-preview-packages.yml'
   workflow_dispatch:
     inputs:
       api_base_url:
@@ -17,6 +24,7 @@ concurrency:
 
 jobs:
   previews:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'fix/windows-native-startup-20261201'
     name: ${{ matrix.name }} (unsigned preview)
     strategy:
       fail-fast: false
@@ -43,13 +51,23 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
 
-      - name: Install Rust stable
+      - name: Install pinned desktop Rust compiler
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.1'
+
+      - name: Verify desktop Rust compiler
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustc --version | grep -E '^rustc 1\.99\.1 '
 
       - name: Validate preview API address
         shell: bash
         env:
-          TRADEOS_PREVIEW_API_BASE_URL: ${{ inputs.api_base_url }}
+          TRADEOS_PREVIEW_API_BASE_URL: ${{ inputs.api_base_url || 'https://tradeosafrica.lightworldtech.com' }}
         run: |
           node --input-type=module -e '
             const input = process.env.TRADEOS_PREVIEW_API_BASE_URL || "";
@@ -76,8 +94,130 @@ jobs:
 
       - name: Build unsigned Tauri application
         env:
-          VITE_TRADEOS_API_BASE_URL: ${{ inputs.api_base_url }}
+          VITE_TRADEOS_API_BASE_URL: ${{ inputs.api_base_url || 'https://tradeosafrica.lightworldtech.com' }}
         run: pnpm --filter @tradeos/desktop desktop:build
+
+      - name: Verify Windows synchronization imports
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'apps/desktop/src-tauri/target/release/tradeos-desktop.exe'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (!$dumpbin -or !(Test-Path -LiteralPath $dumpbin -PathType Leaf)) { throw 'MSVC import inspection tool unavailable' }
+          $imports = (& $dumpbin /imports $exe | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Executable import inspection failed' }
+          if ($imports -match '(?im)^\s*vertdll\.dll\s*$') { throw 'Unsafe VBS enclave DLL imported by normal desktop executable' }
+          foreach ($symbol in @('WaitOnAddress','WakeByAddressSingle','WakeByAddressAll')) {
+            if ($imports -notmatch ("(?m)\b" + $symbol + "\s*$")) { throw "Expected synchronization import missing: $symbol" }
+          }
+          Write-Host 'Windows synchronization imports verified: no vertdll.dll.'
+
+      - name: Verify Windows native application remains open
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'apps/desktop/src-tauri/target/release/tradeos-desktop.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing native executable' }
+          $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stderr.txt'
+          $stdout = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stdout.txt'
+          $started = Get-Date
+          $app = Start-Process -FilePath $exe -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
+          try {
+            $visible = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "Desktop process exited during launch: $($app.ExitCode)" }
+              if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'TradeOS Africa') { $visible = $true }
+            }
+            if (!$visible) { throw 'TradeOS main window was not observed' }
+            if (!(Select-String -LiteralPath $stderr -Pattern '^TRADEOS_STARTUP snapshot_ready$' -Quiet)) { throw 'Secure storage startup did not complete' }
+            Write-Host 'Native TradeOS window remained open for 30 seconds.'
+          } finally {
+            $app.Refresh()
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+            if (Test-Path -LiteralPath $stderr) {
+              $lines = Get-Content -LiteralPath $stderr
+              $lines | Where-Object { $_ -match '^TRADEOS_STARTUP [a-z_]+$' } | Select-Object -Last 30 | Write-Host
+            }
+            # Synthetic hosted runner only: extract named fault metadata, not memory dumps or raw messages.
+            Start-Sleep -Seconds 8
+            $events = @(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=$started} -ErrorAction SilentlyContinue)
+            foreach ($event in $events) {
+              [xml]$xml = $event.ToXml()
+              $fields = @{}
+              foreach ($field in $xml.Event.EventData.Data) { $fields[[string]$field.Name] = [string]$field.'#text' }
+              if ($fields.AppName -in @('tradeos-desktop.exe','msedgewebview2.exe')) {
+                Write-Host "Windows fault: $($fields.AppName) module=$($fields.ModuleName) exception=$($fields.ExceptionCode) offset=$($fields.FaultingOffset)"
+              }
+            }
+          }
+
+      - name: Diagnose Windows native startup failure on disposable runner
+        if: failure() && matrix.name == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # No merchant account, credentials, dump upload or production device.
+          $exe = Join-Path $PWD 'apps/desktop/src-tauri/target/release/tradeos-desktop.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { Write-Host 'No executable to diagnose'; exit 0 }
+          $cdb = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+          if (!(Test-Path -LiteralPath $cdb -PathType Leaf)) {
+            Write-Host 'Windows SDK debugger unavailable on hosted runner; stack not collected'
+            exit 0
+          }
+          $version = (Get-Item -LiteralPath $cdb).VersionInfo.FileVersion
+          Write-Host "SDK debugger version: $version"
+          $log = Join-Path $env:RUNNER_TEMP 'tradeos-native-stack.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger-stderr.txt'
+          # Only rerun under the debugger for an actual crash, not a live-window storage failure.
+          $startupLog = Join-Path $env:RUNNER_TEMP 'tradeos-startup-stderr.txt'
+          if ((Test-Path -LiteralPath $startupLog) -and (Select-String -LiteralPath $startupLog -Pattern '^TRADEOS_STARTUP snapshot_failed$' -Quiet)) {
+            Write-Host 'Native window survived; inspect fixed secure-storage failure milestones instead.'
+            exit 0
+          }
+          # Stop at a second-chance exception, not the first benign AV.
+          # k emits stack frames only; never dump memory or environment.
+          $commands = Join-Path $env:RUNNER_TEMP 'tradeos-native-debugger.cmd'
+          @'
+          sxd -c2 ".echo TRADEOS_STACK_BEGIN;.ecxr;kn 24;lm a @rip;.echo TRADEOS_STACK_END;q" av
+          g
+          '@ | Set-Content -LiteralPath $commands -Encoding ascii
+          $arguments = '-cf "' + $commands + '" "' + $exe + '"'
+          $debugger = Start-Process -FilePath $cdb -ArgumentList $arguments -PassThru -RedirectStandardOutput $log -RedirectStandardError $stderr
+          try {
+            if (!$debugger.WaitForExit(90000)) {
+              Write-Host 'Debugger timed out; no successful startup inferred'
+              Stop-Process -Id $debugger.Id
+            }
+          } finally {
+            $debugger.Refresh()
+            if (!$debugger.HasExited) { Stop-Process -Id $debugger.Id }
+          }
+          if (Test-Path -LiteralPath $log) {
+            # Print exception code and native frame names only; omit raw addresses,
+            # parameters, register state, source paths and other debugger text.
+            $inside = $false
+            $frames = 0
+            foreach ($line in Get-Content -LiteralPath $log) {
+              if ($line.Trim() -eq 'TRADEOS_STACK_BEGIN') { $inside = $true; continue }
+              if ($line.Trim() -eq 'TRADEOS_STACK_END') { $inside = $false; continue }
+              if (!$inside) { continue }
+              # Match symbolized and module+offset frames. Never print raw addresses or memory.
+              if ($frames -lt 30 -and $line -match '^\s*[0-9a-fA-F]{2}\s+(?:[0-9a-fA-F`]+\s+){1,3}([A-Za-z_][A-Za-z0-9_.-]*(?:![A-Za-z0-9_:$?@<>.,~+-]+)?\+0x[0-9a-fA-F]+|[A-Za-z_][A-Za-z0-9_.-]*![A-Za-z0-9_:$?@<>.,~+-]+)') {
+                Write-Host ("Native frame: " + $Matches[1])
+                $frames++
+              } elseif ($line -match '^\s*[0-9a-fA-F`]+\s+[0-9a-fA-F`]+\s+([A-Za-z_][A-Za-z0-9_.-]+)\s*$') {
+                Write-Host ("Fault module: " + $Matches[1])
+              }
+            }
+            Write-Host "Sanitized native frames collected: $frames"
+          }
+          Write-Host 'Diagnostic attempt completed. Original Windows launch failure remains authoritative.'
 
       - name: Archive unsigned preview bundles
         uses: actions/upload-artifact@v4
