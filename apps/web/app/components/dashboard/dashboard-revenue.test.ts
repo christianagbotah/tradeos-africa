@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { FinancialSummaryReport } from "@tradeos/contracts";
-import { deriveDashboardRevenue } from "./dashboard-revenue";
+import { deriveDashboardRevenue, deriveDashboardSync } from "./dashboard-revenue";
 
 const report = {
   businessId:"business-a",branchId:"branch-a",currencyCode:"GHS",
   flow: { netRevenueMinor: 252500, salesCount: 25 },
 } as unknown as FinancialSummaryReport;
-const receipts = Array.from({length:8}, () => ({totalMinor:12000,refundTotalMinor:1000}));
+const receipts = Array.from({length:8}, () => ({totalMinor:12000,refundTotalMinor:1000,status:"COMPLETED",currencyCode:"GHS"}));
 
 describe("dashboard money truthfulness", () => {
   it("uses all posted daily revenue and counts instead of eight recent sales", () => {
@@ -27,7 +27,7 @@ describe("dashboard money truthfulness", () => {
       fallbackCurrencyCode:"GHS",online:true,pendingSync:2,
     });
     expect(summary).toMatchObject({
-      source:"RECENT_RECEIPTS",label:"Recent receipts (last 8)",minor:88000,
+      source:"RECENT_RECEIPTS",label:"Recent net sales (up to 8)",minor:88000,
     });
     expect(summary.hint).toMatch(/not today's revenue/i);
     expect(summary.hint).toMatch(/offline changes pending/i);
@@ -67,4 +67,24 @@ describe("dashboard money truthfulness", () => {
     expect(summary.minor).toBe(252500);
     expect(summary.hint).toMatch(/pending offline changes excluded/i);
   });
+});
+
+it("does not turn failed, loading or offline recent sales into zero", () => {
+ const base={mayReadFinancialReport:false,report:null,fallbackCurrencyCode:"GHS",pendingSync:0,online:true};
+ expect(deriveDashboardRevenue({...base,recentSales:null}).minor).toBeNull();
+ expect(deriveDashboardRevenue({...base,online:false,recentSales:receipts}).minor).toBeNull();
+ expect(deriveDashboardRevenue({...base,recentSales:[]}).minor).toBe(0);
+});
+it("excludes unposted sales and rejects invalid currency or amount evidence", () => {
+ const base={mayReadFinancialReport:false,report:null,fallbackCurrencyCode:"GHS",pendingSync:0,online:true};
+ expect(deriveDashboardRevenue({...base,recentSales:[receipts[0]!,{...receipts[0]!,status:"OPEN"},{...receipts[0]!,status:"VOID"}]}).minor).toBe(11000);
+ expect(deriveDashboardRevenue({...base,recentSales:[{...receipts[0]!,currencyCode:"USD"}]}).minor).toBeNull();
+ expect(deriveDashboardRevenue({...base,recentSales:[{...receipts[0]!,refundTotalMinor:999999}]}).minor).toBeNull();
+});
+it("never claims sync is caught up while failed or offline",()=>{
+ const base={pending:0,failed:0,online:true,lastError:null};
+ expect(deriveDashboardSync({...base,failed:2})).toMatchObject({label:"Sync needs review",count:2,warning:true});
+ expect(deriveDashboardSync({...base,online:false})).toMatchObject({label:"Offline queue",warning:true});
+ expect(deriveDashboardSync({...base,lastError:"transport"})).toMatchObject({label:"Sync interrupted",warning:true});
+ expect(deriveDashboardSync(base)).toMatchObject({label:"Local sync queue",warning:false});
 });
