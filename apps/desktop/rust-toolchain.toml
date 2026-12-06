@@ -1,0 +1,5 @@
+# Temporary Windows native linkage mitigation; see rust-lang/rust#165915.
+# Upgrade only after replacing the incompatible transitive import library and passing the executable import and startup checks.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"

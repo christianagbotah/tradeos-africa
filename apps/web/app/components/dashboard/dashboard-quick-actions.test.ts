@@ -22,3 +22,11 @@ describe("dashboard role-aware quick actions", () => {
     expect(dashboardQuickActionSegments(null)).toEqual([]);
   });
 });
+
+it("prioritizes food preparation for eligible owners but never grants kitchen access", () => {
+  expect(dashboardQuickActionSegments("OWNER", "FOOD")).toEqual(["sell","kitchen","catalog","customers"]);
+  expect(dashboardQuickActionSegments("MANAGER", "DRINKING_SPOT")).toContain("kitchen");
+  expect(dashboardQuickActionSegments("CASHIER", "FOOD")).not.toContain("kitchen");
+  expect(dashboardQuickActionSegments("OWNER", "RETAIL_HARDWARE")).not.toContain("kitchen");
+  expect(dashboardQuickActionSegments("POS_ATTENDANT", "FOOD")).toEqual(["sell"]);
+});

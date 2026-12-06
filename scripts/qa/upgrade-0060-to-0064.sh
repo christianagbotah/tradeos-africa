@@ -26,6 +26,23 @@ SQL
 # Additional historical events use genuine predecessor records. They deliberately
 # remain unpublished until the actual durable consumer is invoked after upgrade.
 psql -X -v ON_ERROR_STOP=1 -d "$db" <<'SQL'
+-- Four additional distinct historical completed sales, with their actual payment and cashbook rows.
+WITH extra_sales AS (
+ INSERT INTO sales(business_id,branch_id,cashier_staff_id,status,currency_code,subtotal_net_minor,total_minor,client_mutation_id,completed_at)
+ SELECT '11111111-1111-4111-8111-111111111111','33333333-3333-4333-8333-333333333333','66666666-6666-4666-8666-666666666666','COMPLETED','GHS',2500,2500,'upgrade-sale-extra-'||n,now()-n*interval '1 day'
+ FROM generate_series(1,4) n RETURNING id,business_id,branch_id,client_mutation_id,completed_at
+), extra_payments AS (
+ INSERT INTO payments(business_id,branch_id,sale_id,amount_minor,currency_code,method,status,client_mutation_id,received_at)
+ SELECT business_id,branch_id,id,2500,'GHS','CASH','SUCCEEDED',client_mutation_id||'-payment',completed_at FROM extra_sales
+ RETURNING id,business_id,branch_id,sale_id,client_mutation_id,received_at
+), extra_cashbook AS (
+ INSERT INTO cashbook_entries(business_id,branch_id,amount_delta_minor,currency_code,method,entry_type,source_type,source_id,actor_staff_id,idempotency_key,occurred_at,money_account_id)
+ SELECT p.business_id,p.branch_id,2500,'GHS','CASH','SALE_RECEIPT','PAYMENT',p.id,'66666666-6666-4666-8666-666666666666',p.client_mutation_id,p.received_at,d.money_account_id
+ FROM extra_payments p JOIN money_account_defaults d ON d.business_id=p.business_id AND d.branch_id=p.branch_id AND d.method='CASH'
+ RETURNING source_id
+)
+INSERT INTO outbox_events(business_id,branch_id,aggregate_type,aggregate_id,event_type,payload,occurred_at)
+ SELECT s.business_id,s.branch_id,'SALE',s.id,'SALE_COMPLETED','{}',s.completed_at FROM extra_sales s JOIN extra_payments p ON p.sale_id=s.id JOIN extra_cashbook c ON c.source_id=p.id;
 INSERT INTO suppliers(id,business_id,name) VALUES ('77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111','Synthetic supplier');
 INSERT INTO purchases(id,business_id,branch_id,supplier_id,received_by_staff_id,status,currency_code,settlement_method,total_minor,client_mutation_id,received_at)
  VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','11111111-1111-4111-8111-111111111111','33333333-3333-4333-8333-333333333333','77777777-7777-4777-8777-777777777777','55555555-5555-4555-8555-555555555555','RECEIVED','GHS','CASH',0,'upgrade-purchase',now());
@@ -41,8 +58,12 @@ for spec in "$db:before" tradeos_upgrade_restored_ci:restored; do
 done
 cmp "$base/before" "$base/restored"
 export DATABASE_URL=postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_upgrade_restored_ci
-migration_dir="$(realpath packages/db/migrations)"
-# This rehearsal includes the additive programme migration; not activation approval.
+migration_source="$(realpath packages/db/migrations)"
+# Keep this historical 60 -> 82 rehearsal pinned to the reviewed migration set.
+# The new 0084 kitchen proposal is tested independently by its synthetic schema workflow.
+migration_dir="$base/review-migrations"
+mkdir -p "$migration_dir"
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0084_kitchen_preparation_tickets.sql' -exec cp {} "$migration_dir"/ \;
 test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir"
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 82
@@ -66,7 +87,7 @@ BEGIN
  IF EXISTS(SELECT 1 FROM marketplace_storefronts) OR EXISTS(SELECT 1 FROM marketplace_storefront_units) OR EXISTS(SELECT 1 FROM marketplace_storefront_audit) THEN RAISE EXCEPTION 'unexpected marketplace publication'; END IF;
  IF EXISTS(SELECT 1 FROM internal_event_feed_attempts) THEN RAISE EXCEPTION 'unexpected event retry backfill'; END IF;
  IF EXISTS(SELECT 1 FROM programme_organisations) OR EXISTS(SELECT 1 FROM programme_memberships) OR EXISTS(SELECT 1 FROM programmes) OR EXISTS(SELECT 1 FROM programme_cohorts) OR EXISTS(SELECT 1 FROM programme_participants) OR EXISTS(SELECT 1 FROM programme_enrolments) OR EXISTS(SELECT 1 FROM programme_requests) OR EXISTS(SELECT 1 FROM programme_audit_events) OR EXISTS(SELECT 1 FROM programme_training_pathways) OR EXISTS(SELECT 1 FROM programme_training_placements) OR EXISTS(SELECT 1 FROM programme_training_progress) OR EXISTS(SELECT 1 FROM programme_equipment_units) OR EXISTS(SELECT 1 FROM programme_equipment_allocations) OR EXISTS(SELECT 1 FROM programme_literacy_lessons) OR EXISTS(SELECT 1 FROM programme_literacy_attempts) OR EXISTS(SELECT 1 FROM programme_business_links) THEN RAISE EXCEPTION 'unexpected programme backfill'; END IF;
- IF (SELECT sum(amount_delta_minor) FROM cashbook_entries WHERE business_id='11111111-1111-4111-8111-111111111111') <> 2500 THEN RAISE EXCEPTION 'ledger balance changed'; END IF;
+ IF (SELECT sum(amount_delta_minor) FROM cashbook_entries WHERE business_id='11111111-1111-4111-8111-111111111111') IS DISTINCT FROM 12500 THEN RAISE EXCEPTION 'ledger balance changed'; END IF;
  INSERT INTO staff(id,business_id,display_name,role) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','11111111-1111-4111-8111-111111111111','Attendant','POS_ATTENDANT');
  BEGIN
   INSERT INTO pos_attendant_branch_assignments(business_id,staff_id,branch_id,assigned_by_staff_id) VALUES ('11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','44444444-4444-4444-8444-444444444444','55555555-5555-4555-8555-555555555555');
@@ -97,3 +118,24 @@ cmp "$base/before-feed" "$base/after-feed"
 cmp "$base/source-before" "$base/source-after"
 printf 'Upgrade rehearsal passed: 60 -> 82, existing table fingerprints preserved, replay and tenant constraints verified. Synthetic data only.\n'
 printf 'Historical outbox rehearsal passed: real durable feed acknowledgement; no other baseline row changes.\n'
+
+# Rehearse the additional kitchen schema on the SAME restored and reconciled
+# predecessor, rather than only a fresh synthetic database.
+# Preserve fingerprints of every pre-kitchen table, including feed receipts.
+psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-kitchen.sql"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-kitchen.sql" > "$base/pre-kitchen"
+test "$(find "$migration_source" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
+test -f "$migration_source/0084_kitchen_preparation_tickets.sql"
+test -z "$(find "$migration_source" -maxdepth 1 -name '0083*.sql' -print)"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/kitchen-upgrade"
+grep -F '1 applied, 82 already applied' "$base/kitchen-upgrade"
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 83
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations")" -eq 83
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM kitchen_preparation_tickets")" -eq 0
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM business_event_feed")" -eq 6
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM outbox_events WHERE published_at IS NULL")" -eq 0
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/kitchen-replay"
+grep -F '0 applied, 83 already applied' "$base/kitchen-replay"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-kitchen.sql" > "$base/post-kitchen"
+cmp "$base/pre-kitchen" "$base/post-kitchen"
+printf 'Combined upgrade verified: schema 60 -> 82 -> 83 files including 0084; six reconciled historical events and all pre-kitchen tables preserved. Synthetic only.\n'

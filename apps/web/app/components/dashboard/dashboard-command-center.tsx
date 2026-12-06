@@ -18,6 +18,7 @@ import {
   IconCashbook,
   IconChevronRight,
   IconCustomers,
+  IconOperations,
   IconReceipt,
   IconRefresh,
   IconSell,
@@ -26,7 +27,7 @@ import {
 import { Button } from "../ui/button";
 import type { SaleSummary } from "../workspace/workspace-provider";
 import type { FinancialSummaryReport } from "@tradeos/contracts";
-import { deriveDashboardRevenue } from "./dashboard-revenue";
+import { deriveDashboardRevenue, deriveDashboardSync } from "./dashboard-revenue";
 import { dashboardQuickActionSegments, type DashboardActionSegment } from "./dashboard-quick-actions";
 import { visibleNavItems, type WorkspaceRole } from "../workspace/workspace-navigation";
 
@@ -47,7 +48,9 @@ const STAT_TILE_CLASS: Record<StatIconTone, string> = {
 const DAILY_REPORT_ROLES = new Set(["OWNER","ADMIN","MANAGER","ACCOUNTANT","VIEWER"]);
 
 export function DashboardCommandCenter() {
-  const { session, catalog, inventory, queue, role } = useWorkspace();
+  const { session, catalog, inventory, queue, role, businessContext } = useWorkspace();
+  const canSell = Boolean(session && visibleNavItems(role).some(item => item.segment === "sell"));
+  const businessType = session && businessContext?.business.id === session.businessId ? businessContext.business.businessType : undefined;
   const salesPath = session
     ? `/v1/sales?businessId=${encodeURIComponent(session.businessId)}&branchId=${encodeURIComponent(session.branchId)}&limit=8`
     : null;
@@ -66,12 +69,14 @@ export function DashboardCommandCenter() {
   const revenueStat = deriveDashboardRevenue({
     mayReadFinancialReport,
     report: verifiedReport,
-    recentSales: data?.sales ?? [],
+    recentSales: !loading && !error && data && Array.isArray(data.sales) ? data.sales : null,
     fallbackCurrencyCode: session?.currencyCode ?? "GHS",
     online: queue.online,
     pendingSync: queue.pending,
+    failedSync: queue.failed,
   });
 
+  const syncStat = deriveDashboardSync(queue);
   const stats = useMemo(() => {
     const activeCount = catalog.filter((c) => c.active).length;
     const lowStockCount = inventory.filter((i) => i.available <= 5).length;
@@ -90,7 +95,7 @@ export function DashboardCommandCenter() {
 
       {/* Storefront actions always remain accessible even if the sales query
           takes time or fails. The sidebar policy determines which are shown. */}
-      <DashboardQuickActions role={role} />
+      <DashboardQuickActions role={session ? role : null} businessType={businessType} />
       <BusinessQuestionPanel />
 
       {/* KPI grid — 4-up on desktop, 2x2 on phone. Order is deliberate:
@@ -108,27 +113,27 @@ export function DashboardCommandCenter() {
           hint={revenueStat.hint}
         />
         <StatCard
-          label="Recent sales"
+          label={mayReadFinancialReport ? "Today’s sales" : "Recent transactions"}
           icon={<IconReceipt className="tos-stat__icon-tile-svg" />}
           iconTone="midnight"
-          value={<span className="tos-stat__value">{loading || error ? "—" : sales.length}</span>}
-          hint={loading ? "Loading transactions…" : error ? "Sales temporarily unavailable" : "Last 8 transactions"}
+          value={<span className="tos-stat__value">{mayReadFinancialReport ? (verifiedReport && revenueStat.source === "CANONICAL_REPORT" ? verifiedReport.flow.salesCount : "—") : (loading || error || !queue.online || !data ? "—" : sales.length)}</span>}
+          hint={mayReadFinancialReport ? (verifiedReport && revenueStat.source === "CANONICAL_REPORT" ? "Posted sales in current business day" : "Daily report unavailable") : loading ? "Loading transactions…" : error || !data || !queue.online ? "Sales temporarily unavailable" : "Last 8 transactions"}
         />
         <StatCard
           label="Active catalog"
           icon={<IconBox className="tos-stat__icon-tile-svg" />}
           iconTone={stats.lowStockCount > 0 ? "warning" : "positive"}
           value={<span className="tos-stat__value">{stats.activeCount}</span>}
-          hint={stats.lowStockCount > 0 ? `${stats.lowStockCount} item(s) at or below 5 stock units` : "No low-stock items in loaded stock"}
+          hint={stats.lowStockCount > 0 ? `${stats.lowStockCount} loaded item(s) at or below 5 stock units` : "Loaded catalog only; check inventory for stock"}
           hintTone={stats.lowStockCount > 0 ? "warning" : "positive"}
         />
         <StatCard
-          label="Pending sync"
+          label={syncStat.label}
           icon={<IconRefresh className="tos-stat__icon-tile-svg" />}
-          iconTone={queue.pending > 0 ? "warning" : "neutral"}
-          value={<span className="tos-stat__value">{queue.pending}</span>}
-          hint={queue.pending > 0 ? "Will sync automatically" : "All caught up"}
-          hintTone={queue.pending > 0 ? "warning" : "default"}
+          iconTone={syncStat.warning ? "warning" : "neutral"}
+          value={<span className="tos-stat__value">{syncStat.count}</span>}
+          hint={syncStat.hint}
+          hintTone={syncStat.warning ? "warning" : "default"}
         />
       </div>
 
@@ -154,8 +159,8 @@ export function DashboardCommandCenter() {
                 icon={<IconReceipt className="tos-state__icon" />}
                 title="No recent sales"
                 text="Synced sales will appear here."
-                actionLabel="Open POS"
-                onAction={() => { window.location.href = "/sell"; }}
+                actionLabel={canSell ? "Open POS" : undefined}
+                onAction={canSell ? () => { window.location.href = "/sell"; } : undefined}
               />
             ) : (
               <ul className="tos-dashboard-sales tos-stagger">
@@ -281,11 +286,12 @@ function StatCard({
   );
 }
 
-function DashboardQuickActions({ role }: { role: WorkspaceRole | null }) {
-  const segments = dashboardQuickActionSegments(role);
+function DashboardQuickActions({ role, businessType }: { role: WorkspaceRole | null; businessType?: string | undefined }) {
+  const segments = dashboardQuickActionSegments(role, businessType);
   if (segments.length === 0) return null;
   const icons: Record<DashboardActionSegment, ReactNode> = {
     sell: <IconSell className="tos-quick-action__icon-svg" />,
+    kitchen: <IconOperations className="tos-quick-action__icon-svg" />,
     catalog: <IconBox className="tos-quick-action__icon-svg" />,
     customers: <IconCustomers className="tos-quick-action__icon-svg" />,
     cashbook: <IconCashbook className="tos-quick-action__icon-svg" />,
@@ -295,6 +301,7 @@ function DashboardQuickActions({ role }: { role: WorkspaceRole | null }) {
   };
   const labels: Record<DashboardActionSegment, [string, string]> = {
     sell: ["New sale", "Open POS"],
+    kitchen: ["Kitchen & bar", "Preparation tickets"],
     catalog: ["Catalog", "Products & services"],
     customers: ["Customers", "People & credit"],
     cashbook: ["Record expense", "Cashbook"],

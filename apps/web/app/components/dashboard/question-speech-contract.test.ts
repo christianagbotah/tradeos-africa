@@ -25,7 +25,7 @@ describe("Ask TradeOS push-to-talk", () => {
   });
 
   it("keeps the assistant visible before the KPI and briefing sections", () => {
-    const quick = dashboard.indexOf("<DashboardQuickActions role={role} />");
+    const quick = dashboard.indexOf("<DashboardQuickActions role={session ? role : null} businessType={businessType} />");
     const ask = dashboard.indexOf("<BusinessQuestionPanel />");
     const kpi = dashboard.indexOf('className="tos-dashboard-stats');
     expect(quick).toBeGreaterThan(0);

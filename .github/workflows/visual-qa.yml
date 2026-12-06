@@ -9,6 +9,8 @@ on:
       - feat/programme-equipment-20261127
       - feat/programme-literacy-20261127
       - feat/programme-business-link-20261127
+      - feat/kitchen-ticket-persistence-20261203
+      - feat/document-delivery-20261116
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -957,6 +959,112 @@ jobs:
             await assertCleanBody(loginPage, "session-refresh");
             console.log("Session refresh regression guard completed");
           }
+
+          await loginPage.addInitScript(()=>{
+            const localVoice={name:"QA local English",lang:"en-GH",localService:true,default:true,voiceURI:"qa-local"};
+            window.__qaPickupSpeech=[];
+            const synth=new EventTarget();
+            Object.assign(synth,{getVoices:()=>[localVoice],speaking:false,pending:false,cancel:()=>{},speak:utterance=>{
+              window.__qaPickupSpeech.push({text:utterance.text,lang:utterance.lang,local:utterance.voice?.localService===true});
+              utterance.onend?.();
+            }});
+            Object.defineProperty(window,"speechSynthesis",{value:synth,configurable:true});
+            Object.defineProperty(window,"SpeechSynthesisUtterance",{value:class {constructor(text){this.text=text;}},configurable:true});
+          });
+          // Exercise the real preparation UI and persisted API at desktop and phone sizes.
+          for (const width of [390,1280]) {
+            await loginPage.setViewportSize({width,height:900});
+            await loginPage.goto(`${WEB}/kitchen`,{waitUntil:"domcontentloaded"});
+            await loginPage.getByRole("heading",{name:"Kitchen & bar",exact:true}).waitFor();
+            await loginPage.getByRole("button",{name:"New ticket",exact:true}).click();
+            const pickup="QA-KDS-"+width;
+            await loginPage.getByLabel("Order reference",{exact:true}).fill("visual-preparation-"+width);
+            await loginPage.getByLabel("Pickup number",{exact:true}).fill(pickup);
+            await loginPage.getByLabel("Item name",{exact:true}).fill("Grilled chicken");
+            await loginPage.getByLabel("Allergy note",{exact:true}).fill("No peanuts");
+            await loginPage.getByRole("button",{name:"Add item",exact:true}).click();
+            await loginPage.getByLabel("Item name",{exact:true}).nth(1).fill("Fresh juice");
+            await loginPage.getByLabel("Preparation station",{exact:true}).nth(1).selectOption("BAR");
+            const created=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets?")&&r.request().method()==="POST");
+            await loginPage.getByRole("button",{name:"Create ticket",exact:true}).click();
+            const creation=await created;
+            if(creation.status()!==201)throw Error("Preparation creation failed: "+creation.status());
+            const card=loginPage.locator("article").filter({has:loginPage.getByRole("heading",{name:pickup,exact:true})});
+            await card.getByText("Allergy: No peanuts",{exact:true}).waitFor();
+            const header=card.locator("header").first();
+            const filter=loginPage.getByLabel("Station",{exact:true});
+            await filter.selectOption("KITCHEN");
+            if(await card.getByText("1 × Fresh juice",{exact:true}).count())throw Error("Station filter leaked other station");
+            async function advance(label,station,expectedState,expectedRevision){
+              await filter.selectOption(station);
+              const changed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
+              await card.getByRole("button",{name:label,exact:true}).click();
+              const response=await changed;
+              if(!response.ok())throw Error("Preparation transition failed: "+response.status());
+              const result=await response.json();
+              if(result.ticket?.state!==expectedState||result.ticket?.revision!==expectedRevision)throw Error("Incorrect preparation state or revision");
+              await header.getByText(expectedState,{exact:true}).waitFor();
+            }
+            // Commit a real command, lose only its response, then reload the tab.
+            const commandMatcher=/\/v1\/kitchen\/tickets\/[^?]+\?/;
+            let originalCommand=null,committedRevision=null;
+            const loseConfirmation=async route=>{
+              if(route.request().method()!=="PATCH"){await route.continue();return;}
+              originalCommand=route.request().postData();
+              const committed=await route.fetch();
+              if(committed.ok())committedRevision=(await committed.json()).ticket?.revision;
+              await route.abort("failed");
+            };
+            await loginPage.route(commandMatcher,loseConfirmation,{times:1});
+            await card.getByRole("button",{name:"Accept",exact:true}).click();
+            await loginPage.getByText("Unconfirmed request",{exact:true}).waitFor();
+            await loginPage.getByRole("button",{name:"Retry same request",exact:true}).waitFor();
+            await loginPage.waitForFunction(()=>!document.querySelector('button:disabled') || [...document.querySelectorAll('button')].some(b=>b.textContent.trim()==="Retry same request"&&!b.disabled));
+            if(committedRevision!==1||!originalCommand)throw Error("Original preparation command was not committed");
+            await loginPage.reload({waitUntil:"domcontentloaded"});
+            const retry=loginPage.getByRole("button",{name:"Retry same request",exact:true});
+            await retry.waitFor();
+            const confirmation=loginPage.waitForResponse(r=>commandMatcher.test(r.url())&&r.request().method()==="PATCH");
+            await retry.click();
+            const replay=await confirmation;
+            const replayBody=await replay.json();
+            if(!replay.ok()||replay.request().postData()!==originalCommand||replayBody.replayed!==true||replayBody.ticket?.revision!==1)throw Error("Reload recovery did not replay exact original command");
+            await loginPage.getByText("Previous preparation change confirmed.",{exact:true}).waitFor();
+            console.log("Lost-response kitchen recovery verified at "+width);
+            await advance("Start preparing","KITCHEN","NEW",2);
+            await advance("Mark ready","KITCHEN","NEW",3);
+            await advance("Accept","BAR","ACCEPTED",4);
+            await advance("Start preparing","BAR","PREPARING",5);
+            await advance("Mark ready","BAR","READY",6);
+            await filter.selectOption("ALL");
+            await loginPage.getByText("All stations ready for pickup.",{exact:true}).waitFor();
+            const announce=card.getByRole("button",{name:"Announce pickup",exact:true});
+            await announce.waitFor();
+            if(await loginPage.evaluate(()=>window.__qaPickupSpeech.length)!==0)throw Error("Pickup speech ran without staff action");
+            await announce.click();
+            await loginPage.waitForFunction(()=>window.__qaPickupSpeech.length===1);
+            const spoken=await loginPage.evaluate(()=>window.__qaPickupSpeech[0]);
+            const expectedSpeech="Pickup "+pickup.split("").filter(c=>c!=="-").join(" ")+". Your order is ready.";
+            if(spoken.text!==expectedSpeech||!spoken.local||spoken.lang!=="en-GH")throw Error("Unsafe or incorrect pickup announcement");
+            console.log("Explicit local pickup announcement verified at "+width);
+            if(await loginPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Kitchen workspace horizontal overflow at "+width);
+            await loginPage.screenshot({path:EVIDENCE+"/kitchen-ready-"+width+".png",fullPage:true});screenshotCount++;
+            await loginPage.reload({waitUntil:"domcontentloaded"});
+            await header.getByText("READY",{exact:true}).waitFor();
+            await advance("Mark served","KITCHEN","READY",7);
+            await advance("Mark served","BAR","SERVED",8);
+            if(await card.getByRole("button",{name:"Announce pickup",exact:true}).count())throw Error("Served pickup still announces");
+            await filter.selectOption("ALL");
+            const closed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
+            await card.getByRole("button",{name:"Close ticket",exact:true}).click();
+            const closure=await closed;
+            if(!closure.ok()||(await closure.json()).ticket?.state!=="CLOSED")throw Error("Preparation closure failed");
+            await card.waitFor({state:"hidden"});
+            await loginPage.getByLabel("Include closed tickets",{exact:true}).check();
+            await header.getByText("CLOSED",{exact:true}).waitFor();
+            console.log("Kitchen preparation persisted lifecycle verified at "+width);
+          }
+          await loginPage.setViewportSize({width:1280,height:900});
 
           // Real browser regression: the confirmed response must update the
           // document list even while the subsequent server GET is held back.

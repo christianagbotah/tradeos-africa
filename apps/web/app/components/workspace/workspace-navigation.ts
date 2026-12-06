@@ -99,6 +99,7 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavItem[] = [
   { id: "dashboard", segment: "dashboard", label: "Dashboard", shortLabel: "Home", group: "Trade", icon: IconDashboard, primary: true },
   { id: "sell", segment: "sell", label: "Sell (POS)", shortLabel: "Sell", group: "Trade", icon: IconSell, visibleTo: WRITE_ROLES, primary: true },
   { id: "sales", segment: "sales", label: "Sales", shortLabel: "Sales", group: "Trade", icon: IconSales, primary: true },
+  { id: "kitchen", segment: "kitchen", label: "Kitchen & bar", shortLabel: "Kitchen", group: "Trade", icon: IconOperations, visibleTo: ["OWNER","ADMIN","MANAGER"] },
   { id: "documents", segment: "documents", label: "Quotes & proformas", shortLabel: "Quotes", group: "Trade", icon: IconReceipt },
   { id: "pricing", segment: "pricing", label: "Prices & approvals",
     shortLabel: "Pricing", group: "Trade", icon: IconCatalog, visibleTo: WRITE_ROLES },
@@ -196,7 +197,7 @@ export function mobileMoreNavigationGroups(role: WorkspaceRole | null | undefine
 
   return [
     { id: "stock", title: "Sales & stock", items: linksFor(["documents", "pricing", "catalog", "marketplace", "marketplace/delivery", "inventory", "returns", "purchases", "purchase-orders"]) },
-    { id: "insights", title: "Operations & insights", items: linksFor(["cashbook", "operations", "business-pulse", "reports"]) },
+    { id: "insights", title: "Operations & insights", items: linksFor(["cashbook", "operations", "kitchen", "business-pulse", "reports"]) },
     { id: "account", title: "Business & account", items: accountLinks },
   ].filter((group) => group.items.length > 0);
 }
