@@ -1,0 +1,53 @@
+import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import {randomUUID} from "node:crypto";
+import {buildApp} from "../src/app.js";
+import {createPool} from "../src/db.js";
+const dbUrl=process.env.DATABASE_URL??"postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
+const parsed=new URL(dbUrl);
+if(!["localhost","127.0.0.1"].includes(parsed.hostname)||parsed.pathname!=="/tradeos_ci")throw new Error("Container acceptance requires disposable CI database");
+process.env.DATABASE_URL=dbUrl;
+const pool=createPool(),app=buildApp(pool);
+beforeAll(async()=>{await app.ready();});
+afterAll(async()=>{await app.close();await pool.end();});
+async function salon(){
+ const id=randomUUID();
+ const r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic bar owner",email:id+"@tradeos.test",password:"TradeOS-Test-1234",platform:"WEB",deviceKey:id,appVersion:"test"}});
+ expect(r.statusCode,r.body).toBe(201);
+ const headers={authorization:"Bearer "+r.json().session.accessToken};
+ const o=await app.inject({method:"POST",url:"/v1/onboarding/business",headers,payload:{name:"Synthetic bar",businessType:"DRINKING_SPOT",branchName:"Main",currencyCode:"GHS"}});
+ expect(o.statusCode,o.body).toBe(201);
+ const {business,branch}=o.json();
+ const staff=(await pool.query<{id:string}>("SELECT id FROM staff WHERE business_id=$1 AND role='OWNER'",[business.id])).rows[0]!;
+ return {headers,businessId:business.id as string,branchId:branch.id as string,staffId:staff.id,clientId:id};
+}
+describe("physical returnable packaging custody",()=>{
+ it("conserves physical counts and rejects duplicate, cross-tenant or excessive returns",async()=>{
+  const a=await salon(),b=await salon(),q="?businessId="+a.businessId+"&branchId="+a.branchId,endpoint="/v1/bar/containers";
+  const customerId=(await pool.query<{id:string}>("INSERT INTO customers(business_id,name) VALUES($1,'Synthetic customer') RETURNING id",[a.businessId])).rows[0]!.id;
+  const other=(await pool.query<{id:string}>("INSERT INTO customers(business_id,name) VALUES($1,'Other customer') RETURNING id",[b.businessId])).rows[0]!.id;
+  const p={poolId:randomUUID(),code:"CRATE-01",label:"Reusable crates",initialUsable:24};
+  const post=(path:string,payload:object,headers=a.headers)=>app.inject({method:"POST",url:endpoint+path+q,headers,payload});
+  expect((await post("/pools",p,b.headers)).statusCode).toBe(403);
+  const setup=await Promise.all([post("/pools",p),post("/pools",p)]);expect(setup.map(r=>r.statusCode).sort()).toEqual([200,201]);
+  const issue={poolId:p.poolId,customerId,commandId:randomUUID(),kind:"ISSUE",quantity:10,note:"Physical crates handed over",physicalConfirmed:true};
+  expect((await post("/events",{...issue,physicalConfirmed:false})).statusCode).toBe(400);
+  expect((await post("/events",{...issue,customerId:other})).statusCode).toBe(404);
+  expect((await post("/events",{...issue,quantity:25})).statusCode).toBe(409);
+  const issued=await Promise.all([post("/events",issue),post("/events",issue)]);expect(issued.map(r=>r.statusCode).sort(),issued.map(r=>r.body).join(";")).toEqual([200,201]);
+  expect(issued[0]!.json().pool).toMatchObject({total:24,usable:14,outstanding:10,damaged:0});
+  expect((await post("/events",{...issue,quantity:9})).statusCode).toBe(409);
+  const returned={...issue,commandId:randomUUID(),kind:"RETURN_USABLE",quantity:6,note:"Six crates received"};
+  expect((await post("/events",{...returned,quantity:11})).statusCode).toBe(409);
+  expect((await post("/events",returned)).json().pool).toMatchObject({total:24,usable:20,outstanding:4,damaged:0});
+  const damaged={...returned,commandId:randomUUID(),kind:"RETURN_DAMAGED",quantity:4,note:"Four damaged crates received"};
+  expect((await post("/events",damaged)).json().pool).toMatchObject({total:24,usable:20,outstanding:0,damaged:4});
+  expect((await post("/events",{...returned,commandId:randomUUID(),quantity:1})).statusCode).toBe(409);
+  const retired={...damaged,commandId:randomUUID(),kind:"RETIRE_DAMAGED",customerId:null,note:"Damaged crates retired"};
+  expect((await post("/events",retired)).json().pool).toMatchObject({total:20,usable:20,outstanding:0,damaged:0});
+  const added={...retired,commandId:randomUUID(),kind:"ADD_USABLE",quantity:4,note:"Four physically counted replacement crates"};
+  expect((await post("/events",added)).json().pool).toMatchObject({total:24,usable:24,outstanding:0,damaged:0});
+  const read=await app.inject({method:"GET",url:endpoint+q,headers:a.headers});expect(read.statusCode,read.body).toBe(200);expect(read.json()).toMatchObject({pools:[{poolId:p.poolId,total:24,usable:24,outstanding:0,damaged:0}],customerBalances:[]});expect(read.json().events).toHaveLength(5);
+  await expect(pool.query("UPDATE returnable_container_events SET quantity=quantity+1 WHERE business_id=$1",[a.businessId])).rejects.toThrow(/immutable/);
+  expect((await pool.query("SELECT (SELECT count(*)::int FROM cashbook_entries WHERE business_id=$1) AS cash,(SELECT count(*)::int FROM inventory_movements WHERE business_id=$1) AS stock,(SELECT count(*)::int FROM sales WHERE business_id=$1) AS sales",[a.businessId])).rows[0]).toEqual({cash:0,stock:0,sales:0});
+ },30000);
+});
