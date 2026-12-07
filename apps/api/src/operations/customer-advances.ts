@@ -92,7 +92,7 @@ function registerRefundRoutes(app:FastifyInstance,pool:DatabasePool,endpoint:str
     const c=await currency(client,s);
     await lockAdvance(client,s,customerId,c);
     if(!(await client.query("SELECT 1 FROM customers WHERE business_id=$1 AND id=$2",[s.businessId,customerId])).rowCount)throw new AdvanceRequestError("CUSTOMER_NOT_FOUND",404,"Customer not found.");
-    const rows=await client.query<RefundRow>("SELECT * FROM customer_advance_refund_status WHERE business_id=$1 AND branch_id=$2 AND customer_id=$3 AND currency_code=$4 ORDER BY requested_at DESC,id DESC LIMIT 101",[s.businessId,s.branchId,customerId,c]);
+    const rows=await client.query<RefundRow>("SELECT * FROM customer_advance_refund_status WHERE business_id=$1 AND branch_id=$2 AND customer_id=$3 AND currency_code=$4 ORDER BY (state IN ('REQUESTED','APPROVE')) DESC,requested_at DESC,id DESC LIMIT 101",[s.businessId,s.branchId,customerId,c]);
     const reserved=await reservedAdvance(client,s,customerId,c);
     return {...s,customerId,currencyCode:c,reservedMinor:reserved,items:rows.rows.slice(0,100).map(refundView),hasMore:rows.rows.length>100};
    });
@@ -123,6 +123,7 @@ function registerRefundRoutes(app:FastifyInstance,pool:DatabasePool,endpoint:str
     const h=await history(client,s,customerId,c);
     const reserved=await reservedAdvance(client,s,customerId,c);
     if(h.account.revision!==expectedAdvanceRevision)throw new AdvanceRequestError("REVISION_CONFLICT",409,"Refresh the advance balance.");
+    if(reserved>0)throw new AdvanceRequestError("REFUND_PENDING",409,"Resolve the existing refund request before requesting another.");
     if(amountMinor>h.account.balanceMinor-reserved)throw new AdvanceRequestError("INSUFFICIENT_BALANCE",409,"Amount exceeds unreserved advance balance.");
     const id=randomUUID(),requestedAt=new Date().toISOString();
     await client.query(`INSERT INTO customer_advance_refund_requests(id,business_id,branch_id,customer_id,requester_staff_id,money_account_id,command_id,currency_code,amount_minor,note,expected_advance_revision,requested_at)
@@ -168,7 +169,7 @@ function registerRefundRoutes(app:FastifyInstance,pool:DatabasePool,endpoint:str
     await lockAdvance(client,s,customerId,c);
     const r=await refundById(client,s,id);
     if(!r||r.revision!==revision-1)throw new AdvanceRequestError("REVISION_CONFLICT",409,"Refresh the refund request.");
-    if(!((r.state==="REQUESTED"&&["APPROVE","REJECT"].includes(action)&&r.requester_staff_id!==a.staffId)||
+    if(!((r.state==="REQUESTED"&&["APPROVE","REJECT"].includes(action)&&r.requester_staff_id!==a.staffId)||(r.state==="APPROVE"&&action==="REJECT"&&r.requester_staff_id!==a.staffId)||
       (["REQUESTED","APPROVE"].includes(r.state)&&action==="CANCEL"&&r.requester_staff_id===a.staffId)||
       (r.state==="APPROVE"&&action==="PAY"&&r.last_actor_staff_id!==a.staffId)))
       throw new AdvanceRequestError("REFUND_INDEPENDENCE_REQUIRED",409,"Refund approval must be independent; cash handover requires an approved refund and a different actor from its approver.");
@@ -246,6 +247,7 @@ export function registerCustomerAdvanceRoutes(app:FastifyInstance,pool:DatabaseP
      if(prior.kind!=="ALLOCATE_TO_POSTED_SALE"||prior.branch_id!==s.branchId||prior.customer_id!==customerId||prior.actor_staff_id!==a.staffId||prior.sale_id!==saleId||prior.revision!==expectedRevision+1||Number(prior.amount_minor)!==amountMinor||prior.note!==note)throw new AdvanceRequestError("COMMAND_CONFLICT",409,"Command identity already used.");
      return {allocation:movement(prior),replayed:true};
     }
+    await assertUnusedRefundCommand(client,s.businessId,commandId);
     // Returns acquire the sale row before customer and obligation locks.
     const sale=(await client.query("SELECT id FROM sales WHERE id=$1 AND business_id=$2 AND branch_id=$3 AND customer_id=$4 AND currency_code=$5 AND status IN ('COMPLETED','PARTIALLY_REFUNDED') FOR UPDATE",[saleId,s.businessId,s.branchId,customerId,currencyCode])).rows[0];
     if(!sale)throw new AdvanceRequestError("SALE_UNAVAILABLE",404,"Select a posted sale for this customer and branch.");
@@ -288,6 +290,7 @@ export function registerCustomerAdvanceRoutes(app:FastifyInstance,pool:DatabaseP
      if(prior.kind!=="RECEIVE"||prior.branch_id!==s.branchId||prior.customer_id!==customerId||prior.actor_staff_id!==a.staffId||prior.money_account_id!==moneyAccountId||prior.revision!==expectedRevision+1||Number(prior.amount_minor)!==amountMinor||prior.note!==note)throw new AdvanceRequestError("COMMAND_CONFLICT",409,"Command identity already used.");
      return {receipt:receipt(prior),replayed:true};
     }
+    await assertUnusedRefundCommand(client,s.businessId,commandId);
     if(!(await client.query("SELECT id FROM customers WHERE business_id=$1 AND id=$2 AND is_active=true FOR SHARE",[s.businessId,customerId])).rowCount)throw new AdvanceRequestError("CUSTOMER_UNAVAILABLE",404,"Active customer required.");
     await resolveMoneyAccount(client,{...s,currencyCode,method:"CASH",moneyAccountId});
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["customer-advance:"+s.businessId+":"+s.branchId+":"+customerId+":"+currencyCode]);

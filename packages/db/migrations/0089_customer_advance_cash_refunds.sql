@@ -49,7 +49,7 @@ CREATE OR REPLACE VIEW customer_advance_movements AS
  SELECT id,business_id,branch_id,customer_id,actor_staff_id,command_id,revision,amount_minor,balance_after_minor,currency_code,note,occurred_at,'ALLOCATE_TO_POSTED_SALE',NULL::uuid,sale_id,obligation_id FROM customer_advance_allocations
  UNION ALL
  SELECT id,business_id,branch_id,customer_id,actor_staff_id,command_id,revision,amount_minor,balance_after_minor,currency_code,note,occurred_at,'REFUND_UNUSED',money_account_id,NULL::uuid,NULL::uuid FROM customer_advance_refund_payments;
-CREATE FUNCTION advance_refund_reserved(bid uuid,brid uuid,cid uuid,cc char(3)) RETURNS bigint LANGUAGE sql STABLE AS $$
+CREATE FUNCTION advance_refund_reserved(bid uuid,brid uuid,cid uuid,cc char(3)) RETURNS bigint LANGUAGE sql VOLATILE AS $$
  SELECT COALESCE(SUM(amount_minor),0)::bigint FROM customer_advance_refund_status WHERE business_id=bid AND branch_id=brid AND customer_id=cid AND currency_code=cc AND state IN ('REQUESTED','APPROVE')
 $$;
 CREATE FUNCTION guard_advance_refund_request() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -62,7 +62,7 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM money_accounts a WHERE a.id=NEW.money_account_id AND a.business_id=NEW.business_id AND a.active AND a.method='CASH' AND a.currency_code=NEW.currency_code AND (a.branch_id IS NULL OR a.branch_id=NEW.branch_id))
  THEN RAISE EXCEPTION 'Invalid refund request scope' USING ERRCODE='23514'; END IF;
  SELECT revision,balance_after_minor INTO rev,bal FROM customer_advance_movements WHERE business_id=NEW.business_id AND branch_id=NEW.branch_id AND customer_id=NEW.customer_id AND currency_code=NEW.currency_code ORDER BY revision DESC LIMIT 1;
- IF NEW.expected_advance_revision<>COALESCE(rev,0) OR NEW.amount_minor>COALESCE(bal,0)-advance_refund_reserved(NEW.business_id,NEW.branch_id,NEW.customer_id,NEW.currency_code)
+ IF NEW.expected_advance_revision<>COALESCE(rev,0) OR advance_refund_reserved(NEW.business_id,NEW.branch_id,NEW.customer_id,NEW.currency_code)>0 OR NEW.amount_minor>COALESCE(bal,0)
  THEN RAISE EXCEPTION 'Advance refund exceeds unreserved liability or revision changed' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END;
@@ -73,6 +73,7 @@ CREATE TRIGGER advance_refund_request_guard BEFORE INSERT OR UPDATE OR DELETE ON
 CREATE FUNCTION guard_advance_reserved_allocation() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE bal bigint;
 BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended('advance-command:'||NEW.business_id||':'||NEW.command_id,0));
  PERFORM pg_advisory_xact_lock(hashtextextended('customer-advance:'||NEW.business_id||':'||NEW.branch_id||':'||NEW.customer_id||':'||NEW.currency_code,0));
  SELECT balance_after_minor INTO bal FROM customer_advance_movements WHERE business_id=NEW.business_id AND branch_id=NEW.branch_id AND customer_id=NEW.customer_id AND currency_code=NEW.currency_code ORDER BY revision DESC LIMIT 1;
  IF NEW.amount_minor>COALESCE(bal,0)-advance_refund_reserved(NEW.business_id,NEW.branch_id,NEW.customer_id,NEW.currency_code) THEN RAISE EXCEPTION 'Advance funds reserved for refund' USING ERRCODE='23514'; END IF;
@@ -90,6 +91,7 @@ BEGIN
  SELECT * INTO r FROM customer_advance_refund_status WHERE id=NEW.refund_id AND business_id=NEW.business_id;
  IF NEW.revision<>r.revision+1 OR NOT(
   (r.state='REQUESTED' AND NEW.action IN ('APPROVE','REJECT') AND NEW.actor_staff_id<>r.requester_staff_id)
+  OR (r.state='APPROVE' AND NEW.action='REJECT' AND NEW.actor_staff_id<>r.requester_staff_id)
   OR (r.state IN ('REQUESTED','APPROVE') AND NEW.action='CANCEL' AND NEW.actor_staff_id=r.requester_staff_id)
   OR (r.state='APPROVE' AND NEW.action='PAY' AND NEW.actor_staff_id<>r.last_actor_staff_id
    AND EXISTS(SELECT 1 FROM customer_advance_refund_payments p WHERE p.refund_id=r.id AND p.command_id=NEW.command_id AND p.actor_staff_id=NEW.actor_staff_id AND p.occurred_at=NEW.occurred_at))
