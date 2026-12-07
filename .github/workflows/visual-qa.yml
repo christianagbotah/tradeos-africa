@@ -16,6 +16,7 @@ on:
       - feat/customer-advance-cash-receipts-20261207
       - feat/customer-advance-web-20261207
       - feat/customer-advance-refunds-20261207
+      - feat/parking-occupancy-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1280,6 +1281,63 @@ jobs:
               await page.getByRole("button",{name:"Record entry",exact:true}).waitFor();
               await assertCleanBody(page,"parking-exit-"+width);
               console.log("Parking bay entry, local QR and scanner-input exit verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Actual measured cement recovery on a fresh authenticated hardware business.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Recovery QA "+width);
+              await page.locator("#pe-id").fill("recovery-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Cement "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("RETAIL_HARDWARE");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              const itemId=await page.evaluate(async()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const headers={Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"};
+                async function post(path,body){const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error("Recovery fixture failed "+path+" "+r.status);return d;}
+                const item=(await post("/v1/catalog/items",{businessId:s.businessId,name:"QA Cement kg",kind:"PRODUCT",trackStock:true,stockUnitCode:"kg",units:[{code:"kg",label:"Kilogram",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:250}]})).item.id;
+                const supplier=(await post("/v1/suppliers",{businessId:s.businessId,name:"QA Cement Supplier"})).supplier.id;
+                const sync=async(mutationType,payload)=>{const r=await post("/v1/sync",{mutations:[{clientId:s.clientId,clientMutationId:crypto.randomUUID(),businessId:s.businessId,branchId:s.branchId,mutationType,occurredAt:new Date().toISOString(),payload}]});if(r.mutationResults?.[0]?.status!=="APPLIED")throw Error("Recovery fixture mutation failed "+mutationType);};
+                await sync("PURCHASE_RECEIVE_CREATE",{supplierId:supplier,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId:item,purchaseUnitCode:"kg",quantity:100,unitCostMinor:200}]});
+                await sync("INVENTORY_ADJUSTMENT_CREATE",{itemId:item,sourceLocation:"AVAILABLE",destinationLocation:"QUARANTINE",quantity:50,reasonCode:"QUARANTINE",note:"Damaged synthetic bag"});
+                return item;
+              });
+              await page.goto(WEB+"/inventory",{waitUntil:"domcontentloaded"});
+              await page.getByRole("link",{name:"Measured recovery",exact:true}).click();
+              await page.getByRole("heading",{name:"Measured stock recovery",exact:true}).waitFor();
+              await page.getByLabel("Recovery product",{exact:true}).selectOption(itemId);
+              await page.getByLabel("Input weight",{exact:true}).fill("50");
+              await page.getByLabel("Recovered weight",{exact:true}).fill("45");
+              await page.getByLabel("Recovery note",{exact:true}).fill("Measured and checked synthetic material");
+              const approve=page.getByRole("button",{name:"Approve recovery",exact:true});
+              if(await approve.isEnabled())throw Error("Recovery approval must require attestation");
+              await page.getByLabel("I approve the measured weights and confirm recovered material is suitable for sale.",{exact:true}).check();
+              const posted=page.waitForResponse(r=>r.url().includes("/v1/inventory/recoveries?")&&r.request().method()==="POST");
+              await approve.click();
+              const response=await posted,record=(await response.json()).recovery;
+              if(response.status()!==201||record.inputKg!==50||record.recoveredKg!==45||record.wasteKg!==5||record.inputValueMinor!==10000||record.recoveredValueMinor!==9000||record.lossMinor!==1000)throw Error("Recovery did not reconcile mass and value");
+              await page.getByText("Measured and checked synthetic material",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Measured and checked synthetic material",{exact:true}).waitFor();
+              const financial=await page.evaluate(async()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const params=new URLSearchParams({businessId:s.businessId,branchId:s.branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+                const r=await fetch("/v1/reports/financial-summary?"+params,{headers:{Authorization:"Bearer "+s.accessToken}});
+                return {status:r.status,data:await r.json()};
+              });
+              if(financial.status!==200||financial.data.flow.expenseMinor!==1000||financial.data.flow.netRevenueMinor!==0||financial.data.position.inventoryValueMinor!==19000)throw Error("Measured recovery financial report mismatch");
+              await assertCleanBody(page,"measured-recovery-"+width);
+              await page.screenshot({path:EVIDENCE+"/measured-recovery-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Measured cement mass, cost and loss verified at "+width);
             }finally{await ctx.close();}
           }
 
