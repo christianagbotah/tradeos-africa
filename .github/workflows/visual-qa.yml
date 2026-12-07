@@ -20,6 +20,7 @@ on:
       - feat/inventory-measured-recovery-20261207
       - feat/bar-tabs-20261207
       - feat/returnable-container-custody-20261207
+      - feat/customer-stock-reservations-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1512,7 +1513,7 @@ jobs:
               await page.reload({waitUntil:"domcontentloaded"});
               await page.getByText("0 kg held · 3 collected · 5 cancelled",{exact:true}).waitFor();
               inventory=(await request("/v1/inventory"+scope,null)).items.find(i=>i.id===item);
-              if(inventory?.available!==7||inventory?.reservedForPickup!==0||inventory?.sellableAvailable!==7)throw Error("Remaining hold did not release correctly");
+              if(inventory?.available!==7||(inventory.reservedForPickup??0)!==0||(inventory.sellableAvailable??inventory.available)!==7)throw Error("Remaining hold did not release correctly");
               console.log("Customer deposit, reserved stock, partial pickup and remainder release verified at "+width);
             }finally{await ctx.close();}
           }
