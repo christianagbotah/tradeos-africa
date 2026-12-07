@@ -291,6 +291,7 @@ function DashboardQuickActions({ role, businessType }: { role: WorkspaceRole | n
   if (segments.length === 0) return null;
   const icons: Record<DashboardActionSegment, ReactNode> = {
     sell: <IconSell className="tos-quick-action__icon-svg" />,
+    "bar-tabs": <IconOperations className="tos-quick-action__icon-svg" />,
     parking: <IconOperations className="tos-quick-action__icon-svg" />,
     salon: <IconOperations className="tos-quick-action__icon-svg" />,
     kitchen: <IconOperations className="tos-quick-action__icon-svg" />,
@@ -303,6 +304,7 @@ function DashboardQuickActions({ role, businessType }: { role: WorkspaceRole | n
   };
   const labels: Record<DashboardActionSegment, [string, string]> = {
     sell: ["New sale", "Open POS"],
+    "bar-tabs": ["Bar tabs", "Open credit tabs"],
     parking: ["Parking", "Bays & occupancy"],
     salon: ["Appointments", "Staff & chairs"],
     kitchen: ["Kitchen & bar", "Preparation tickets"],
