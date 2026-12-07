@@ -30,6 +30,7 @@ export function buildFinancialCsv(report:ExportReport,businessId:string,branchId
   for(const k of ["grossRevenueMinor","returnsRevenueMinor","netRevenueMinor","netCogsMinor","grossProfitMinor","expenseMinor","purchaseReturnVarianceMinor","operatingProfitMinor","netTaxMinor","cashInflowMinor","cashOutflowMinor","netCashMovementMinor","averageNetSaleMinor"] as const)amount("Recorded flow",k,report.flow[k]);
   row("Recorded flow","Sales count",report.flow.salesCount);row("Recorded flow","Return count",report.flow.returnCount);
   for(const k of ["cashBalanceMinor","receivablesMinor","customerCreditBalanceMinor","payablesMinor","supplierCreditBalanceMinor"] as const)amount("Period-end position",k,report.position[k]);
+  if(typeof report.position.customerAdvanceLiabilityMinor==="number"){if(!Number.isSafeInteger(report.position.customerAdvanceLiabilityMinor)||report.position.customerAdvanceLiabilityMinor<0)throw Error("Invalid advance liability");amount("Period-end position","customerAdvanceLiabilityMinor",report.position.customerAdvanceLiabilityMinor);}
   row("Inventory","Current snapshot, not historical",report.position.inventorySnapshotAt);
   for(const k of ["inventoryValueMinor","inventoryAvailableValueMinor","inventoryQuarantineValueMinor","inventoryOtherValueMinor"] as const)amount("Current inventory",k,report.position[k]);
   row("Date","Sales count","Net revenue","Gross profit","Operating profit","Cash movement");

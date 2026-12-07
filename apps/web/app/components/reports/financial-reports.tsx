@@ -394,7 +394,7 @@ export function FinancialReports() {
                   </span>
                   <div className="tos-report-flow__row-body">
                     <span className="tos-report-flow__row-label">Cash in</span>
-                    <span className="tos-report-flow__row-sub">Sales receipts, owner injections, transfers in</span>
+                    <span className="tos-report-flow__row-sub">Sales receipts, customer advances, owner injections, transfers in</span>
                   </div>
                   <MoneyValue minor={flow.cashInflowMinor} currencyCode={currencyCode} className="tos-report-flow__row-val tos-report-flow__row-val--in" />
                 </div>
@@ -419,7 +419,7 @@ export function FinancialReports() {
                 </div>
                 <p className="tos-report-flow__sub" style={{ marginTop: "var(--tos-space-2)" }}>
                   {flow.netCashMovementMinor > 0
-                    ? "Cash position grew this period — surplus available for reinvestment or owner withdrawal."
+                    ? "Cash position grew this period — review liabilities and commitments before spending."
                     : flow.netCashMovementMinor < 0
                       ? "Cash position contracted this period — review outflows and collection."
                       : "Cash position unchanged this period."}
@@ -451,6 +451,7 @@ export function FinancialReports() {
                       hint="Owed by customers"
                       tone={position.receivablesMinor > 0 ? "warning" : "default"}
                     />
+                    {typeof position.customerAdvanceLiabilityMinor==="number" && Number.isSafeInteger(position.customerAdvanceLiabilityMinor) && position.customerAdvanceLiabilityMinor>=0 ? <PositionCard label="Customer advances" icon={<IconWallet className="tos-position-card__icon" />} minor={position.customerAdvanceLiabilityMinor} currencyCode={currencyCode} hint="Unallocated customer liability" tone={position.customerAdvanceLiabilityMinor>0?"warning":"default"} /> : <p>Customer advance liability unavailable in this report.</p>}
                     <PositionCard
                       label="Payables"
                       icon={<IconCreditCard className="tos-position-card__icon" />}

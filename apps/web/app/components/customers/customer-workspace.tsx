@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useWorkspace } from "../workspace/use-workspace";
@@ -90,6 +91,7 @@ export function CustomerWorkspace() {
           <p className="tos-page__subtitle">Track walk-in and credit customers. Outstanding balances update automatically from credit sales and payments.</p>
         </div>
         <div className="tos-page__actions">
+          {session && ["OWNER","ADMIN"].includes(role) ? <Link className="tos-btn tos-btn--outline" href="/customers/advances">Customer advances</Link> : null}
           <Button variant="outline" icon={<IconRefresh className="tos-btn__icon" />} onClick={() => void refreshCustomers()}>Refresh</Button>
           {canWrite ? (
             <Button variant="gold" icon={<IconPlus className="tos-btn__icon" />} onClick={() => setFormOpen(true)}>Add customer</Button>
