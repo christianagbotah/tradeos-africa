@@ -74,3 +74,9 @@ describe("settings mobile action layout", () => {
     expect(css).toContain('.tos-settings__session-main > span { overflow-wrap: anywhere; }');
   });
 });
+
+it("shows appointments only for authorized salon businesses",()=>{
+ for(const role of ["OWNER","ADMIN","MANAGER"] as const)expect(mobileMoreNavigationGroups(role,"SALON_BARBER").flatMap(g=>g.items).some(i=>i.href==="/salon")).toBe(true);
+ for(const role of ["CASHIER","POS_ATTENDANT","STAFF","VIEWER","ACCOUNTANT"] as const)expect(mobileMoreNavigationGroups(role,"SALON_BARBER").flatMap(g=>g.items).some(i=>i.href==="/salon")).toBe(false);
+ expect(mobileMoreNavigationGroups("OWNER","FOOD").flatMap(g=>g.items).some(i=>i.href==="/salon")).toBe(false);
+});

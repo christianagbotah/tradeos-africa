@@ -47,11 +47,12 @@ jobs:
           set -euo pipefail
           baseline=5ccba53a65e3584f4184bf442e82a0cb6d736d3a
           proposal=0084_kitchen_preparation_tickets.sql
-          test "$(git diff --name-status "$baseline" HEAD -- packages/db/migrations/)" = "$(printf 'A\tpackages/db/migrations/%s' "$proposal")"
+          test "$(git diff --name-status "$baseline" HEAD -- packages/db/migrations/ ':(exclude)packages/db/migrations/0085_salon_bookings.sql')" = "$(printf 'A\tpackages/db/migrations/%s' "$proposal")"
           baseline_dir="$(mktemp -d)"
           trap 'rm -r "$baseline_dir"' EXIT
           for migration in packages/db/migrations/*.sql; do
             test "$(basename "$migration")" = "$proposal" && continue
+            test "$(basename "$migration")" = "0085_salon_bookings.sql" && continue
             cp "$migration" "$baseline_dir/"
           done
           test "$(find "$baseline_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 82
@@ -62,10 +63,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pnpm --filter @tradeos/api apply-migrations "$PWD/packages/db/migrations"
+          kitchen_dir=$(mktemp -d)
+          trap 'rm -r "$kitchen_dir"' EXIT
+          find packages/db/migrations -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' -exec cp {} "$kitchen_dir"/ \;
+          test "$(find "$kitchen_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
+          pnpm --filter @tradeos/api apply-migrations "$kitchen_dir"
           test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" = 83
           test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT count(*) FROM lightworld_schema_migrations WHERE migration_name='0084_kitchen_preparation_tickets.sql' AND state='APPLIED'")" = 1
-          pnpm --filter @tradeos/api apply-migrations "$PWD/packages/db/migrations" | tee /tmp/kitchen-review-repeat.txt
+          pnpm --filter @tradeos/api apply-migrations "$kitchen_dir" | tee /tmp/kitchen-review-repeat.txt
           grep -F 'Migrations complete: 0 applied, 83 already applied.' /tmp/kitchen-review-repeat.txt
       - name: Build shared contracts and domain
         run: pnpm --filter @tradeos/contracts build && pnpm --filter @tradeos/domain build

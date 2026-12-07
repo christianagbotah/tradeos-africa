@@ -11,6 +11,7 @@ on:
       - feat/programme-business-link-20261127
       - feat/kitchen-ticket-persistence-20261203
       - feat/document-delivery-20261116
+      - review/pilot-combined-20261206
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1065,6 +1066,50 @@ jobs:
             console.log("Kitchen preparation persisted lifecycle verified at "+width);
           }
           await loginPage.setViewportSize({width:1280,height:900});
+
+          // Salon appointments: register a separate synthetic business at each size.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}});
+            const page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Salon QA "+width);
+              await page.locator("#pe-id").fill("salon-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Salon "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("SALON_BARBER");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              await page.getByRole("region",{name:"Quick actions"}).getByRole("link",{name:/Appointments/}).click();
+              await page.getByRole("heading",{name:"Appointments",exact:true}).waitFor();
+              await page.getByRole("button",{name:"New appointment",exact:true}).click();
+              const staff=page.getByLabel("Assigned staff",{exact:true});
+              const owner=await staff.locator("option").nth(1).getAttribute("value");
+              if(!owner)throw Error("Salon staff options unavailable");
+              await staff.selectOption(owner);
+              await page.getByLabel("Chair code",{exact:true}).fill("CHAIR-1");
+              await page.getByLabel("Service",{exact:true}).fill("Haircut");
+              const post=page.waitForResponse(r=>r.url().includes("/v1/salon/bookings?")&&r.request().method()==="POST");
+              await page.getByRole("button",{name:"Book appointment",exact:true}).click();
+              if((await post).status()!==201)throw Error("Salon creation failed");
+              const card=page.locator("article").filter({has:page.getByRole("heading",{name:"Haircut",exact:true})});
+              await card.getByText("Booked",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-booked-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-booked-"+width+".png",fullPage:true});screenshotCount++;
+              await card.getByRole("button",{name:"Start service",exact:true}).click();
+              await card.getByText("In service",{exact:true}).waitFor();
+              await card.getByRole("button",{name:"Complete service",exact:true}).click();
+              await card.getByText("Completed",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await card.getByText("Completed",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-completed-"+width);
+              console.log("Salon persisted appointment lifecycle verified at "+width);
+            }finally{await ctx.close();}
+          }
 
           // Real browser regression: the confirmed response must update the
           // document list even while the subsequent server GET is held back.
