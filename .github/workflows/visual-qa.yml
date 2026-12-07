@@ -18,6 +18,7 @@ on:
       - feat/customer-advance-refunds-20261207
       - feat/parking-occupancy-20261207
       - feat/inventory-measured-recovery-20261207
+      - feat/bar-tabs-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1400,6 +1401,45 @@ jobs:
               const stock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
               if(stock?.available!==8)throw Error("Bar stock moved more than once");
               console.log("Canonical bar tab credit sale, partial payment and settled closure verified at "+width);
+              await page.getByRole("link",{name:"Bottles & crates",exact:true}).click();
+              await page.getByRole("heading",{name:"Returnable bottles & crates",exact:true}).waitFor();
+              await page.getByLabel("Container code",{exact:true}).fill("CRATE-01");
+              await page.getByLabel("Container name",{exact:true}).fill("QA Reusable Crates");
+              await page.getByLabel("Initial usable count",{exact:true}).fill("24");
+              await page.getByRole("button",{name:"Add container pool",exact:true}).click();
+              await page.getByText("Container pool added.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Select CRATE-01",exact:true}).click();
+              await page.getByLabel("Container customer",{exact:true}).selectOption(customer);
+              const move=async(kind,quantity,note)=>{
+                await page.getByLabel("Container movement",{exact:true}).selectOption(kind);
+                await page.getByLabel("Container customer",{exact:true}).selectOption(customer);
+                await page.getByLabel("Container quantity",{exact:true}).fill(String(quantity));
+                await page.getByLabel("Container note",{exact:true}).fill(note);
+                const button=page.getByRole("button",{name:"Record container movement",exact:true});
+                if(await button.isEnabled())throw Error("Container movement lacks physical attestation");
+                await page.getByLabel("I confirm the actual physical container movement.",{exact:true}).check();
+                const posted=page.waitForResponse(r=>r.url().includes("/v1/bar/containers/events?")&&r.request().method()==="POST");
+                await button.click();
+                const response=await posted,result=await response.json();
+                if(response.status()!==201||result.event.quantity!==quantity||result.event.kind!==kind)throw Error("Container movement not recorded");
+                await page.getByText("Physical movement recorded.",{exact:true}).waitFor();
+                await page.getByText(note,{exact:true}).waitFor();
+                return result.pool;
+              };
+              const issued=await move("ISSUE",10,"Synthetic physical crate issue");
+              if(issued.usable!==14||issued.outstanding!==10||issued.damaged!==0)throw Error("Container issue failed conservation");
+              const good=await move("RETURN_USABLE",6,"Synthetic usable crates returned");
+              if(good.usable!==20||good.outstanding!==4||good.damaged!==0)throw Error("Container return failed conservation");
+              const damaged=await move("RETURN_DAMAGED",4,"Synthetic damaged crates returned");
+              if(damaged.total!==24||damaged.usable!==20||damaged.outstanding!==0||damaged.damaged!==4)throw Error("Damaged return failed conservation");
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("With customers: 0 · Damaged: 4",{exact:true}).waitFor();
+              await page.getByText("No containers held by customers.",{exact:true}).waitFor();
+              await assertCleanBody(page,"container-custody-"+width);
+              await page.screenshot({path:EVIDENCE+"/container-custody-"+width+".png",fullPage:true});screenshotCount++;
+              const afterStock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
+              if(afterStock?.available!==8)throw Error("Container custody incorrectly changed sellable product stock");
+              console.log("Returnable container custody and damaged returns verified at "+width);
             }finally{await ctx.close();}
           }
 
