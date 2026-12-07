@@ -146,4 +146,28 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER advance_refund_cashbook_guard BEFORE INSERT OR UPDATE OR DELETE ON cashbook_entries FOR EACH ROW EXECUTE FUNCTION guard_advance_refund_cashbook();
+-- A command identity is shared across the advance movement and refund
+-- lifecycle. PAY event and its exact matching cash movement share one key.
+CREATE FUNCTION guard_advance_command_identity() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended('advance-command:'||NEW.business_id||':'||NEW.command_id,0));
+ IF EXISTS(SELECT 1 FROM customer_advance_movements WHERE business_id=NEW.business_id AND command_id=NEW.command_id)
+ OR EXISTS(SELECT 1 FROM customer_advance_refund_requests WHERE business_id=NEW.business_id AND command_id=NEW.command_id)
+ OR EXISTS(SELECT 1 FROM customer_advance_refund_events WHERE business_id=NEW.business_id AND command_id=NEW.command_id)
+ THEN
+  IF TG_TABLE_NAME='customer_advance_refund_events' THEN
+   IF NEW.action='PAY' AND EXISTS(SELECT 1 FROM customer_advance_refund_payments p WHERE p.business_id=NEW.business_id AND p.command_id=NEW.command_id AND p.refund_id=NEW.refund_id AND p.actor_staff_id=NEW.actor_staff_id)
+    AND NOT EXISTS(SELECT 1 FROM customer_advance_refund_events WHERE business_id=NEW.business_id AND command_id=NEW.command_id)
+   THEN RETURN NEW; END IF;
+  END IF;
+  RAISE EXCEPTION 'Advance command identity already consumed' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER advance_00_command_identity BEFORE INSERT ON customer_advance_receipts FOR EACH ROW EXECUTE FUNCTION guard_advance_command_identity();
+CREATE TRIGGER advance_00_command_identity BEFORE INSERT ON customer_advance_allocations FOR EACH ROW EXECUTE FUNCTION guard_advance_command_identity();
+CREATE TRIGGER advance_00_command_identity BEFORE INSERT ON customer_advance_refund_requests FOR EACH ROW EXECUTE FUNCTION guard_advance_command_identity();
+CREATE TRIGGER advance_00_command_identity BEFORE INSERT ON customer_advance_refund_events FOR EACH ROW EXECUTE FUNCTION guard_advance_command_identity();
+CREATE TRIGGER advance_00_command_identity BEFORE INSERT ON customer_advance_refund_payments FOR EACH ROW EXECUTE FUNCTION guard_advance_command_identity();
 COMMIT;
