@@ -3,6 +3,7 @@ import { registerMerchantBillingRoutes } from "./merchant-billing/routes.js";
 import { registerCashForecastRoutes } from "./cash-forecast.js";
 import { registerReportRoutes } from "./reports.js";
 import { registerOperationsRoutes } from "./operations.js";
+import { registerInventoryRecoveryRoutes } from "./operations/inventory-recoveries.js";
 import { registerParkingRoutes } from "./operations/parking.js";
 import { registerCustomerAdvanceRoutes } from "./operations/customer-advances.js";
 import { registerSalonCommissionRoutes } from "./operations/salon-commission.js";
@@ -124,6 +125,7 @@ export function buildApp(pool: DatabasePool) {
   registerSalonCommissionRoutes(app,pool);
   registerCustomerAdvanceRoutes(app,pool);
   registerParkingRoutes(app,pool);
+  registerInventoryRecoveryRoutes(app,pool);
   registerShiftSalePolicyRoutes(app,pool);
   registerTreasuryRoutes(app,pool);
   registerReportRoutes(app,pool);

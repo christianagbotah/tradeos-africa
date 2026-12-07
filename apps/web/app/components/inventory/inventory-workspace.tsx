@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { formatMoney } from "@tradeos/contracts";
@@ -140,6 +141,7 @@ export function InventoryWorkspace() {
           </p>
         </div>
         <div className="tos-page__actions">
+          {["OWNER","ADMIN"].includes(role) ? <Link className="tos-btn tos-btn--outline" href="/inventory/recoveries">Measured recovery</Link> : null}
           <Button variant="outline" icon={<IconRefresh className="tos-btn__icon" />} onClick={handleRefresh}>Refresh</Button>
         </div>
       </header>

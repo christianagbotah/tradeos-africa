@@ -20,3 +20,5 @@ export * from "./customer-advances.js";
 export * from "./reservation-pickup.js";
 
 export * from "./parking-occupancy.js";
+
+export * from "./measured-recovery.js";
