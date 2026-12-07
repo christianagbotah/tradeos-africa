@@ -112,7 +112,7 @@ export function registerInventoryRecoveryRoutes(app:FastifyInstance,pool:Databas
     const id=randomUUID(),occurredAt=new Date().toISOString();
     const row=(await c.query<RecoveryRow>(`INSERT INTO inventory_recoveries(id,business_id,branch_id,item_id,actor_staff_id,command_id,source_location,input_kg,recovered_kg,waste_kg,input_value_minor,recovered_value_minor,loss_minor,packing_expense_id,packing_expense_minor,currency_code,note,occurred_at)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,[id,s.businessId,s.branchId,itemId,a.staffId,commandId,sourceLocation,inputKg,recoveredKg,plan.wasteKg,plan.inputValueMinor,plan.recoveredValueMinor,plan.lossMinor,packingExpenseId,packingExpenseMinor,currency,note,occurredAt])).rows[0]!;
-    const moves=[{location:sourceLocation,quantity:-inputKg,value:-plan.inputValueMinor,reason:"TRANSFORMATION_INPUT"},{location:"AVAILABLE" as const,quantity:recoveredKg,value:plan.recoveredValueMinor,reason:"TRANSFORMATION_OUTPUT"},{location:"WASTE" as const,quantity:plan.wasteKg,value:0,reason:"WASTAGE"}];
+    const moves=[{location:sourceLocation as "QUARANTINE"|"DAMAGED",quantity:-inputKg,value:-plan.inputValueMinor,reason:"TRANSFORMATION_INPUT"},{location:"AVAILABLE" as const,quantity:recoveredKg,value:plan.recoveredValueMinor,reason:"TRANSFORMATION_OUTPUT"},{location:"WASTE" as const,quantity:plan.wasteKg,value:0,reason:"WASTAGE"}];
     for(const m of moves){
      if(m.quantity===0)continue;
      await adjustValuation(c,s,itemId,m.location,m.quantity,m.value);
