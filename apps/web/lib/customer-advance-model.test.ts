@@ -1,0 +1,28 @@
+import {test} from "vitest";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {advanceRecoveryKey,decodeAdvanceRequest,saveAdvanceRequest,clearAdvanceRequest,confirmAdvanceReceipt,verifiedAdvanceSummary,type ReceiptRequest} from "./customer-advance-model";
+const actor={businessId:randomUUID(),branchId:randomUUID(),staffId:randomUUID(),clientId:randomUUID(),role:"OWNER"};
+const scope={businessId:actor.businessId,branchId:actor.branchId,customerId:randomUUID(),currencyCode:"GHS"};
+const r:ReceiptRequest={customerId:scope.customerId,moneyAccountId:randomUUID(),commandId:randomUUID(),expectedRevision:0,amountMinor:10000,note:"Cash for later pickup",cashReceived:true};
+const receipt={...scope,sourceId:randomUUID(),actorStaffId:actor.staffId,moneyAccountId:r.moneyAccountId,commandId:r.commandId,expectedRevision:0,revision:1,kind:"RECEIVE",amountMinor:10000,liabilityDeltaMinor:10000,balanceAfterMinor:10000,reason:r.note,method:"CASH",evidence:"MANUAL_CASH_ATTESTATION",salesRevenueMinor:0,occurredAt:"2026-12-07T10:00:00.000Z"};
+test("verifies receipt identity and rejects sale revenue or wrong customer",()=>{
+ assert.equal(confirmAdvanceReceipt({receipt,replayed:true},r,actor,"GHS").receipt.amountMinor,10000);
+ for(const change of [{salesRevenueMinor:10000},{customerId:randomUUID()},{amountMinor:9999},{actorStaffId:randomUUID()},{moneyAccountId:randomUUID()}])assert.throws(()=>confirmAdvanceReceipt({receipt:{...receipt,...change},replayed:false},r,actor,"GHS"));
+});
+test("preserves exact request across reload and refuses replacement",()=>{
+ const key=advanceRecoveryKey("account",actor),map=new Map<string,string>(),storage={getItem:(k:string)=>map.get(k)??null,setItem:(k:string,v:string)=>{map.set(k,v);},removeItem:(k:string)=>{map.delete(k);}};
+ saveAdvanceRequest(storage,key,r);assert.deepEqual(decodeAdvanceRequest(storage.getItem(key),key),r);
+ assert.throws(()=>saveAdvanceRequest(storage,key,{...r,commandId:randomUUID()}));
+ assert.throws(()=>decodeAdvanceRequest(storage.getItem(key),advanceRecoveryKey("other",actor)));
+ clearAdvanceRequest(storage,key,r);assert.equal(storage.getItem(key),null);
+});
+test("reconciles newest-first receipt history to current liability",()=>{
+ const next={...receipt,sourceId:randomUUID(),commandId:randomUUID(),expectedRevision:1,revision:2,amountMinor:2500,liabilityDeltaMinor:2500,balanceAfterMinor:12500};
+ const s={...scope,revision:2,balanceMinor:12500,receivedMinor:12500,receipts:[next,receipt],hasOlderReceipts:false};
+ assert.equal(verifiedAdvanceSummary(s,scope).balanceMinor,12500);
+ assert.throws(()=>verifiedAdvanceSummary({...s,balanceMinor:12501},scope));
+ assert.throws(()=>verifiedAdvanceSummary({...s,receipts:[next,next]},scope));
+ assert.throws(()=>verifiedAdvanceSummary({...s,branchId:randomUUID()},scope));
+ assert.throws(()=>verifiedAdvanceSummary({...s,receipts:[next]},scope));
+});
