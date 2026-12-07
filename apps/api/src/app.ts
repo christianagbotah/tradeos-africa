@@ -4,6 +4,7 @@ import { registerCashForecastRoutes } from "./cash-forecast.js";
 import { registerReportRoutes } from "./reports.js";
 import { registerOperationsRoutes } from "./operations.js";
 import { registerInventoryRecoveryRoutes } from "./operations/inventory-recoveries.js";
+import { registerReturnableContainerRoutes } from "./operations/returnable-containers.js";
 import { registerBarTabRoutes } from "./operations/bar-tabs.js";
 import { registerParkingRoutes } from "./operations/parking.js";
 import { registerCustomerAdvanceRoutes } from "./operations/customer-advances.js";
@@ -127,6 +128,7 @@ export function buildApp(pool: DatabasePool) {
   registerCustomerAdvanceRoutes(app,pool);
   registerParkingRoutes(app,pool);
   registerBarTabRoutes(app,pool);
+  registerReturnableContainerRoutes(app,pool);
   registerInventoryRecoveryRoutes(app,pool);
   registerShiftSalePolicyRoutes(app,pool);
   registerTreasuryRoutes(app,pool);
