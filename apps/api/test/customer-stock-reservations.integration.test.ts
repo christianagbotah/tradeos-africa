@@ -24,6 +24,9 @@ describe("customer partial pickups",()=>{
  it("holds stock, prevents ordinary POS from consuming it, posts partial sale exactly once and releases cancelled remainder",async()=>{
   const a=await salon(),b=await salon(),q="?businessId="+a.businessId+"&branchId="+a.branchId,endpoint="/v1/customers/stock-reservations";
   const customerId=(await pool.query<{id:string}>("INSERT INTO customers(business_id,name,credit_limit_minor) VALUES($1,'Synthetic pickup customer',50000) RETURNING id",[a.businessId])).rows[0]!.id;
+  const moneyAccountId=(await pool.query<{money_account_id:string}>("SELECT money_account_id FROM money_account_defaults WHERE business_id=$1 AND branch_id=$2 AND method='CASH'",[a.businessId,a.branchId])).rows[0]!.money_account_id;
+  const advance=await app.inject({method:"POST",url:"/v1/customers/advances"+q,headers:a.headers,payload:{customerId,moneyAccountId,commandId:randomUUID(),expectedRevision:0,amountMinor:1500,note:"Cash deposited before stock pickup",cashReceived:true}});
+  expect(advance.statusCode,advance.body).toBe(201);
   const catalog=await app.inject({method:"POST",url:"/v1/catalog/items",headers:a.headers,payload:{businessId:a.businessId,name:"Synthetic cement",kind:"PRODUCT",trackStock:true,stockUnitCode:"kg",units:[{code:"kg",label:"Kilogram",canStock:true,canSell:true,canPurchase:true,defaultSalePriceMinor:500}],openingStock:{branchId:a.branchId,quantity:10}}});
   expect(catalog.statusCode,catalog.body).toBe(201);
   const itemId=catalog.json().item.id;
@@ -44,6 +47,8 @@ describe("customer partial pickups",()=>{
   const path="/"+reservation.reservationId+"/events",pickup={commandId:randomUUID(),kind:"PICKUP",quantity:3,expectedUnitMinor:500,paymentMethod:"CUSTOMER_CREDIT",note:"Three kg physically collected",physicalConfirmed:true};
   expect((await post(path,{...pickup,physicalConfirmed:false})).statusCode).toBe(400);
   expect((await post(path,{...pickup,quantity:9})).statusCode).toBe(409);
+  expect((await post(path,{...pickup,expectedUnitMinor:501})).statusCode).toBe(409);
+  expect(Number((await pool.query("SELECT marketplace_active_stock_holds($1,$2,$3,'kg') AS held",[a.businessId,a.branchId,itemId])).rows[0].held)).toBe(8);
   const partial=await Promise.all([post(path,pickup),post(path,pickup)]);
   expect(partial.map(r=>r.statusCode).sort(),partial.map(r=>r.body).join(";")).toEqual([200,201]);
   expect(partial[0]!.json()).toMatchObject({reservation:{remaining:5,picked:3,cancelled:0},event:{amountMinor:1500,kind:"PICKUP"}});
@@ -51,7 +56,14 @@ describe("customer partial pickups",()=>{
   expect((await post(path,{...pickup,quantity:2})).statusCode).toBe(409);
   expect((await pool.query("SELECT count(*)::int AS n FROM sales WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(1);
   expect((await pool.query("SELECT open_minor::int AS due FROM customer_credit_obligations WHERE sale_id=$1",[saleId])).rows[0].due).toBe(1500);
-  expect((await pool.query("SELECT count(*)::int AS n FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
+  expect((await pool.query("SELECT count(*)::int AS n,sum(amount_delta_minor)::int AS net FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0]).toEqual({n:1,net:1500});
+  const allocation={customerId,saleId,commandId:randomUUID(),expectedRevision:1,amountMinor:1500,note:"Apply deposited cash to collected goods"};
+  const apply=()=>app.inject({method:"POST",url:"/v1/customers/advances/allocate"+q,headers:a.headers,payload:allocation});
+  const allocated=await Promise.all([apply(),apply()]);
+  expect(allocated.map(r=>r.statusCode).sort(),allocated.map(r=>r.body).join(";")).toEqual([200,201]);
+  expect(allocated[0]!.json().allocation).toMatchObject({amountMinor:1500,balanceAfterMinor:0,cashMovementMinor:0,salesRevenueMinor:0});
+  expect((await pool.query("SELECT open_minor::int AS due FROM customer_credit_obligations WHERE sale_id=$1",[saleId])).rows[0].due).toBe(0);
+  expect((await pool.query("SELECT count(*)::int AS n,sum(amount_delta_minor)::int AS net FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0]).toEqual({n:1,net:1500});
   const cancel={commandId:randomUUID(),kind:"CANCEL",quantity:5,expectedUnitMinor:null,paymentMethod:null,note:"Release remaining quantity"};
   expect((await post(path,{...cancel,quantity:4})).statusCode).toBe(409);
   expect((await post(path,cancel)).json().reservation).toMatchObject({remaining:0,picked:3,cancelled:5});

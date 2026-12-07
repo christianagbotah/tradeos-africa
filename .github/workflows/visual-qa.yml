@@ -19,6 +19,7 @@ on:
       - feat/parking-occupancy-20261207
       - feat/inventory-measured-recovery-20261207
       - feat/bar-tabs-20261207
+      - feat/returnable-container-custody-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1444,6 +1445,75 @@ jobs:
               const afterStock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
               if(afterStock?.available!==8)throw Error("Container custody incorrectly changed sellable product stock");
               console.log("Returnable container custody and damaged returns verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Actual partial customer pickup from reserved physical stock.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Reservation QA "+width);
+              await page.locator("#pe-id").fill("reservation-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Pickup "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("RETAIL_HARDWARE");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              const session=await page.evaluate(()=>{const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));return {businessId:s.businessId,branchId:s.branchId};});
+              const scope="?businessId="+session.businessId+"&branchId="+session.branchId;
+              const request=async(path,body)=>page.evaluate(async({path,body})=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch(path,{method:body===null?"GET":"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},...(body===null?{}:{body:JSON.stringify(body)}),cache:"no-store"});const data=await r.json();
+                if(!r.ok)throw Error("Reservation fixture API failed "+path+" "+r.status);return data;
+              },{path,body});
+              const customer=(await request("/v1/customers",{businessId:session.businessId,name:"QA Pickup Customer",creditLimitMinor:50000,creditTermsDays:7})).customer.id;
+              const item=(await request("/v1/catalog/items",{businessId:session.businessId,name:"QA Pickup Cement",kind:"PRODUCT",trackStock:true,stockUnitCode:"kg",units:[{code:"kg",label:"Kilogram",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:500}],openingStock:{branchId:session.branchId,quantity:10}})).item.id;
+              const accounts=(await request("/v1/money-accounts"+scope,null)).accounts;
+              const cash=accounts.find(a=>a.active&&a.method==="CASH"&&a.currencyCode==="GHS"&&(a.branchId===session.branchId||a.branchId===null));
+              if(!cash)throw Error("Synthetic cash account unavailable");
+              await request("/v1/customers/advances"+scope,{customerId:customer,moneyAccountId:cash.id,commandId:crypto.randomUUID(),expectedRevision:0,amountMinor:1500,note:"Synthetic cash deposited before pickup",cashReceived:true});
+              await page.goto(WEB+"/customers",{waitUntil:"domcontentloaded"});
+              await page.getByRole("link",{name:"Stock reservations",exact:true}).click();
+              await page.getByRole("heading",{name:"Stock reservations & pickups",exact:true}).waitFor();
+              await page.getByLabel("Reservation customer",{exact:true}).selectOption(customer);
+              await page.getByLabel("Reservation product",{exact:true}).selectOption(item);
+              await page.getByLabel("Reservation quantity",{exact:true}).fill("8");
+              await page.getByLabel("Reservation note",{exact:true}).fill("Reserve synthetic cement");
+              await page.getByRole("button",{name:"Check price and stock",exact:true}).click();
+              await page.getByText(/10 kg unreserved/).waitFor();
+              await page.getByRole("button",{name:"Reserve stock",exact:true}).click();
+              await page.getByText("Stock reserved.",{exact:true}).waitFor();
+              await page.getByText("8 kg held · 0 collected · 0 cancelled",{exact:true}).waitFor();
+              let inventory=(await request("/v1/inventory"+scope,null)).items.find(i=>i.id===item);
+              if(inventory?.available!==10||inventory?.reservedForPickup!==8||inventory?.sellableAvailable!==2)throw Error("Customer reservation did not protect stock");
+              await page.getByRole("button",{name:"Review current pickup price",exact:true}).click();
+              await page.getByText(/Price unchanged/).waitFor();
+              await page.getByLabel("Collected quantity",{exact:true}).fill("3");
+              await page.getByLabel("Pickup note",{exact:true}).fill("Three kilograms physically collected");
+              await page.getByLabel("I confirm the goods were handed over on approved customer credit at the displayed price.",{exact:true}).check();
+              const posted=page.waitForResponse(r=>r.url().includes("/v1/customers/stock-reservations/")&&r.url().includes("/events?")&&r.request().method()==="POST");
+              await page.getByRole("button",{name:"Record pickup sale",exact:true}).click();
+              const response=await posted,pickup=await response.json();
+              if(response.status()!==201||pickup.reservation.remaining!==5||pickup.event.amountMinor!==1500||!pickup.event.saleId)throw Error("Partial pickup did not post canonical sale");
+              await page.getByText("Pickup and sale recorded.",{exact:true}).waitFor();
+              await page.getByText("5 kg held · 3 collected · 0 cancelled",{exact:true}).waitFor();
+              const allocation=await request("/v1/customers/advances/allocate"+scope,{customerId:customer,saleId:pickup.event.saleId,commandId:crypto.randomUUID(),expectedRevision:1,amountMinor:1500,note:"Synthetic deposit applied to pickup"});
+              if(allocation.allocation.balanceAfterMinor!==0||allocation.allocation.cashMovementMinor!==0||allocation.allocation.salesRevenueMinor!==0)throw Error("Deposit settlement duplicated money or revenue");
+              await assertCleanBody(page,"customer-partial-pickup-"+width);
+              await page.screenshot({path:EVIDENCE+"/customer-partial-pickup-"+width+".png",fullPage:true});screenshotCount++;
+              await page.getByLabel("Pickup note",{exact:true}).fill("Release remaining synthetic hold");
+              await page.getByRole("button",{name:"Cancel remaining hold",exact:true}).click();
+              await page.getByText("Remaining stock released.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("0 kg held · 3 collected · 5 cancelled",{exact:true}).waitFor();
+              inventory=(await request("/v1/inventory"+scope,null)).items.find(i=>i.id===item);
+              if(inventory?.available!==7||inventory?.reservedForPickup!==0||inventory?.sellableAvailable!==7)throw Error("Remaining hold did not release correctly");
+              console.log("Customer deposit, reserved stock, partial pickup and remainder release verified at "+width);
             }finally{await ctx.close();}
           }
 
