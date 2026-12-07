@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { createPool } from "../src/db.js";
@@ -205,7 +206,7 @@ describe("inventory adjustment engine", () => {
   });
 });
 
-async function createInventory(email: string, deviceKey: string, name: string, quantity: number, valueMinor: number): Promise<Setup> {
+async function createInventory(email: string, deviceKey: string, name: string, quantity: number, valueMinor: number, stockUnitCode = "piece"): Promise<Setup> {
   const registration = await app.inject({
     method: "POST",
     url: "/v1/auth/register",
@@ -231,8 +232,8 @@ async function createInventory(email: string, deviceKey: string, name: string, q
       name: `${name} Item`,
       kind: "PRODUCT",
       trackStock: true,
-      stockUnitCode: "piece",
-      units: [{ code: "piece", label: "Piece", canStock: true, canPurchase: true, canSell: true, defaultSalePriceMinor: 2500 }],
+      stockUnitCode,
+      units: [{ code: stockUnitCode, label: stockUnitCode === "kg" ? "Kilogram" : "Piece", canStock: true, canPurchase: true, canSell: true, defaultSalePriceMinor: 2500 }],
       openingStock: { branchId, quantity },
     },
   });
@@ -282,3 +283,37 @@ async function locationBalance(setup: Setup, location: string): Promise<number> 
 }
 
 function bearer(accessToken: string) { return { authorization: `Bearer ${accessToken}` }; }
+
+describe("measured inventory recovery",()=>{
+ it("quarantines actual weight, posts one approved recovery and recognizes only lost value",async()=>{
+  const a=await createInventory("cement-"+randomUUID()+"@tradeos.test",randomUUID(),"Synthetic cement",100,20000,"kg");
+  const q="?businessId="+a.businessId+"&branchId="+a.branchId,headers=bearer(a.accessToken),endpoint="/v1/inventory/recoveries";
+  const quarantine=await push(a,randomUUID(),{itemId:a.itemId,sourceLocation:"AVAILABLE",destinationLocation:"QUARANTINE",quantity:50,reasonCode:"QUARANTINE",note:"Damaged bags"});
+  expect(quarantine.status).toBe("APPLIED");
+  const category=(await pool.query<{id:string}>("SELECT id FROM expense_categories WHERE business_id=$1 AND name='Miscellaneous'",[a.businessId])).rows[0]!;
+  const expense=await app.inject({method:"POST",url:"/v1/sync",headers,payload:{mutations:[{...mutation(a,randomUUID(),{categoryId:category.id,amountMinor:300,method:"CASH",description:"Replacement cement bags"}),mutationType:"EXPENSE_CREATE"}]}});
+  expect(expense.statusCode,expense.body).toBe(200);expect(expense.json().mutationResults[0].status,expense.body).toBe("APPLIED");
+  const packingExpenseId=expense.json().mutationResults[0].result.id;
+  const request={itemId:a.itemId,commandId:randomUUID(),sourceLocation:"QUARANTINE",inputKg:50,recoveredKg:45,packingExpenseId,note:"Weighed and checked usable recovered cement",approved:true};
+  const post=(payload:object)=>app.inject({method:"POST",url:endpoint+q,headers,payload});
+  expect((await post({...request,approved:false})).statusCode).toBe(400);
+  expect((await post({...request,recoveredKg:51})).statusCode).toBe(400);
+  const responses=await Promise.all([post(request),post(request)]);
+  expect(responses.map(r=>r.statusCode).sort(),responses.map(r=>r.body).join(";")).toEqual([200,201]);
+  const recovery=responses[0]!.json().recovery;
+  expect(recovery).toMatchObject({inputKg:50,recoveredKg:45,wasteKg:5,inputValueMinor:10000,recoveredValueMinor:9000,lossMinor:1000,packingExpenseMinor:300});
+  expect((await post({...request,recoveredKg:44})).statusCode).toBe(409);
+  expect(await locationBalance(a,"AVAILABLE")).toBe(95);expect(await locationBalance(a,"QUARANTINE")).toBe(0);expect(await locationBalance(a,"WASTE")).toBe(5);
+  expect((await pool.query("SELECT location_type,quantity::float8 AS quantity,value_minor::int AS value FROM inventory_valuations WHERE business_id=$1 ORDER BY location_type",[a.businessId])).rows).toEqual([{location_type:"AVAILABLE",quantity:95,value:19000},{location_type:"QUARANTINE",quantity:0,value:0},{location_type:"WASTE",quantity:5,value:0}]);
+  expect((await pool.query("SELECT count(*)::int AS n,sum(amount_delta_minor)::int AS net FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0]).toEqual({n:1,net:-300});
+  expect((await post({...request,commandId:randomUUID()})).statusCode).toBe(409);
+  expect((await pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE reference_type='INVENTORY_RECOVERY' AND reference_id=$1",[recovery.recoveryId])).rows[0].n).toBe(3);
+  const result=await app.inject({method:"GET",url:endpoint+q,headers});
+  expect(result.statusCode,result.body).toBe(200);expect(result.json().recoveries).toHaveLength(1);
+  const from=new Date(Date.now()-86400000).toISOString(),to=new Date(Date.now()+86400000).toISOString();
+  const report=await app.inject({method:"GET",url:"/v1/reports/financial-summary"+q+"&from="+encodeURIComponent(from)+"&to="+encodeURIComponent(to),headers});
+  expect(report.statusCode,report.body).toBe(200);expect(report.json().flow).toMatchObject({netRevenueMinor:0,expenseMinor:1300,operatingProfitMinor:-1300});
+  expect(report.json().position.inventoryValueMinor).toBe(19000);
+  await expect(pool.query("UPDATE inventory_movements SET quantity_delta=quantity_delta+1 WHERE reference_type='INVENTORY_RECOVERY' AND reference_id=$1",[recovery.recoveryId])).rejects.toThrow(/immutable/);
+ },30000);
+});
