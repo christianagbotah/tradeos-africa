@@ -294,7 +294,7 @@ async function loadPosition(client: DatabaseClient, businessId: string, branchId
       COALESCE((SELECT SUM(amount_delta_minor) FROM cashbook_entries WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at < $3),0) AS cash_balance,
       COALESCE((SELECT SUM(GREATEST(balance,0)) FROM customer_balances),0) AS receivables,
       COALESCE((SELECT SUM(GREATEST(-balance,0)) FROM customer_balances),0) AS customer_credit,
-      COALESCE((SELECT SUM(amount_minor) FROM customer_advance_receipts WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at < $3),0) AS customer_advance_liability,
+      COALESCE((SELECT SUM(CASE WHEN kind='RECEIVE' THEN amount_minor ELSE -amount_minor END) FROM customer_advance_movements WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at < $3),0) AS customer_advance_liability,
       COALESCE((SELECT SUM(GREATEST(balance,0)) FROM supplier_balances),0) AS payables,
       COALESCE((SELECT SUM(GREATEST(-balance,0)) FROM supplier_balances),0) AS supplier_credit,
       COALESCE((SELECT SUM(value_minor) FROM inventory_valuations WHERE $4::boolean AND business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2)),0) AS inventory_value,

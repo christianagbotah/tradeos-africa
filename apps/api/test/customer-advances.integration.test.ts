@@ -54,5 +54,32 @@ describe("customer cash advance receipts",()=>{
   expect(report.statusCode,report.body).toBe(200);
   expect(report.json().flow.netRevenueMinor).toBe(0);expect(report.json().position.customerAdvanceLiabilityMinor).toBe(12500);
   expect(report.json().position.cashBalanceMinor).toBe(12500);
+  // Post a synthetic credit sale using the real mutation path, then apply
+  // the existing liability. No second cash receipt or sale is permitted.
+  await pool.query("UPDATE customers SET credit_limit_minor=50000 WHERE id=$1",[customerId]);
+  const item=await app.inject({method:"POST",url:"/v1/catalog/items",headers:a.headers,payload:{businessId:a.businessId,name:"Synthetic cement handling",kind:"SERVICE",units:[{code:"service",label:"Service",canSell:true,defaultSalePriceMinor:6000}]}});
+  expect(item.statusCode,item.body).toBe(201);
+  const sessionClient=(await pool.query("SELECT id FROM clients WHERE business_id=$1 ORDER BY created_at LIMIT 1",[a.businessId])).rows[0];
+  const sync=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[{clientId:sessionClient?.id??randomUUID(),clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType:"SALE_CREATE",occurredAt:new Date().toISOString(),payload:{customerId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId:item.json().item.id,saleUnitCode:"service",quantity:1}]}}]}});
+  expect(sync.statusCode,sync.body).toBe(200);
+  expect(sync.json().mutationResults[0].status,sync.body).toBe("APPLIED");
+  const debt=(await pool.query("SELECT sale_id,open_minor FROM customer_credit_obligations WHERE business_id=$1 AND customer_id=$2",[a.businessId,customerId])).rows[0];
+  expect(Number(debt.open_minor)).toBe(6000);
+  const allocate={customerId,saleId:debt.sale_id,commandId:randomUUID(),expectedRevision:2,amountMinor:4000,note:"Apply deposit to posted credit sale"};
+  const apply=(payload:object)=>app.inject({method:"POST",url:endpoint+"/allocate"+q,headers:a.headers,payload});
+  expect((await apply({...allocate,amountMinor:6001})).statusCode).toBe(409);
+  const applied=await Promise.all([apply(allocate),apply(allocate)]);
+  expect(applied.map(r=>r.statusCode).sort(),applied.map(r=>r.body).join(";")).toEqual([200,201]);
+  expect(applied[0]!.json().allocation).toMatchObject({amountMinor:4000,balanceAfterMinor:8500,cashMovementMinor:0,salesRevenueMinor:0});
+  expect((await apply({...allocate,amountMinor:3000})).statusCode).toBe(409);
+  const after=await app.inject({method:"GET",url:endpoint+q+"&customerId="+customerId,headers:a.headers});
+  expect(after.json()).toMatchObject({balanceMinor:8500,receivedMinor:12500,allocatedMinor:4000,revision:3});
+  expect(Number((await pool.query("SELECT open_minor FROM customer_credit_obligations WHERE sale_id=$1",[debt.sale_id])).rows[0].open_minor)).toBe(2000);
+  expect((await pool.query("SELECT count(*)::int AS n,COALESCE(sum(amount_delta_minor),0)::int AS cash FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0]).toEqual({n:2,cash:12500});
+  const afterReport=await app.inject({method:"GET",url:"/v1/reports/financial-summary"+q+"&from="+encodeURIComponent(from)+"&to="+encodeURIComponent(to),headers:a.headers});
+  expect(afterReport.statusCode,afterReport.body).toBe(200);
+  expect(afterReport.json().position.customerAdvanceLiabilityMinor).toBe(8500);
+  expect(afterReport.json().position.receivablesMinor).toBe(2000);
+  expect(afterReport.json().flow.netRevenueMinor).toBe(6000);
  },30000);
 });
