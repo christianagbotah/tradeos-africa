@@ -88,6 +88,32 @@ export function registerSalonCommissionRoutes(app:FastifyInstance,pool:DatabaseP
    return reply.header("Cache-Control","private, no-store").code(result.replayed?200:201).send(result);
   }catch(e){return fail(e,reply);}
  });
+ // Only canonical posted service lines in the selected sale-date interval.
+ app.get<{Querystring:Query}>(endpoint+"/candidates",async(request,reply)=>{
+  try{
+   const s=scope(request.query),a=await actor(pool,request.headers.authorization,s),from=utc(request.query.from),to=utc(request.query.to);
+   if(Date.parse(to)<=Date.parse(from)||Date.parse(to)-Date.parse(from)>31*86400000)throw new SalonRequestError("INVALID_RANGE",400,"Choose a calendar interval of up to 31 days.");
+   const result=await withTransaction(pool,async client=>{
+    await verifyScope(client,s,a,false);
+    const rows=await client.query<{sale_line_id:string;sale_id:string;service_label:string;completed_at:Date;currency_code:string;net_minor:string;revision:number|null;booking_id:string|null;staff_id:string|null;rate_bps:number|null}>(`SELECT l.id AS sale_line_id,s.id AS sale_id,l.item_name_snapshot AS service_label,s.completed_at,s.currency_code,l.line_net_minor AS net_minor,
+      a.revision,a.booking_id,a.staff_id,a.rate_bps
+      FROM sale_lines l JOIN sales s ON s.id=l.sale_id AND s.business_id=l.business_id
+      LEFT JOIN LATERAL (SELECT revision,booking_id,staff_id,rate_bps FROM salon_service_attribution_events
+        WHERE sale_line_id=l.id AND business_id=s.business_id AND branch_id=s.branch_id ORDER BY revision DESC LIMIT 1) a ON true
+      WHERE s.business_id=$1 AND s.branch_id=$2 AND l.item_kind='SERVICE'
+      AND s.status IN ('COMPLETED','PARTIALLY_REFUNDED','REFUNDED') AND s.completed_at>=$3::timestamptz AND s.completed_at<$4::timestamptz
+      ORDER BY s.completed_at,l.id LIMIT 501`,[s.businessId,s.branchId,from,to]);
+    if(rows.rows.length>500)throw new SalonRequestError("REPORT_TOO_LARGE",400,"Choose a shorter interval; service list would be incomplete.");
+    return {...s,from,to,items:rows.rows.map(r=>{
+     const netMinor=Number(r.net_minor);
+     if(!Number.isSafeInteger(netMinor)||netMinor<0)throw new SalonRequestError("INVALID_SERVICE_EVIDENCE",409,"A service amount could not be verified.");
+     return {saleLineId:r.sale_line_id,saleId:r.sale_id,serviceLabel:r.service_label,saleCompletedAt:r.completed_at.toISOString(),currencyCode:r.currency_code,netMinor,
+       revision:r.revision??0,bookingId:r.booking_id,staffId:r.staff_id,rateBps:r.rate_bps};
+    })};
+   });
+   return reply.header("Cache-Control","private, no-store").send(result);
+  }catch(e){return fail(e,reply);}
+ });
  app.get<{Querystring:Query}>(endpoint,async(request,reply)=>{
   try{
    const s=scope(request.query),a=await actor(pool,request.headers.authorization,s),from=utc(request.query.from),to=utc(request.query.to);

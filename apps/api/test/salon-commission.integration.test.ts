@@ -40,6 +40,9 @@ describe("salon service earnings evidence",()=>{
    const r=await app.inject({method:"PATCH",url:bookings+"/"+draft.bookingId+q,headers:a.headers,payload:{commandId:randomUUID(),expectedRevision:revision,action}});
    expect(r.statusCode,r.body).toBe(200);
   }
+  const candidates=()=>app.inject({method:"GET",url:url+"/candidates"+q+"&from=2026-12-07T00:00:00.000Z&to=2026-12-08T00:00:00.000Z",headers:a.headers});
+  const before=await candidates();expect(before.statusCode,before.body).toBe(200);
+  expect(before.json().items).toEqual([{saleLineId:lineId,saleId,serviceLabel:"Haircut",saleCompletedAt:"2026-12-07T09:30:00.000Z",currencyCode:"GHS",netMinor:10000,revision:0,bookingId:null,staffId:null,rateBps:null}]);
   const result=await Promise.all([post(command),post(command)]);
   expect(result.map(r=>r.statusCode).sort()).toEqual([200,201]);
   expect(result[0]!.json().attribution.staffId).toBe(worker);
@@ -56,6 +59,7 @@ describe("salon service earnings evidence",()=>{
   const correction={...command,commandId:randomUUID(),expectedRevision:1,rateBps:3000,reason:"Approved correction"};
   expect((await post(correction)).statusCode).toBe(201);
   expect((await report()).json().totals[0].estimatedCommissionMinor).toBe(2400);
+  expect((await candidates()).json().items[0]).toMatchObject({revision:2,bookingId:draft.bookingId,staffId:worker,rateBps:3000});
   expect((await post(command)).json().attribution.revision).toBe(1);
   expect((await report()).json().totals[0].estimatedCommissionMinor).toBe(2400);
   expect((await post({...correction,commandId:randomUUID()})).statusCode).toBe(409);
