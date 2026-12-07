@@ -1,0 +1,58 @@
+import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import {randomUUID} from "node:crypto";
+import {buildApp} from "../src/app.js";
+import {createPool} from "../src/db.js";
+const dbUrl=process.env.DATABASE_URL??"postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
+const parsed=new URL(dbUrl);
+if(!["localhost","127.0.0.1"].includes(parsed.hostname)||parsed.pathname!=="/tradeos_ci")throw new Error("Advance acceptance requires disposable CI database");
+process.env.DATABASE_URL=dbUrl;
+const pool=createPool(),app=buildApp(pool);
+beforeAll(async()=>{await app.ready();});
+afterAll(async()=>{await app.close();await pool.end();});
+async function salon(){
+ const id=randomUUID();
+ const r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic advances owner",email:id+"@tradeos.test",password:"TradeOS-Test-1234",platform:"WEB",deviceKey:id,appVersion:"test"}});
+ expect(r.statusCode,r.body).toBe(201);
+ const headers={authorization:"Bearer "+r.json().session.accessToken};
+ const o=await app.inject({method:"POST",url:"/v1/onboarding/business",headers,payload:{name:"Synthetic advances",businessType:"RETAIL_HARDWARE",branchName:"Main",currencyCode:"GHS"}});
+ expect(o.statusCode,o.body).toBe(201);
+ const {business,branch}=o.json();
+ const staff=(await pool.query<{id:string}>("SELECT id FROM staff WHERE business_id=$1 AND role='OWNER'",[business.id])).rows[0]!;
+ return {headers,businessId:business.id as string,branchId:branch.id as string,staffId:staff.id};
+}
+describe("customer cash advance receipts",()=>{
+ it("records money received as liability and cash, never a sale, and preserves exact replay",async()=>{
+  const a=await salon(),b=await salon(),q="?businessId="+a.businessId+"&branchId="+a.branchId;
+  const customerId=(await pool.query<{id:string}>("INSERT INTO customers(business_id,name) VALUES($1,'Synthetic advance customer') RETURNING id",[a.businessId])).rows[0]!.id;
+  const foreignCustomer=(await pool.query<{id:string}>("INSERT INTO customers(business_id,name) VALUES($1,'Other customer') RETURNING id",[b.businessId])).rows[0]!.id;
+  const moneyAccountId=(await pool.query<{money_account_id:string}>("SELECT money_account_id FROM money_account_defaults WHERE business_id=$1 AND branch_id=$2 AND method='CASH'",[a.businessId,a.branchId])).rows[0]!.money_account_id;
+  const bankId=(await pool.query<{money_account_id:string}>("SELECT money_account_id FROM money_account_defaults WHERE business_id=$1 AND branch_id=$2 AND method='BANK'",[a.businessId,a.branchId])).rows[0]!.money_account_id;
+  const endpoint="/v1/customers/advances",command={customerId,moneyAccountId,commandId:randomUUID(),expectedRevision:0,amountMinor:10000,note:"Physical cash received for later pickup",cashReceived:true};
+  const post=(payload:object)=>app.inject({method:"POST",url:endpoint+q,headers:a.headers,payload});
+  expect((await app.inject({method:"POST",url:endpoint+q,headers:b.headers,payload:command})).statusCode).toBe(403);
+  expect((await post({...command,cashReceived:false})).statusCode).toBe(400);
+  expect((await post({...command,customerId:foreignCustomer})).statusCode).toBe(404);
+  expect((await post({...command,moneyAccountId:bankId})).statusCode).toBe(400);
+  const results=await Promise.all([post(command),post(command)]);
+  expect(results.map(r=>r.statusCode).sort(),results.map(r=>r.body).join(";")).toEqual([200,201]);
+  const first=results.find(r=>r.statusCode===201)!.json().receipt;
+  expect(first).toMatchObject({customerId,amountMinor:10000,balanceAfterMinor:10000,salesRevenueMinor:0,evidence:"MANUAL_CASH_ATTESTATION"});
+  expect((await post({...command,amountMinor:10001})).statusCode).toBe(409);
+  expect((await post({...command,commandId:randomUUID()})).statusCode).toBe(409);
+  const second=await post({...command,commandId:randomUUID(),expectedRevision:1,amountMinor:2500});
+  expect(second.statusCode,second.body).toBe(201);
+  const again=await post(command);expect(again.statusCode).toBe(200);expect(again.json().receipt.sourceId).toBe(first.sourceId);
+  const list=await app.inject({method:"GET",url:endpoint+q+"&customerId="+customerId,headers:a.headers});
+  expect(list.statusCode,list.body).toBe(200);expect(list.json()).toMatchObject({balanceMinor:12500,receivedMinor:12500,revision:2,hasOlderReceipts:false});
+  expect((await pool.query("SELECT count(*)::int AS n,COALESCE(sum(amount_delta_minor),0)::int AS cash FROM cashbook_entries WHERE business_id=$1 AND entry_type='CUSTOMER_ADVANCE_RECEIPT'",[a.businessId])).rows[0]).toEqual({n:2,cash:12500});
+  expect((await pool.query("SELECT count(*)::int AS n FROM sales WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
+  expect((await pool.query("SELECT count(*)::int AS n FROM customer_account_entries WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(0);
+  await expect(pool.query("UPDATE cashbook_entries SET amount_delta_minor=amount_delta_minor+1 WHERE business_id=$1 AND entry_type='CUSTOMER_ADVANCE_RECEIPT'",[a.businessId])).rejects.toThrow(/immutable/);
+  await expect(pool.query("UPDATE customer_advance_receipts SET amount_minor=amount_minor+1 WHERE business_id=$1",[a.businessId])).rejects.toThrow(/immutable/);
+  const from=new Date(Date.now()-86400000).toISOString(),to=new Date(Date.now()+86400000).toISOString();
+  const report=await app.inject({method:"GET",url:"/v1/reports/financial-summary"+q+"&from="+encodeURIComponent(from)+"&to="+encodeURIComponent(to),headers:a.headers});
+  expect(report.statusCode,report.body).toBe(200);
+  expect(report.json().flow.netRevenueMinor).toBe(0);expect(report.json().position.customerAdvanceLiabilityMinor).toBe(12500);
+  expect(report.json().position.cashBalanceMinor).toBe(12500);
+ },30000);
+});

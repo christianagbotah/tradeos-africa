@@ -6,7 +6,7 @@ import type { SaleMutationContext } from "./sales.js";
 
 export const cashMethods = ["CASH", "MOMO", "CARD", "BANK", "OTHER"] as const;
 export type CashMethod = typeof cashMethods[number];
-export type CashEntryType = "SALE_RECEIPT" | "CUSTOMER_PAYMENT" | "PURCHASE_PAYMENT" | "SUPPLIER_PAYMENT" | "SALE_REFUND" | "PURCHASE_RETURN_RECOVERY" | "EXPENSE" | "OPENING_BALANCE" | "ADJUSTMENT" | "OWNER_INJECTION" | "OWNER_WITHDRAWAL" | "TRANSFER_OUT" | "TRANSFER_IN";
+export type CashEntryType = "SALE_RECEIPT" | "CUSTOMER_PAYMENT" | "PURCHASE_PAYMENT" | "SUPPLIER_PAYMENT" | "SALE_REFUND" | "PURCHASE_RETURN_RECOVERY" | "EXPENSE" | "OPENING_BALANCE" | "ADJUSTMENT" | "OWNER_INJECTION" | "OWNER_WITHDRAWAL" | "TRANSFER_OUT" | "TRANSFER_IN" | "CUSTOMER_ADVANCE_RECEIPT";
 export function isCashMethod(method: string): method is CashMethod { return (cashMethods as readonly string[]).includes(method); }
 export async function recordCashbookEntry(client: DatabaseClient, input: {
   moneyAccountId?: string | undefined; businessId: string; branchId: string; amountDeltaMinor: number; currencyCode: string; method: CashMethod;
