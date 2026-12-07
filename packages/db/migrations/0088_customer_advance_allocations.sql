@@ -56,6 +56,8 @@ BEGIN
  THEN RAISE EXCEPTION 'Invalid advance allocation evidence' USING ERRCODE='23514'; END IF;
  SELECT revision,balance_after_minor INTO prior_revision,prior_balance FROM customer_advance_movements WHERE business_id=NEW.business_id AND branch_id=NEW.branch_id AND customer_id=NEW.customer_id AND currency_code=NEW.currency_code ORDER BY revision DESC LIMIT 1;
  IF NEW.revision<>COALESCE(prior_revision,0)+1 OR NEW.balance_after_minor<>COALESCE(prior_balance,0)-NEW.amount_minor THEN RAISE EXCEPTION 'Advance balance or revision conflict' USING ERRCODE='23514'; END IF;
+ UPDATE customer_credit_obligations SET open_minor=open_minor-NEW.amount_minor WHERE id=NEW.obligation_id AND open_minor>=NEW.amount_minor;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Advance exceeds outstanding obligation' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END;
 $$;
@@ -71,4 +73,37 @@ $$;
 CREATE CONSTRAINT TRIGGER advance_allocation_ledger_required AFTER INSERT ON customer_advance_allocations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION verify_advance_allocation_ledger();
 CREATE UNIQUE INDEX customer_advance_ledger_once ON customer_account_entries(source_id) WHERE source_type='CUSTOMER_ADVANCE_ALLOCATION';
 CREATE UNIQUE INDEX customer_advance_obligation_once ON customer_credit_allocations(source_id) WHERE source_type='ADVANCE_ALLOCATION';
+-- Protect the exact paired evidence, while leaving existing credit/refund
+-- rows and the canonical obligation's future payment/refund updates untouched.
+CREATE FUNCTION guard_advance_receivable_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME='customer_account_entries' THEN
+  IF TG_OP<>'INSERT' THEN
+   IF OLD.entry_type='ADVANCE_ALLOCATION' OR OLD.source_type='CUSTOMER_ADVANCE_ALLOCATION' THEN RAISE EXCEPTION 'Advance receivable evidence is immutable'; END IF;
+   IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+   IF NEW.entry_type='ADVANCE_ALLOCATION' OR NEW.source_type='CUSTOMER_ADVANCE_ALLOCATION' THEN RAISE EXCEPTION 'Cannot relabel existing receivable evidence'; END IF;
+  END IF;
+  IF NEW.entry_type='ADVANCE_ALLOCATION' OR NEW.source_type='CUSTOMER_ADVANCE_ALLOCATION' THEN
+   IF NEW.entry_type<>'ADVANCE_ALLOCATION' OR NEW.source_type<>'CUSTOMER_ADVANCE_ALLOCATION' OR NOT EXISTS(
+    SELECT 1 FROM customer_advance_allocations a WHERE a.id=NEW.source_id AND a.business_id=NEW.business_id
+    AND a.branch_id=NEW.branch_id AND a.customer_id=NEW.customer_id AND a.currency_code=NEW.currency_code
+    AND NEW.balance_delta_minor=-a.amount_minor AND NEW.actor_staff_id=a.actor_staff_id AND NEW.occurred_at=a.occurred_at)
+   THEN RAISE EXCEPTION 'Invalid advance receivable evidence' USING ERRCODE='23514'; END IF;
+  END IF;
+ ELSE
+  IF TG_OP<>'INSERT' THEN
+   IF OLD.source_type='ADVANCE_ALLOCATION' THEN RAISE EXCEPTION 'Advance obligation evidence is immutable'; END IF;
+   IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+   IF NEW.source_type='ADVANCE_ALLOCATION' THEN RAISE EXCEPTION 'Cannot relabel existing obligation evidence'; END IF;
+  END IF;
+  IF NEW.source_type='ADVANCE_ALLOCATION' AND NOT EXISTS(
+    SELECT 1 FROM customer_advance_allocations a WHERE a.id=NEW.source_id AND a.business_id=NEW.business_id
+    AND a.obligation_id=NEW.obligation_id AND a.amount_minor=NEW.amount_minor AND a.occurred_at=NEW.allocated_at)
+  THEN RAISE EXCEPTION 'Invalid advance obligation evidence' USING ERRCODE='23514'; END IF;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE TRIGGER advance_receivable_evidence_guard BEFORE INSERT OR UPDATE OR DELETE ON customer_account_entries FOR EACH ROW EXECUTE FUNCTION guard_advance_receivable_evidence();
+CREATE TRIGGER advance_obligation_evidence_guard BEFORE INSERT OR UPDATE OR DELETE ON customer_credit_allocations FOR EACH ROW EXECUTE FUNCTION guard_advance_receivable_evidence();
 COMMIT;

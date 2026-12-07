@@ -126,8 +126,6 @@ export function registerCustomerAdvanceRoutes(app:FastifyInstance,pool:DatabaseP
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *, 'ALLOCATE_TO_POSTED_SALE' AS kind,NULL::uuid AS money_account_id`,[id,s.businessId,s.branchId,customerId,a.staffId,commandId,saleId,obligation.id,next.event.revision,amountMinor,next.account.balanceMinor,currencyCode,note,occurredAt])).rows[0]!;
     await client.query(`INSERT INTO customer_account_entries(business_id,branch_id,customer_id,currency_code,entry_type,balance_delta_minor,source_type,source_id,actor_staff_id,idempotency_key,occurred_at)
       VALUES($1,$2,$3,$4,'ADVANCE_ALLOCATION',$5,'CUSTOMER_ADVANCE_ALLOCATION',$6,$7,$8,$9)`,[s.businessId,s.branchId,customerId,currencyCode,-amountMinor,id,a.staffId,"advance-allocation:"+id,occurredAt]);
-    const update=await client.query("UPDATE customer_credit_obligations SET open_minor=open_minor-$2 WHERE id=$1 AND open_minor>=$2",[obligation.id,amountMinor]);
-    if(update.rowCount!==1)throw new AdvanceRequestError("REVISION_CONFLICT",409,"Outstanding sale debt changed.");
     await client.query(`INSERT INTO customer_credit_allocations(business_id,obligation_id,source_type,source_id,amount_minor,allocated_at) VALUES($1,$2,'ADVANCE_ALLOCATION',$3,$4,$5)`,[s.businessId,obligation.id,id,amountMinor,occurredAt]);
     await client.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,correlation_id,payload,occurred_at)
      VALUES($1,$2,$3,'CUSTOMER_ADVANCE_ALLOCATED','CUSTOMER_ADVANCE_ALLOCATION',$4,$5,$6::jsonb,$7)`,[s.businessId,s.branchId,a.staffId,id,commandId,JSON.stringify({customerId,saleId,obligationId:obligation.id,amountMinor,currencyCode,revision:next.event.revision}),occurredAt]);
