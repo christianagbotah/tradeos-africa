@@ -102,6 +102,13 @@ export function registerInventoryRecoveryRoutes(app:FastifyInstance,pool:Databas
     if(journal!==snapshot.quantity)throw new RecoveryError("RECOVERY_CONFLICT",409,"Source stock and valuation differ; reconcile first.");
     let plan:ReturnType<typeof planMeasuredRecovery>;
     try{plan=planMeasuredRecovery({sourceKg:snapshot.quantity,sourceValueMinor:snapshot.valueMinor,inputKg,recoveredKg});}catch{throw new RecoveryError("INSUFFICIENT_STOCK",409,"Measured recovery exceeds available source stock.");}
+    // Verify destination valuation quantities against the journal as well.
+    for(const destination of ["AVAILABLE","WASTE"] as const){
+     if(destination==="AVAILABLE"?recoveredKg===0:plan.wasteKg===0)continue;
+     const balance=await valuationSnapshotForUpdate(c,s,itemId,destination);
+     const qty=Number((await c.query<{balance:string}>("SELECT COALESCE(SUM(quantity_delta),0) AS balance FROM inventory_movements WHERE business_id=$1 AND branch_id=$2 AND item_id=$3 AND stock_unit_code='kg' AND location_type=$4",[s.businessId,s.branchId,itemId,destination])).rows[0]?.balance);
+     if(qty!==balance.quantity)throw new RecoveryError("RECOVERY_CONFLICT",409,"Destination stock and valuation differ; reconcile first.");
+    }
     const id=randomUUID(),occurredAt=new Date().toISOString();
     const row=(await c.query<RecoveryRow>(`INSERT INTO inventory_recoveries(id,business_id,branch_id,item_id,actor_staff_id,command_id,source_location,input_kg,recovered_kg,waste_kg,input_value_minor,recovered_value_minor,loss_minor,packing_expense_id,packing_expense_minor,currency_code,note,occurred_at)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,[id,s.businessId,s.branchId,itemId,a.staffId,commandId,sourceLocation,inputKg,recoveredKg,plan.wasteKg,plan.inputValueMinor,plan.recoveredValueMinor,plan.lossMinor,packingExpenseId,packingExpenseMinor,currency,note,occurredAt])).rows[0]!;

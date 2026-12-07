@@ -31,7 +31,7 @@ BEGIN
  IF TG_OP<>'INSERT' THEN RAISE EXCEPTION 'Inventory recovery evidence is immutable'; END IF;
  IF NOT EXISTS(SELECT 1 FROM catalog_items i WHERE i.id=NEW.item_id AND i.business_id=NEW.business_id AND i.is_active AND i.track_stock AND i.kind='PRODUCT' AND i.stock_unit_code='kg')
  OR NOT EXISTS(SELECT 1 FROM businesses b WHERE b.id=NEW.business_id AND b.currency_code=NEW.currency_code)
- OR (NEW.packing_expense_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM expenses e WHERE e.id=NEW.packing_expense_id AND e.business_id=NEW.business_id AND e.branch_id=NEW.branch_id AND e.status='POSTED' AND e.currency_code=NEW.currency_code AND e.amount_minor=NEW.packing_expense_minor AND e.occurred_at<=NEW.occurred_at))
+ OR (NEW.packing_expense_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM expenses e WHERE e.id=NEW.packing_expense_id AND e.business_id=NEW.business_id AND e.branch_id=NEW.branch_id AND e.status='POSTED' AND e.currency_code=NEW.currency_code AND e.amount_minor=NEW.packing_expense_minor AND e.occurred_at<=NEW.occurred_at AND EXISTS(SELECT 1 FROM cashbook_entries c WHERE c.business_id=e.business_id AND c.branch_id=e.branch_id AND c.source_id=e.id AND c.source_type='EXPENSE' AND c.entry_type='EXPENSE' AND c.amount_delta_minor=-e.amount_minor AND c.currency_code=e.currency_code AND c.method=e.method)))
  THEN RAISE EXCEPTION 'Invalid measured recovery scope or packing expense' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END;
