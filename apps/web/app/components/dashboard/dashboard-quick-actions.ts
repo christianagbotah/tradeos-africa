@@ -2,7 +2,7 @@ import { visibleNavItems, type WorkspaceRole } from "../workspace/workspace-navi
 
 /** Shortcuts are based on the same role navigation policy as the sidebar. */
 export const DASHBOARD_ACTION_ORDER = [
-  "sell", "salon", "kitchen", "catalog", "customers", "cashbook", "sales", "reports", "settings",
+  "sell", "parking", "salon", "kitchen", "catalog", "customers", "cashbook", "sales", "reports", "settings",
 ] as const;
 
 export type DashboardActionSegment = (typeof DASHBOARD_ACTION_ORDER)[number];

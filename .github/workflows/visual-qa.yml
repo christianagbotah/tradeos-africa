@@ -15,6 +15,7 @@ on:
       - feat/salon-attribution-20261207
       - feat/customer-advance-cash-receipts-20261207
       - feat/customer-advance-web-20261207
+      - feat/customer-advance-refunds-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1239,6 +1240,46 @@ jobs:
               await assertCleanBody(page,"customer-advance-allocation-"+width);
               await page.screenshot({path:EVIDENCE+"/customer-advance-allocation-"+width+".png",fullPage:true});screenshotCount++;
               console.log("Customer advance to posted sale allocation verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Independently registered synthetic car parks at both viewport sizes.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Parking QA "+width);
+              await page.locator("#pe-id").fill("parking-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Parking "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("CAR_PARK");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              await page.getByRole("region",{name:"Quick actions"}).getByRole("link",{name:/Parking/}).click();
+              await page.getByRole("heading",{name:"Parking occupancy",exact:true}).waitFor();
+              await page.getByLabel("Bay code",{exact:true}).fill("A-01");
+              await page.getByRole("button",{name:"Add bay",exact:true}).click();
+              await page.getByText("Bay added.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Record entry",exact:true}).click();
+              await page.getByText("Vehicle entry recorded.",{exact:true}).waitFor();
+              await page.getByRole("img",{name:"Parking ticket QR code",exact:true}).waitFor();
+              const token=await page.getByText(/^TRADEOS:PARKING:V1:[0-9a-f-]+$/).textContent();
+              if(!token)throw Error("Parking QR payload missing");
+              await assertCleanBody(page,"parking-entry-"+width);
+              await page.screenshot({path:EVIDENCE+"/parking-entry-"+width+".png",fullPage:true});screenshotCount++;
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByLabel("Scan or enter ticket",{exact:true}).fill(token);
+              await page.getByRole("button",{name:"Find ticket",exact:true}).click();
+              await page.getByLabel("Exit note",{exact:true}).fill("Vehicle left");
+              await page.getByRole("button",{name:"Record exit",exact:true}).click();
+              await page.getByText("Vehicle exit recorded.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Record entry",exact:true}).waitFor();
+              await assertCleanBody(page,"parking-exit-"+width);
+              console.log("Parking bay entry, local QR and scanner-input exit verified at "+width);
             }finally{await ctx.close();}
           }
 

@@ -63,7 +63,7 @@ migration_source="$(realpath packages/db/migrations)"
 # The new 0084 kitchen proposal is tested independently by its synthetic schema workflow.
 migration_dir="$base/review-migrations"
 mkdir -p "$migration_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0084_kitchen_preparation_tickets.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' -exec cp {} "$migration_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0084_kitchen_preparation_tickets.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$migration_dir"/ \;
 test "$(find "$migration_dir" -maxdepth 1 -name '*.sql' | wc -l)" -eq 82
 pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_dir"
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 82
@@ -124,10 +124,10 @@ printf 'Historical outbox rehearsal passed: real durable feed acknowledgement; n
 # Preserve fingerprints of every pre-kitchen table, including feed receipts.
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-kitchen.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-kitchen.sql" > "$base/pre-kitchen"
-test "$(find "$migration_source" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 88
+test "$(find "$migration_source" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 89
 kitchen_dir="$base/kitchen-inventory"
 mkdir "$kitchen_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' -exec cp {} "$kitchen_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$kitchen_dir"/ \;
 test "$(find "$kitchen_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
 test -f "$migration_source/0084_kitchen_preparation_tickets.sql"
 test -z "$(find "$migration_source" -maxdepth 1 -name '0083*.sql' -print)"
@@ -147,7 +147,7 @@ printf 'Combined upgrade verified: schema 60 -> 82 -> 83 files including 0084; s
 # Verify the proposed salon migration on the same restored predecessor.
 salon_dir="$base/salon-inventory"
 mkdir "$salon_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' -exec cp {} "$salon_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$salon_dir"/ \;
 test "$(find "$salon_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 84
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-salon.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-salon.sql" > "$base/pre-salon"
@@ -164,7 +164,7 @@ printf 'Salon migration rehearsal passed; existing table fingerprints preserved.
 # Verify proposed attribution migration on the same restored synthetic data.
 attribution_dir="$base/attribution-inventory"
 mkdir "$attribution_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' -exec cp {} "$attribution_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$attribution_dir"/ \;
 test "$(find "$attribution_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 85
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-attribution.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-attribution.sql" > "$base/pre-attribution"
@@ -181,7 +181,7 @@ printf 'Attribution migration rehearsal passed. Synthetic only.\n'
 # Verify cash advance receipt migration on the same restored synthetic data.
 advance_dir="$base/advance-inventory"
 mkdir "$advance_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' -exec cp {} "$advance_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$advance_dir"/ \;
 test "$(find "$advance_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 86
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-advance.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-advance.sql" > "$base/pre-advance"
@@ -198,7 +198,7 @@ printf 'Customer advance receipt migration rehearsal passed. Synthetic only.\n'
 # Verify allocation proposal without altering existing data.
 allocation_dir="$base/allocation-inventory"
 mkdir "$allocation_dir"
-find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0089_customer_advance_cash_refunds.sql' -exec cp {} "$allocation_dir"/ \;
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$allocation_dir"/ \;
 test "$(find "$allocation_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 87
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-allocation.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-allocation.sql" > "$base/pre-allocation"
@@ -213,14 +213,31 @@ cmp "$base/pre-allocation" "$base/post-allocation"
 printf 'Customer advance allocation migration rehearsal passed. Synthetic only.\n'
 
 # Verify refund proposal without altering existing data.
+refund_dir="$base/refund-inventory"
+mkdir "$refund_dir"
+find "$migration_source" -maxdepth 1 -type f -name '*.sql' ! -name '0090_parking_occupancy.sql' -exec cp {} "$refund_dir"/ \;
+test "$(find "$refund_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 88
 psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-refund.sql"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-refund.sql" > "$base/pre-refund"
-pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/refund-upgrade"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$refund_dir" | tee "$base/refund-upgrade"
 grep -F '1 applied, 87 already applied' "$base/refund-upgrade"
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 88
 test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM customer_advance_refund_payments")" -eq 0
-pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/refund-replay"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$refund_dir" | tee "$base/refund-replay"
 grep -F '0 applied, 88 already applied' "$base/refund-replay"
 psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-refund.sql" > "$base/post-refund"
 cmp "$base/pre-refund" "$base/post-refund"
 printf 'Customer advance cash refund migration rehearsal passed. Synthetic only.\n'
+
+# Verify parking proposal without altering existing data.
+psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT format('SELECT %L,count(*),md5(COALESCE(string_agg(to_jsonb(t)::text,chr(10) ORDER BY to_jsonb(t)::text),'''')) FROM %I.%I t;',table_name,table_schema,table_name) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'lightworld_schema_migrations' ORDER BY table_name" > "$base/pre-parking.sql"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-parking.sql" > "$base/pre-parking"
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/parking-upgrade"
+grep -F '1 applied, 88 already applied' "$base/parking-upgrade"
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" -eq 89
+test "$(psql -X -At -d tradeos_upgrade_restored_ci -c "SELECT count(*) FROM parking_sessions")" -eq 0
+pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$migration_source" | tee "$base/parking-replay"
+grep -F '0 applied, 89 already applied' "$base/parking-replay"
+psql -X -At -v ON_ERROR_STOP=1 -d tradeos_upgrade_restored_ci -f "$base/pre-parking.sql" > "$base/post-parking"
+cmp "$base/pre-parking" "$base/post-parking"
+printf 'Parking occupancy migration rehearsal passed. Synthetic only.\n'
