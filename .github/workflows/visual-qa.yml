@@ -1364,7 +1364,11 @@ jobs:
                 const r=await fetch(path,{method:body===null?"GET":"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},...(body===null?{}:{body:JSON.stringify(body)}),cache:"no-store"});const data=await r.json();
                 if(!r.ok)throw Error("Bar fixture API failed "+path+" "+r.status);return data;
               },{path,body});
-              const session=await readScope(page);
+              const session=await page.evaluate(()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                if(!s?.businessId||!s?.branchId)throw Error("Bar workspace scope missing");
+                return {businessId:s.businessId,branchId:s.branchId};
+              });
               const customer=(await request("/v1/customers",{businessId:session.businessId,name:"QA Tab Customer",creditLimitMinor:50000,creditTermsDays:7})).customer.id;
               const item=(await request("/v1/catalog/items",{businessId:session.businessId,name:"QA Tab Beverage",kind:"PRODUCT",trackStock:true,stockUnitCode:"bottle",units:[{code:"bottle",label:"Bottle",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:500}],openingStock:{branchId:session.branchId,quantity:10}})).item.id;
               await page.goto(WEB+"/bar-tabs",{waitUntil:"domcontentloaded"});
