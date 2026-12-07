@@ -24,3 +24,5 @@ export * from "./parking-occupancy.js";
 export * from "./measured-recovery.js";
 
 export * from "./returnable-containers.js";
+
+export * from "./customer-stock-reservations.js";
