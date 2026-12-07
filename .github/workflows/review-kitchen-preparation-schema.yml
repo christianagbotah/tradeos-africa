@@ -47,13 +47,14 @@ jobs:
           set -euo pipefail
           baseline=5ccba53a65e3584f4184bf442e82a0cb6d736d3a
           proposal=0084_kitchen_preparation_tickets.sql
-          test "$(git diff --name-status "$baseline" HEAD -- packages/db/migrations/ ':(exclude)packages/db/migrations/0085_salon_bookings.sql' ':(exclude)packages/db/migrations/0086_salon_service_attributions.sql')" = "$(printf 'A\tpackages/db/migrations/%s' "$proposal")"
+          test "$(git diff --name-status "$baseline" HEAD -- packages/db/migrations/ ':(exclude)packages/db/migrations/0085_salon_bookings.sql' ':(exclude)packages/db/migrations/0086_salon_service_attributions.sql' ':(exclude)packages/db/migrations/0087_customer_advance_receipts.sql')" = "$(printf 'A\tpackages/db/migrations/%s' "$proposal")"
           baseline_dir="$(mktemp -d)"
           trap 'rm -r "$baseline_dir"' EXIT
           for migration in packages/db/migrations/*.sql; do
             test "$(basename "$migration")" = "$proposal" && continue
             test "$(basename "$migration")" = "0085_salon_bookings.sql" && continue
             test "$(basename "$migration")" = "0086_salon_service_attributions.sql" && continue
+            test "$(basename "$migration")" = "0087_customer_advance_receipts.sql" && continue
             cp "$migration" "$baseline_dir/"
           done
           test "$(find "$baseline_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 82
@@ -66,7 +67,7 @@ jobs:
           set -euo pipefail
           kitchen_dir=$(mktemp -d)
           trap 'rm -r "$kitchen_dir"' EXIT
-          find packages/db/migrations -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' -exec cp {} "$kitchen_dir"/ \;
+          find packages/db/migrations -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' -exec cp {} "$kitchen_dir"/ \;
           test "$(find "$kitchen_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
           pnpm --filter @tradeos/api apply-migrations "$kitchen_dir"
           test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" = 83

@@ -33,6 +33,8 @@ export interface FinancialFlowSummary {
 }
 
 export interface FinancialPositionSummary {
+  /** Separate advance liability; absent on older compatible clients. */
+  customerAdvanceLiabilityMinor?: number | undefined;
   cashBalanceMinor: number;
   receivablesMinor: number;
   customerCreditBalanceMinor: number;
