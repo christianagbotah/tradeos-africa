@@ -2,7 +2,8 @@ import type {SalonActor} from "./salon-workspace-model";
 export type AdvanceScope={businessId:string;branchId:string;customerId:string;currencyCode:string};
 export type ReceiptRequest={customerId:string;moneyAccountId:string;commandId:string;expectedRevision:number;amountMinor:number;note:string;cashReceived:true};
 export type Receipt=AdvanceScope&{sourceId:string;actorStaffId:string;moneyAccountId:string;commandId:string;expectedRevision:number;revision:number;kind:"RECEIVE";amountMinor:number;liabilityDeltaMinor:number;balanceAfterMinor:number;reason:string;method:"CASH";evidence:"MANUAL_CASH_ATTESTATION";salesRevenueMinor:0;occurredAt:string};
-export type AdvanceSummary=AdvanceScope&{revision:number;balanceMinor:number;receivedMinor:number;receipts:Receipt[];hasOlderReceipts:boolean};
+export type Allocation=AdvanceScope&{sourceId:string;actorStaffId:string;commandId:string;expectedRevision:number;revision:number;kind:"ALLOCATE_TO_POSTED_SALE";amountMinor:number;liabilityDeltaMinor:number;balanceAfterMinor:number;reason:string;saleId:string;obligationId:string;occurredAt:string;cashMovementMinor:0;salesRevenueMinor:0};
+export type AdvanceSummary=AdvanceScope&{revision:number;balanceMinor:number;receivedMinor:number;allocatedMinor:number;receipts:Receipt[];movements:(Receipt|Allocation)[];hasOlderReceipts:boolean};
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const integer=(v:unknown,max=Number.MAX_SAFE_INTEGER):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0&&v<=max;
 const record=(v:unknown):v is Record<string,unknown>=>Boolean(v&&typeof v==="object"&&!Array.isArray(v));
@@ -40,15 +41,30 @@ export function confirmAdvanceReceipt(value:unknown,r:ReceiptRequest,a:SalonActo
  if(receipt.actorStaffId!==a.staffId||receipt.moneyAccountId!==r.moneyAccountId||receipt.commandId!==r.commandId||receipt.expectedRevision!==r.expectedRevision||receipt.amountMinor!==r.amountMinor||receipt.reason!==r.note)throw new Error("Receipt confirmation differs from original request.");
  return {receipt,replayed:value.replayed};
 }
+export function verifiedAllocation(v:unknown,s:AdvanceScope):Allocation{
+ if(!record(v)||!sameScope(v,s)||!id(v.sourceId)||!id(v.actorStaffId)||!id(v.commandId)||!id(v.saleId)||!id(v.obligationId)||!integer(v.expectedRevision,9999)||v.revision!==v.expectedRevision+1||
+ v.kind!=="ALLOCATE_TO_POSTED_SALE"||!integer(v.amountMinor)||v.amountMinor===0||v.liabilityDeltaMinor!==-v.amountMinor||!integer(v.balanceAfterMinor)||
+ !note(v.reason)||v.cashMovementMinor!==0||v.salesRevenueMinor!==0||typeof v.occurredAt!=="string"||!Number.isFinite(Date.parse(v.occurredAt)))throw new Error("Advance allocation could not be verified.");
+ return v as unknown as Allocation;
+}
 export function verifiedAdvanceSummary(value:unknown,s:AdvanceScope):AdvanceSummary{
- if(!record(value)||!sameScope(value,s)||!integer(value.revision,10000)||!integer(value.balanceMinor)||value.receivedMinor!==value.balanceMinor||!Array.isArray(value.receipts)||value.receipts.length!==Math.min(value.revision,100)||value.hasOlderReceipts!==(value.revision>100))throw new Error("Advance liability could not be verified.");
- let balance=value.balanceMinor,revision=value.revision;
- const seen=new Set<string>();
- for(const row of value.receipts){
-  const r=verifiedReceipt(row,s);
-  if(r.revision!==revision||r.balanceAfterMinor!==balance||seen.has(r.sourceId)||r.amountMinor>balance)throw new Error("Receipt history does not reconcile.");
-  seen.add(r.sourceId);balance-=r.amountMinor;revision--;
+ if(!record(value)||!sameScope(value,s)||!integer(value.revision,10000)||!integer(value.balanceMinor)||!integer(value.receivedMinor)||!Array.isArray(value.receipts))throw new Error("Advance liability could not be verified.");
+ const allocated=value.allocatedMinor===undefined?0:value.allocatedMinor;
+ const rows=value.movements===undefined?value.receipts:value.movements;
+ if(!integer(allocated)||value.receivedMinor-allocated!==value.balanceMinor||!Array.isArray(rows)||rows.length!==Math.min(value.revision,100)||value.hasOlderReceipts!==(value.revision>100)||value.receipts.length>100)throw new Error("Advance liability could not be verified.");
+ let balance=value.balanceMinor,revision=value.revision,received=value.receivedMinor,remainingAllocated=allocated;
+ const seen=new Set<string>(),movements:(Receipt|Allocation)[]=[];
+ for(const row of rows){
+  const r=record(row)&&row.kind==="ALLOCATE_TO_POSTED_SALE"?verifiedAllocation(row,s):verifiedReceipt(row,s);
+  if(r.revision!==revision||r.balanceAfterMinor!==balance||seen.has(r.sourceId))throw new Error("Advance history does not reconcile.");
+  seen.add(r.sourceId);balance-=r.liabilityDeltaMinor;revision--;
+  if(r.kind==="RECEIVE")received-=r.amountMinor;else remainingAllocated-=r.amountMinor;
+  if(!integer(balance)||!integer(received)||!integer(remainingAllocated))throw new Error("Advance history does not reconcile.");
+  movements.push(r);
  }
- if(revision===0&&balance!==0)throw new Error("Advance balance does not match receipts.");
- return value as unknown as AdvanceSummary;
+ if(revision===0&&(balance!==0||received!==0||remainingAllocated!==0))throw new Error("Advance balance does not match movements.");
+ const receipts=value.receipts.map(r=>verifiedReceipt(r,s));
+ const visibleReceipts=movements.filter((r):r is Receipt=>r.kind==="RECEIVE");
+ if(receipts.length<visibleReceipts.length||visibleReceipts.some((r,i)=>JSON.stringify(r)!==JSON.stringify(receipts[i]))||(revision===0&&receipts.length!==visibleReceipts.length))throw new Error("Receipt list does not match movement history.");
+ return {...value,allocatedMinor:allocated,movements,receipts} as unknown as AdvanceSummary;
 }

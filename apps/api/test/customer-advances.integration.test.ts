@@ -59,8 +59,7 @@ describe("customer cash advance receipts",()=>{
   await pool.query("UPDATE customers SET credit_limit_minor=50000 WHERE id=$1",[customerId]);
   const item=await app.inject({method:"POST",url:"/v1/catalog/items",headers:a.headers,payload:{businessId:a.businessId,name:"Synthetic cement handling",kind:"SERVICE",units:[{code:"service",label:"Service",canSell:true,defaultSalePriceMinor:6000}]}});
   expect(item.statusCode,item.body).toBe(201);
-  const sessionClient=(await pool.query("SELECT id FROM clients WHERE business_id=$1 ORDER BY created_at LIMIT 1",[a.businessId])).rows[0];
-  const sync=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[{clientId:sessionClient?.id??randomUUID(),clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType:"SALE_CREATE",occurredAt:new Date().toISOString(),payload:{customerId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId:item.json().item.id,saleUnitCode:"service",quantity:1}]}}]}});
+  const sync=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[{clientId:randomUUID(),clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType:"SALE_CREATE",occurredAt:new Date().toISOString(),payload:{customerId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId:item.json().item.id,saleUnitCode:"service",quantity:1}]}}]}});
   expect(sync.statusCode,sync.body).toBe(200);
   expect(sync.json().mutationResults[0].status,sync.body).toBe("APPLIED");
   const debt=(await pool.query("SELECT sale_id,open_minor FROM customer_credit_obligations WHERE business_id=$1 AND customer_id=$2",[a.businessId,customerId])).rows[0];
