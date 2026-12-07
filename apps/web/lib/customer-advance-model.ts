@@ -1,6 +1,9 @@
 import type {SalonActor} from "./salon-workspace-model";
 export type AdvanceScope={businessId:string;branchId:string;customerId:string;currencyCode:string};
 export type ReceiptRequest={customerId:string;moneyAccountId:string;commandId:string;expectedRevision:number;amountMinor:number;note:string;cashReceived:true};
+export type AllocationRequest={customerId:string;saleId:string;commandId:string;expectedRevision:number;amountMinor:number;note:string};
+export type AdvanceRequest=ReceiptRequest|AllocationRequest;
+export type OpenObligation={obligationId:string;saleId:string;openMinor:number;issuedAt:string};
 export type Receipt=AdvanceScope&{sourceId:string;actorStaffId:string;moneyAccountId:string;commandId:string;expectedRevision:number;revision:number;kind:"RECEIVE";amountMinor:number;liabilityDeltaMinor:number;balanceAfterMinor:number;reason:string;method:"CASH";evidence:"MANUAL_CASH_ATTESTATION";salesRevenueMinor:0;occurredAt:string};
 export type Allocation=AdvanceScope&{sourceId:string;actorStaffId:string;commandId:string;expectedRevision:number;revision:number;kind:"ALLOCATE_TO_POSTED_SALE";amountMinor:number;liabilityDeltaMinor:number;balanceAfterMinor:number;reason:string;saleId:string;obligationId:string;occurredAt:string;cashMovementMinor:0;salesRevenueMinor:0};
 export type AdvanceSummary=AdvanceScope&{revision:number;balanceMinor:number;receivedMinor:number;allocatedMinor:number;receipts:Receipt[];movements:(Receipt|Allocation)[];hasOlderReceipts:boolean};
@@ -10,22 +13,24 @@ const record=(v:unknown):v is Record<string,unknown>=>Boolean(v&&typeof v==="obj
 const note=(v:unknown):v is string=>typeof v==="string"&&v.trim()===v&&v.length>0&&v.length<=500&&!/[\u0000-\u001f\u007f]/.test(v);
 const sameScope=(v:Record<string,unknown>,s:AdvanceScope)=>v.businessId===s.businessId&&v.branchId===s.branchId&&v.customerId===s.customerId&&v.currencyCode===s.currencyCode;
 export function advanceRecoveryKey(accountId:string,a:SalonActor){return "tradeos.customer.advance.pending.v1:"+JSON.stringify([accountId,a.businessId,a.branchId,a.staffId,a.clientId,a.role]);}
-export function decodeAdvanceRequest(raw:string|null,key:string):ReceiptRequest|null{
+export function decodeAdvanceRequest(raw:string|null,key:string):AdvanceRequest|null{
  if(raw===null)return null;
- const bad=()=>{throw new Error("Unconfirmed cash receipt recovery is invalid. Contact support before recording another receipt.");};
+ const bad=()=>{throw new Error("Unconfirmed advance recovery is invalid. Contact support before recording another movement.");};
  if(raw.length>6000)return bad();
  let v:unknown;try{v=JSON.parse(raw);}catch{return bad();}
  if(!record(v)||Object.keys(v).length!==2||v.key!==key||!record(v.request))return bad();
  const r=v.request;
- if(Object.keys(r).length!==7||!id(r.customerId)||!id(r.moneyAccountId)||!id(r.commandId)||!integer(r.expectedRevision,9999)||!integer(r.amountMinor)||r.amountMinor===0||!note(r.note)||r.cashReceived!==true)return bad();
- return r as unknown as ReceiptRequest;
+ if(!id(r.customerId)||!id(r.commandId)||!integer(r.expectedRevision,9999)||!integer(r.amountMinor)||r.amountMinor===0||!note(r.note))return bad();
+ if(Object.keys(r).length===7&&id(r.moneyAccountId)&&r.cashReceived===true)return r as unknown as ReceiptRequest;
+ if(Object.keys(r).length===6&&id(r.saleId))return r as unknown as AllocationRequest;
+ return bad();
 }
-export function saveAdvanceRequest(storage:Pick<Storage,"getItem"|"setItem">,key:string,request:ReceiptRequest){
+export function saveAdvanceRequest(storage:Pick<Storage,"getItem"|"setItem">,key:string,request:AdvanceRequest){
  const raw=JSON.stringify({key,request});decodeAdvanceRequest(raw,key);
  const prior=storage.getItem(key);if(prior!==null&&prior!==raw)throw new Error("Another cash receipt is awaiting confirmation.");
  storage.setItem(key,raw);if(storage.getItem(key)!==raw)throw new Error("Receipt recovery could not be saved.");
 }
-export function clearAdvanceRequest(storage:Pick<Storage,"getItem"|"removeItem">,key:string,request:ReceiptRequest){
+export function clearAdvanceRequest(storage:Pick<Storage,"getItem"|"removeItem">,key:string,request:AdvanceRequest){
  if(storage.getItem(key)!==JSON.stringify({key,request}))throw new Error("Receipt recovery changed before confirmation.");
  storage.removeItem(key);if(storage.getItem(key)!==null)throw new Error("Receipt recovery could not be cleared.");
 }
@@ -67,4 +72,20 @@ export function verifiedAdvanceSummary(value:unknown,s:AdvanceScope):AdvanceSumm
  const visibleReceipts=movements.filter((r):r is Receipt=>r.kind==="RECEIVE");
  if(receipts.length<visibleReceipts.length||visibleReceipts.some((r,i)=>JSON.stringify(r)!==JSON.stringify(receipts[i]))||(revision===0&&receipts.length!==visibleReceipts.length))throw new Error("Receipt list does not match movement history.");
  return {...value,allocatedMinor:allocated,movements,receipts} as unknown as AdvanceSummary;
+}
+
+export function verifiedOpenObligations(value:unknown,s:AdvanceScope):OpenObligation[]{
+ if(!record(value)||!sameScope(value,s)||!Array.isArray(value.items)||value.items.length>500)throw new Error("Open sale obligations could not be verified.");
+ const seen=new Set<string>(),sales=new Set<string>();
+ for(const r of value.items){
+  if(!record(r)||!id(r.obligationId)||!id(r.saleId)||seen.has(r.obligationId)||sales.has(r.saleId)||!integer(r.openMinor)||r.openMinor===0||typeof r.issuedAt!=="string"||!Number.isFinite(Date.parse(r.issuedAt)))throw new Error("Invalid open sale obligation.");
+  seen.add(r.obligationId);sales.add(r.saleId);
+ }
+ return value.items as OpenObligation[];
+}
+export function confirmAdvanceAllocation(value:unknown,r:AllocationRequest,a:SalonActor,currencyCode:string){
+ if(!record(value)||typeof value.replayed!=="boolean")throw new Error("Allocation confirmation unavailable.");
+ const allocation=verifiedAllocation(value.allocation,{businessId:a.businessId,branchId:a.branchId,customerId:r.customerId,currencyCode});
+ if(allocation.actorStaffId!==a.staffId||allocation.saleId!==r.saleId||allocation.commandId!==r.commandId||allocation.expectedRevision!==r.expectedRevision||allocation.amountMinor!==r.amountMinor||allocation.reason!==r.note)throw new Error("Allocation confirmation differs from original request.");
+ return {allocation,replayed:value.replayed};
 }
