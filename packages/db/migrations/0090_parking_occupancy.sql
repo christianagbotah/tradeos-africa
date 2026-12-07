@@ -17,7 +17,7 @@ CREATE TABLE parking_sessions(
  FOREIGN KEY(business_id,entered_by_staff_id) REFERENCES staff(business_id,id),
  FOREIGN KEY(business_id,exited_by_staff_id) REFERENCES staff(business_id,id),
  CHECK((exit_command_id IS NULL AND exited_by_staff_id IS NULL AND exited_at IS NULL AND exit_reason IS NULL)
- OR (exit_command_id IS NOT NULL AND exited_by_staff_id IS NOT NULL AND exited_at>=entered_at AND length(trim(exit_reason)) BETWEEN 1 AND 250 AND exit_command_id<>entry_command_id))
+ OR (exit_command_id IS NOT NULL AND exited_by_staff_id IS NOT NULL AND exited_at IS NOT NULL AND exit_reason IS NOT NULL AND exited_at>=entered_at AND length(trim(exit_reason)) BETWEEN 1 AND 250 AND exit_command_id<>entry_command_id))
 );
 CREATE UNIQUE INDEX parking_one_active_session_per_bay ON parking_sessions(bay_id) WHERE exited_at IS NULL;
 CREATE INDEX parking_session_branch_history ON parking_sessions(business_id,branch_id,entered_at DESC);

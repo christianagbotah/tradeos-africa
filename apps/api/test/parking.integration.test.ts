@@ -1,0 +1,52 @@
+import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import {randomUUID} from "node:crypto";
+import {buildApp} from "../src/app.js";
+import {createPool} from "../src/db.js";
+const dbUrl=process.env.DATABASE_URL??"postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci";
+const parsed=new URL(dbUrl);
+if(!["localhost","127.0.0.1"].includes(parsed.hostname)||parsed.pathname!=="/tradeos_ci")throw new Error("Parking acceptance requires disposable CI database");
+process.env.DATABASE_URL=dbUrl;
+const pool=createPool(),app=buildApp(pool);
+beforeAll(async()=>{await app.ready();});
+afterAll(async()=>{await app.close();await pool.end();});
+async function salon(){
+ const id=randomUUID();
+ const r=await app.inject({method:"POST",url:"/v1/auth/register",payload:{displayName:"Synthetic car park owner",email:id+"@tradeos.test",password:"TradeOS-Test-1234",platform:"WEB",deviceKey:id,appVersion:"test"}});
+ expect(r.statusCode,r.body).toBe(201);
+ const headers={authorization:"Bearer "+r.json().session.accessToken};
+ const o=await app.inject({method:"POST",url:"/v1/onboarding/business",headers,payload:{name:"Synthetic car park",businessType:"CAR_PARK",branchName:"Main",currencyCode:"GHS"}});
+ expect(o.statusCode,o.body).toBe(201);
+ const {business,branch}=o.json();
+ const staff=(await pool.query<{id:string}>("SELECT id FROM staff WHERE business_id=$1 AND role='OWNER'",[business.id])).rows[0]!;
+ return {headers,businessId:business.id as string,branchId:branch.id as string,staffId:staff.id};
+}
+describe("parking occupancy persistence",()=>{
+ it("tracks exact scoped bay occupancy, entry replay and immutable exit without financial writes",async()=>{
+  const a=await salon(),b=await salon(),q="?businessId="+a.businessId+"&branchId="+a.branchId,endpoint="/v1/parking";
+  const bay={bayId:randomUUID(),bayCode:" a-01 "},createBay=(payload:object)=>app.inject({method:"POST",url:endpoint+"/bays"+q,headers:a.headers,payload});
+  expect((await app.inject({method:"POST",url:endpoint+"/bays"+q,headers:b.headers,payload:bay})).statusCode).toBe(403);
+  const bays=await Promise.all([createBay(bay),createBay(bay)]);
+  expect(bays.map(r=>r.statusCode).sort()).toEqual([200,201]);
+  expect((await createBay({...bay,bayId:randomUUID()})).statusCode).toBe(409);
+  const entry={bayId:bay.bayId,sessionId:randomUUID(),commandId:randomUUID()},enter=(payload:object)=>app.inject({method:"POST",url:endpoint+"/sessions"+q,headers:a.headers,payload});
+  const entries=await Promise.all([enter(entry),enter(entry)]);
+  expect(entries.map(r=>r.statusCode).sort()).toEqual([200,201]);
+  expect(entries[0]!.json().session.ticket).toBe("TRADEOS:PARKING:V1:"+entry.sessionId);
+  expect((await enter({...entry,sessionId:randomUUID(),commandId:randomUUID()})).statusCode).toBe(409);
+  const read=()=>app.inject({method:"GET",url:endpoint+q,headers:a.headers});
+  expect((await read()).json()).toMatchObject({capacity:1,occupied:1,available:0});
+  const exit={commandId:randomUUID(),expectedRevision:0,reason:"Vehicle left"};
+  const leave=(payload:object)=>app.inject({method:"PATCH",url:endpoint+"/sessions/"+entry.sessionId+q,headers:a.headers,payload});
+  expect((await app.inject({method:"PATCH",url:endpoint+"/sessions/"+entry.sessionId+q,headers:b.headers,payload:exit})).statusCode).toBe(403);
+  expect((await leave({ ...exit,expectedRevision:1})).statusCode).toBe(400);
+  const exits=await Promise.all([leave(exit),leave(exit)]);
+  expect(exits.map(r=>r.statusCode)).toEqual([200,200]);
+  expect(exits.map(r=>r.json().replayed).sort()).toEqual([false,true]);
+  expect((await leave({...exit,commandId:randomUUID()})).statusCode).toBe(409);
+  expect((await read()).json()).toMatchObject({capacity:1,occupied:0,available:1,recentExited:[{sessionId:entry.sessionId,state:"EXITED"}]});
+  expect((await enter({...entry,sessionId:randomUUID(),commandId:randomUUID()})).statusCode).toBe(201);
+  expect((await read()).json()).toMatchObject({capacity:1,occupied:1,available:0});
+  await expect(pool.query("UPDATE parking_sessions SET exit_reason='Changed' WHERE id=$1",[entry.sessionId])).rejects.toThrow(/immutable/);
+  expect((await pool.query(`SELECT (SELECT count(*)::int FROM sales WHERE business_id=$1) AS sales,(SELECT count(*)::int FROM cashbook_entries WHERE business_id=$1) AS cash,(SELECT count(*)::int FROM inventory_movements WHERE business_id=$1) AS movements`,[a.businessId])).rows[0]).toEqual({sales:0,cash:0,movements:0});
+ },30000);
+});
