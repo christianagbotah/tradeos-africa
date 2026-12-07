@@ -42,6 +42,7 @@ describe("bar tab canonical credit settlement",()=>{
   const sale=await sync("SALE_CREATE",{customerId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId,saleUnitCode:"bottle",quantity:2}]});
   expect(sale.totalMinor).toBe(1000);
   const candidates=await app.inject({method:"GET",url:endpoint+"/"+create.tabId+"/candidates"+q,headers:a.headers});expect(candidates.json().items).toMatchObject([{saleId:sale.saleId,openMinor:1000}]);
+  expect((await post("/"+create.tabId+"/close",{commandId:randomUUID(),note:"Premature close"})).statusCode).toBe(409);
   const link={saleId:sale.saleId,commandId:randomUUID()},salePath="/"+create.tabId+"/sales";
   expect((await post("/"+other.tabId+"/sales",link)).statusCode).toBe(404);
   const links=await Promise.all([post(salePath,link),post(salePath,link)]);expect(links.map(r=>r.statusCode).sort(),links.map(r=>r.body).join(";")).toEqual([200,201]);

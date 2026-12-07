@@ -32,7 +32,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('bar-tab-command:'||NEW.business_id||':'||NEW.close_command_id,0));
   IF EXISTS(SELECT 1 FROM bar_tab_sales WHERE business_id=NEW.business_id AND command_id=NEW.close_command_id) THEN RAISE EXCEPTION 'Bar tab command used' USING ERRCODE='23514'; END IF;
   PERFORM 1 FROM customer_credit_obligations o JOIN bar_tab_sales l ON l.obligation_id=o.id WHERE l.tab_id=NEW.id ORDER BY o.id FOR UPDATE OF o;
-  IF EXISTS(SELECT 1 FROM customer_credit_obligations o JOIN bar_tab_sales l ON l.obligation_id=o.id WHERE l.tab_id=NEW.id AND o.open_minor<>0) THEN RAISE EXCEPTION 'Bar tab still has outstanding debt' USING ERRCODE='23514'; END IF;
+  IF EXISTS(SELECT 1 FROM customer_credit_obligations o JOIN sales s ON s.id=o.sale_id AND s.business_id=o.business_id AND s.branch_id=o.branch_id AND s.customer_id=o.customer_id WHERE o.business_id=NEW.business_id AND o.branch_id=NEW.branch_id AND o.customer_id=NEW.customer_id AND o.currency_code=NEW.currency_code AND o.open_minor>0 AND s.completed_at>=NEW.opened_at AND s.completed_at<=NEW.closed_at AND s.status IN ('COMPLETED','PARTIALLY_REFUNDED')) THEN RAISE EXCEPTION 'Bar tab still has outstanding debt' USING ERRCODE='23514'; END IF;
  END IF;
  RETURN NEW;
 END;

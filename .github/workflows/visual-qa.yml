@@ -17,6 +17,7 @@ on:
       - feat/customer-advance-web-20261207
       - feat/customer-advance-refunds-20261207
       - feat/parking-occupancy-20261207
+      - feat/inventory-measured-recovery-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1338,6 +1339,67 @@ jobs:
               await assertCleanBody(page,"measured-recovery-"+width);
               await page.screenshot({path:EVIDENCE+"/measured-recovery-"+width+".png",fullPage:true});screenshotCount++;
               console.log("Measured cement mass, cost and loss verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Canonical tab flow: actual posted credit sale, partial and final payment.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Bar Tab QA "+width);
+              await page.locator("#pe-id").fill("bar-tab-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Bar "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("DRINKING_SPOT");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              const request=async(path,body)=>page.evaluate(async({path,body})=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch(path,{method:body===null?"GET":"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},...(body===null?{}:{body:JSON.stringify(body)}),cache:"no-store"});const data=await r.json();
+                if(!r.ok)throw Error("Bar fixture API failed "+path+" "+r.status);return data;
+              },{path,body});
+              const session=await readScope(page);
+              const customer=(await request("/v1/customers",{businessId:session.businessId,name:"QA Tab Customer",creditLimitMinor:50000,creditTermsDays:7})).customer.id;
+              const item=(await request("/v1/catalog/items",{businessId:session.businessId,name:"QA Tab Beverage",kind:"PRODUCT",trackStock:true,stockUnitCode:"bottle",units:[{code:"bottle",label:"Bottle",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:500}],openingStock:{branchId:session.branchId,quantity:10}})).item.id;
+              await page.goto(WEB+"/bar-tabs",{waitUntil:"domcontentloaded"});
+              await page.getByRole("heading",{name:"Bar tabs",exact:true}).waitFor();
+              await page.getByLabel("Tab customer",{exact:true}).selectOption(customer);
+              await page.getByLabel("Tab label",{exact:true}).fill("Table A");
+              await page.getByRole("button",{name:"Open tab",exact:true}).click();
+              await page.getByText("Tab opened.",{exact:true}).waitFor();
+              const sync=async(mutationType,payload)=>page.evaluate(async({mutationType,payload})=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch("/v1/sync",{method:"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},body:JSON.stringify({mutations:[{clientId:s.clientId,clientMutationId:crypto.randomUUID(),businessId:s.businessId,branchId:s.branchId,mutationType,occurredAt:new Date().toISOString(),payload}]})});
+                const m=(await r.json()).mutationResults?.[0];if(!r.ok||m?.status!=="APPLIED")throw Error("Bar fixture mutation failed "+mutationType);return m.result;
+              },{mutationType,payload});
+              const sale=await sync("SALE_CREATE",{customerId:customer,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId:item,saleUnitCode:"bottle",quantity:2}]});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByLabel("Unlinked posted credit sale",{exact:true}).selectOption(sale.saleId);
+              await page.getByRole("button",{name:"Link posted sale",exact:true}).click();
+              await page.getByText("Posted sale linked.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Close tab",exact:true}).waitFor();
+              if(await page.getByRole("button",{name:"Close tab",exact:true}).isEnabled())throw Error("Unpaid tab could close");
+              await sync("CUSTOMER_PAYMENT_CREATE",{customerId:customer,amountMinor:400,method:"CASH"});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByText("Outstanding: GHS 6.00",{exact:true}).waitFor();
+              await assertCleanBody(page,"bar-tab-partial-"+width);
+              await page.screenshot({path:EVIDENCE+"/bar-tab-partial-"+width+".png",fullPage:true});screenshotCount++;
+              await sync("CUSTOMER_PAYMENT_CREATE",{customerId:customer,amountMinor:600,method:"CASH"});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByText("Outstanding: GHS 0.00",{exact:true}).waitFor();
+              await page.getByLabel("Closing note",{exact:true}).fill("Settled synthetic tab");
+              await page.getByRole("button",{name:"Close tab",exact:true}).click();
+              await page.getByText("Tab closed.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Table A · Closed",{exact:true}).waitFor();
+              const stock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
+              if(stock?.available!==8)throw Error("Bar stock moved more than once");
+              console.log("Canonical bar tab credit sale, partial payment and settled closure verified at "+width);
             }finally{await ctx.close();}
           }
 
