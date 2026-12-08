@@ -40,6 +40,7 @@ export type MobileAppSnapshot = {
   commerceLoading: boolean;
   cart: MobileCartLine[];
   paymentMethod: MobileImmediatePaymentMethod;
+  tabIntent?: {scope:string;selection:NativeTabSelection};
   checkoutBusy: boolean;
   saleNotice: MobileSaleNotice | null;
 };
@@ -49,6 +50,19 @@ export type MobileAppSnapshot = {
 export function canSubmitMobileSale(state: MobileAppSnapshot): boolean {
   return state.phase==="READY"&&state.bootstrap?.status==="READY"&&
     state.cart.length>0&&(state.paymentMethod!=="ELECTRONIC"||state.online===true)&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart)&&cartStockError(state.cart,state.commerce?.items)===null;
+}
+
+/** Bind the cart tender to the exact actor and workspace, not a screen's lifetime. */
+export function nativeTabScope(state:MobileAppSnapshot):string{
+ const b=state.bootstrap;
+ return state.phase==="READY"&&b?.status==="READY"?JSON.stringify([b.user.id,b.business.id,b.branch.id,b.membership.staffId,b.membership.role,b.business.currencyCode]):"";
+}
+export function nativeTabIntentMatches(state:MobileAppSnapshot,tab?:NativeTabSelection):boolean{
+ const intent=state.tabIntent,b=state.bootstrap;
+ if(!intent)return !tab;
+ if(!tab||b?.status!=="READY"||!nativeTabScope(state)||intent.scope!==nativeTabScope(state)||!allowsNativeTab(b.business.businessType,b.membership.role,state.online===true)||state.paymentMethod!=="CASH")return false;
+ const s=intent.selection;
+ return s.tabId===tab.tabId&&s.customerId===tab.customerId&&s.label===tab.label&&s.businessId===tab.businessId&&s.branchId===tab.branchId&&s.currencyCode===tab.currencyCode;
 }
 
 const emptyQueue: QueueState = { pending: 0, blocked: 0, failed: 0 };
@@ -109,7 +123,7 @@ export class MobileAppModel {
     this.state={...this.state,phase:"BOOTING",commerce:null,commerceLoading:false,error:null,saleNotice:null};
     try{
       const next=await this.runtime.switchWorkspace(businessId,branchId);
-      this.state={...this.state,cart:[],paymentMethod:"CASH",view:"SELL",saleNotice:null};
+      this.state={...this.state,cart:[],tabIntent:undefined,paymentMethod:"CASH",view:"SELL",saleNotice:null};
       this.applyBootstrap(next);
       return this.loadCommerce();
     }catch(error){
@@ -169,25 +183,33 @@ export class MobileAppModel {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
     try{const cart=updateCartQuantity(this.state.cart,key,quantity);const previous=this.state.cart.find(l=>l.key===key);const error=cartStockError(cart,this.state.commerce?.items);
       if(previous&&quantity>previous.quantity&&error)throw Error(error);
-      this.state={...this.state,cart,saleNotice:null,error:null};
+      this.state={...this.state,cart,tabIntent:cart.length?this.state.tabIntent:undefined,saleNotice:null,error:null};
     }catch(error){this.state={...this.state,error:error instanceof Error?error.message:"Stock limit reached."};}
     return this.snapshot;
   }
 
   removeCart(key: string): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
-    this.state = { ...this.state, cart: removeCartLine(this.state.cart, key), saleNotice: null, error: null };
+    const cart=removeCartLine(this.state.cart,key);
+    this.state = { ...this.state, cart, tabIntent:cart.length?this.state.tabIntent:undefined, saleNotice: null, error: null };
     return this.snapshot;
   }
 
   selectPaymentMethod(paymentMethod: MobileImmediatePaymentMethod): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
-    this.state = { ...this.state, paymentMethod, saleNotice: null, error: null };
+    this.state = { ...this.state, paymentMethod, tabIntent:undefined, saleNotice: null, error: null };
+    return this.snapshot;
+  }
+
+  selectBarTab(tab:NativeTabSelection):MobileAppSnapshot{
+    const b=this.state.bootstrap,scope=nativeTabScope(this.state);
+    if(this.transitionBusy||!scope||b?.status!=="READY"||this.state.checkoutBusy||this.state.syncing||!this.state.cart.length||!allowsNativeTab(b.business.businessType,b.membership.role,this.state.online===true)||tab.businessId!==b.business.id||tab.branchId!==b.branch.id||tab.currencyCode!==b.business.currencyCode)return this.snapshot;
+    this.state={...this.state,paymentMethod:"CASH",tabIntent:{scope,selection:{...tab}},saleNotice:null,error:null};
     return this.snapshot;
   }
 
   applyPosPriceReview(key:string,quote:unknown,tab?:NativeTabSelection):MobileAppSnapshot{
-    if(this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.bootstrap?.status!=="READY"||mobilePriceReviewKey(this.state,tab)!==key)return this.snapshot;
+    if(this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.bootstrap?.status!=="READY"||!nativeTabIntentMatches(this.state,tab)||mobilePriceReviewKey(this.state,tab)!==key)return this.snapshot;
     const reviewed=verifyMobileQuote(quote,this.state.cart,this.state.bootstrap.branch.id,tab?.customerId??null);
     if(!reviewed||!reviewed.changed)return this.snapshot;
     this.state={...this.state,cart:reviewed.cart,saleNotice:null,error:null};
@@ -199,6 +221,7 @@ export class MobileAppModel {
       return this.snapshot;
     }
     const currentReady = this.state.bootstrap;
+    if(!nativeTabIntentMatches(this.state,tab)){this.state={...this.state,error:"The selected payment intent changed. Review the cart and choose the payment method explicitly."};return this.snapshot;}
     if(tab&&(!allowsNativeTab(currentReady.business.businessType,currentReady.membership.role,this.state.online===true)||this.state.paymentMethod!=="CASH"||tab.businessId!==currentReady.business.id||tab.branchId!==currentReady.branch.id||tab.currencyCode!==currentReady.business.currencyCode))return this.snapshot;
     const generation=this.sessionGeneration;
     const cart = this.state.cart;
@@ -224,6 +247,7 @@ export class MobileAppModel {
         ...this.state,
         bootstrap: ready,
         cart: [],
+        tabIntent:undefined,
         paymentMethod:"CASH",
         checkoutBusy: false,
         saleNotice,
@@ -303,6 +327,7 @@ export class MobileAppModel {
         commerce: null,
         commerceLoading: false,
         cart: [],
+        tabIntent:undefined,
         paymentMethod: "CASH",
         checkoutBusy: false,
         saleNotice: null,
@@ -315,7 +340,7 @@ export class MobileAppModel {
         // Keep the UI closed and retry sign-out rather than restoring an
         // account whose local credentials could not be removed.
         this.state={...this.state,phase:"ERROR",bootstrap:null,commerce:null,
-          commerceLoading:false,cart:[],saleNotice:null,syncing:false,
+          commerceLoading:false,cart:[],tabIntent:undefined,saleNotice:null,syncing:false,
           checkoutBusy:false,error:"TradeOS could not verify local sign-out. Retry to finish signing out."};
       }
     } finally {this.transitionBusy=false;}
@@ -324,8 +349,8 @@ export class MobileAppModel {
 
   private applyBootstrap(bootstrap: MobileBootstrapState): MobileAppSnapshot {
     const old=this.state.bootstrap;
-    if(old?.status==="READY"&&(bootstrap.status!=="READY"||old.user.id!==bootstrap.user.id||old.business.id!==bootstrap.business.id||old.branch.id!==bootstrap.branch.id||old.membership.role!==bootstrap.membership.role)){
-      ++this.commerceGeneration;this.state={...this.state,commerce:null,commerceLoading:false,cart:[],paymentMethod:"CASH",saleNotice:null};
+    if(old?.status==="READY"&&(bootstrap.status!=="READY"||old.user.id!==bootstrap.user.id||old.business.id!==bootstrap.business.id||old.branch.id!==bootstrap.branch.id||old.membership.role!==bootstrap.membership.role||old.membership.staffId!==bootstrap.membership.staffId||old.business.currencyCode!==bootstrap.business.currencyCode)){
+      ++this.commerceGeneration;this.state={...this.state,commerce:null,commerceLoading:false,cart:[],tabIntent:undefined,paymentMethod:"CASH",saleNotice:null};
     }
     this.state = {
       ...this.state,

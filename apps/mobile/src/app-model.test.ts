@@ -331,3 +331,52 @@ it("does not present an acknowledged but unverified sale as completed",async()=>
  expect(next.cart).toEqual([]);
  expect(next.saleNotice?.message).toContain("before collecting again");
 });
+
+describe("native tab intent belongs to the cart rather than the POS screen",()=>{
+  it("holds credit intent through navigation and offline refresh; normal tender must be explicit",async()=>{
+    const runtime=new FakeRuntime();
+    if(ready.status!=="READY")throw Error("fixture not ready");
+    runtime.bootstrapState={...ready,business:{...ready.business,businessType:"DRINKING_SPOT"},membership:{...ready.membership,businessType:"DRINKING_SPOT"}};
+    const model=new MobileAppModel(runtime);
+    await model.start();await model.connectivityChanged(true);
+    model.addCart(runtime.commerceSnapshot.items[0]!);
+    const tab={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:"GHS",tabId:"44444444-4444-4444-8444-444444444444",customerId:"33333333-3333-4333-8333-333333333333",label:"Table 7"};
+    model.selectBarTab(tab);
+    expect(model.snapshot.tabIntent?.selection).toEqual(tab);
+    model.setView("SYNC");model.setView("SELL");
+    await model.connectivityChanged(false);
+    await model.checkout();
+    await model.checkout(tab);
+    expect(runtime.saleCalls).toHaveLength(0);
+    expect(model.snapshot.cart).toHaveLength(1);
+    expect(model.snapshot.tabIntent?.selection).toEqual(tab);
+    await model.connectivityChanged(true);
+    await model.checkout({...tab,customerId:tab.tabId});
+    expect(runtime.saleCalls).toHaveLength(0);
+    model.selectPaymentMethod("CASH");
+    expect(model.snapshot.tabIntent).toBeUndefined();
+    await model.checkout(tab);
+    expect(runtime.saleCalls).toHaveLength(0);
+    await model.checkout();
+    expect(runtime.saleCalls).toHaveLength(1);
+    expect(model.snapshot.cart).toHaveLength(0);
+  });
+  it("clears intent when cart emptied or actor changes and permits exact selected tab",async()=>{
+    const runtime=new FakeRuntime();
+    if(ready.status!=="READY")throw Error("fixture not ready");
+    const drinking={...ready,business:{...ready.business,businessType:"DRINKING_SPOT" as const},membership:{...ready.membership,businessType:"DRINKING_SPOT" as const}};
+    runtime.bootstrapState=drinking;
+    const model=new MobileAppModel(runtime);
+    await model.start();await model.connectivityChanged(true);
+    const item=runtime.commerceSnapshot.items[0]!;
+    const tab={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:"GHS",tabId:"44444444-4444-4444-8444-444444444444",customerId:"33333333-3333-4333-8333-333333333333",label:"Table 7"};
+    model.addCart(item);model.selectBarTab(tab);model.removeCart(item.key);
+    expect(model.snapshot.tabIntent).toBeUndefined();
+    model.addCart(item);model.selectBarTab(tab);
+    runtime.bootstrapState={...drinking,membership:{...drinking.membership,staffId:"staff-2"}};
+    await model.start();
+    expect(model.snapshot.cart).toHaveLength(0);expect(model.snapshot.tabIntent).toBeUndefined();
+    model.addCart(item);model.selectBarTab(tab);await model.checkout(tab);
+    expect(runtime.saleCalls).toHaveLength(1);expect(model.snapshot.tabIntent).toBeUndefined();
+  });
+});

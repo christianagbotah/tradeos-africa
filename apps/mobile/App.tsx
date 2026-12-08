@@ -310,6 +310,7 @@ function MobileWorkspace() {
                   onQuantity={changeQuantity}
                   onRemove={removeCart}
                   onPayment={selectPayment}
+                  onSelectTab={tab=>setSnapshot(model.selectBarTab(tab))}
                   onCheckout={(quickServe,reviewKey,quote,tab) => { void checkout(quickServe,reviewKey,quote,tab); }}
                   getOwnCashShift={getOwnCashShift}
                   onOwnCashShift={ownCashShift}
