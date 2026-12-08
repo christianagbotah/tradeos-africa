@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import {randomUUID} from "node:crypto";
-import {applyContainerCount,type ContainerKind,type ContainerBalance} from "@tradeos/domain";
+import {reviewContainerHandover,applyContainerCount,type ContainerKind,type ContainerBalance} from "@tradeos/domain";
 import { requireBusinessRole, type BusinessAccess, type BusinessRole } from "../auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "../auth/security.js";
 import { withTransaction, type DatabaseClient, type DatabasePool } from "../db.js";
@@ -55,8 +55,43 @@ function eventView(r:EventRow){return {eventId:r.id,businessId:r.business_id,bra
 function fail(e:unknown,reply:FastifyReply){if(e instanceof ContainerError||e instanceof AuthError)return reply.code(e.statusCode).send({error:e.code,message:e.message});const pg=e as {code?:string}|null;if(pg?.code==="23505"||pg?.code==="23514")return reply.code(409).send({error:"COUNT_CONFLICT",message:"Container custody changed; refresh and review."});throw e;}
 async function poolById(c:DatabaseClient,s:Scope,id:string){const r=(await c.query<PoolRow>("SELECT * FROM returnable_container_balances WHERE business_id=$1 AND branch_id=$2 AND id=$3",[s.businessId,s.branchId,id])).rows[0];if(!r)throw new ContainerError("POOL_NOT_FOUND",404,"Container pool unavailable.");return r;}
 async function audit(c:DatabaseClient,s:Scope,a:Actor,id:string,command:string,event:string,payload:object){await c.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,correlation_id,payload) VALUES($1,$2,$3,$4,'RETURNABLE_CONTAINER',$5,$6,$7::jsonb)`,[s.businessId,s.branchId,a.staffId,event,id,command,JSON.stringify(payload)]);}
+type HandoverRow={id:string;business_id:string;branch_id:string;pool_id:string;staff_shift_id:string;operating_day_id:string;actor_staff_id:string;command_id:string;expected_usable:number;expected_damaged:number;customer_outstanding:number;counted_usable:number;counted_damaged:number;note:string;occurred_at:Date};
+function handoverView(r:HandoverRow){
+ const counts={expectedUsable:r.expected_usable,expectedDamaged:r.expected_damaged,customerOutstanding:r.customer_outstanding,countedUsable:r.counted_usable,countedDamaged:r.counted_damaged};
+ return {handoverId:r.id,businessId:r.business_id,branchId:r.branch_id,poolId:r.pool_id,staffShiftId:r.staff_shift_id,operatingDayId:r.operating_day_id,actorStaffId:r.actor_staff_id,commandId:r.command_id,...counts,...reviewContainerHandover(counts),note:r.note,occurredAt:r.occurred_at.toISOString()};
+}
 export function registerReturnableContainerRoutes(app:FastifyInstance,pool:DatabasePool){
  const endpoint="/v1/bar/containers";
+ app.get<{Querystring:Query}>(endpoint+"/handovers",async(request,reply)=>{
+  try{const s=scope(request.query),a=await actor(pool,request.headers.authorization,s);
+   const result=await withTransaction(pool,async c=>{await verifyScope(c,s,a,false);
+    const shift=(await c.query<{id:string;operating_day_id:string;opened_at:Date}>("SELECT s.id,s.operating_day_id,s.opened_at FROM staff_shifts s JOIN operating_days d ON d.id=s.operating_day_id AND d.business_id=s.business_id AND d.branch_id=s.branch_id WHERE s.business_id=$1 AND s.branch_id=$2 AND s.staff_id=$3 AND s.status='OPEN' AND d.status='OPEN' AND s.opened_at<=now() AND d.opened_at<=now() ORDER BY s.opened_at DESC LIMIT 1",[s.businessId,s.branchId,a.staffId])).rows[0];
+    const rows=await c.query<HandoverRow>("SELECT * FROM returnable_container_handovers WHERE business_id=$1 AND branch_id=$2 ORDER BY (staff_shift_id=$3::uuid) DESC NULLS LAST,occurred_at DESC,id LIMIT 201",[s.businessId,s.branchId,shift?.id??null]);
+    return {...s,activeShift:shift?{shiftId:shift.id,operatingDayId:shift.operating_day_id,openedAt:shift.opened_at.toISOString()}:null,handovers:rows.rows.slice(0,200).map(handoverView),hasMore:rows.rows.length>200};
+   });return reply.header("Cache-Control","private, no-store").send(result);
+  }catch(e){return fail(e,reply);}
+ });
+ app.post<{Querystring:Query;Body:unknown}>(endpoint+"/handovers",async(request,reply)=>{
+  try{const s=scope(request.query),a=await actor(pool,request.headers.authorization,s),b=object(request.body,["poolId","staffShiftId","commandId","expectedUsable","expectedDamaged","customerOutstanding","countedUsable","countedDamaged","note","physicalConfirmed"]),poolId=requiredId(b.poolId),staffShiftId=requiredId(b.staffShiftId),commandId=requiredId(b.commandId),reason=text(b.note,250);
+   if(b.physicalConfirmed!==true)throw new ContainerError("INVALID_CONTAINER",400,"Confirm actual physical usable and damaged counts.");
+   const counts={expectedUsable:quantity(b.expectedUsable,true),expectedDamaged:quantity(b.expectedDamaged,true),customerOutstanding:quantity(b.customerOutstanding,true),countedUsable:quantity(b.countedUsable,true),countedDamaged:quantity(b.countedDamaged,true)};
+   try{reviewContainerHandover(counts);}catch{throw new ContainerError("INVALID_CONTAINER",400,"Invalid physical handover counts.");}
+   const result=await withTransaction(pool,async c=>{await verifyScope(c,s,a,true);
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["container-handover-command:"+s.businessId+":"+commandId]);
+    const prior=(await c.query<HandoverRow>("SELECT * FROM returnable_container_handovers WHERE business_id=$1 AND command_id=$2",[s.businessId,commandId])).rows[0];
+    if(prior){if(prior.branch_id!==s.branchId||prior.pool_id!==poolId||prior.staff_shift_id!==staffShiftId||prior.actor_staff_id!==a.staffId||prior.expected_usable!==counts.expectedUsable||prior.expected_damaged!==counts.expectedDamaged||prior.customer_outstanding!==counts.customerOutstanding||prior.counted_usable!==counts.countedUsable||prior.counted_damaged!==counts.countedDamaged||prior.note!==reason)throw new ContainerError("COMMAND_CONFLICT",409,"Handover command already used.");return {handover:handoverView(prior),replayed:true};}
+    if(!(await c.query("SELECT 1 FROM returnable_container_pools WHERE business_id=$1 AND branch_id=$2 AND id=$3 FOR UPDATE",[s.businessId,s.branchId,poolId])).rowCount)throw new ContainerError("POOL_NOT_FOUND",404,"Container pool unavailable.");
+    const p=balance(await poolById(c,s,poolId));
+    if(p.usable!==counts.expectedUsable||p.damaged!==counts.expectedDamaged||p.outstanding!==counts.customerOutstanding)throw new ContainerError("COUNT_CONFLICT",409,"Expected custody changed; refresh and recount.");
+    const shift=(await c.query<{operating_day_id:string}>("SELECT s.operating_day_id FROM staff_shifts s JOIN operating_days d ON d.id=s.operating_day_id AND d.business_id=s.business_id AND d.branch_id=s.branch_id WHERE s.id=$1 AND s.business_id=$2 AND s.branch_id=$3 AND s.staff_id=$4 AND s.status='OPEN' AND d.status='OPEN' AND s.opened_at<=now() AND d.opened_at<=now() FOR SHARE OF s,d",[staffShiftId,s.businessId,s.branchId,a.staffId])).rows[0];
+    if(!shift)throw new ContainerError("SHIFT_UNAVAILABLE",409,"Your open staff shift is required.");
+    const id=randomUUID(),at=new Date().toISOString();
+    const row=(await c.query<HandoverRow>("INSERT INTO returnable_container_handovers(id,business_id,branch_id,pool_id,staff_shift_id,operating_day_id,actor_staff_id,command_id,expected_usable,expected_damaged,customer_outstanding,counted_usable,counted_damaged,note,occurred_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",[id,s.businessId,s.branchId,poolId,staffShiftId,shift.operating_day_id,a.staffId,commandId,counts.expectedUsable,counts.expectedDamaged,counts.customerOutstanding,counts.countedUsable,counts.countedDamaged,reason,at])).rows[0]!;
+    await audit(c,s,a,id,commandId,"CONTAINER_HANDOVER_COUNTED",{poolId,staffShiftId,...counts,...reviewContainerHandover(counts)});
+    return {handover:handoverView(row),replayed:false};
+   });return reply.header("Cache-Control","private, no-store").code(result.replayed?200:201).send(result);
+  }catch(e){return fail(e,reply);}
+ });
  app.get<{Querystring:Query}>(endpoint,async(request,reply)=>{
   try{const s=scope(request.query),a=await actor(pool,request.headers.authorization,s);
    const result=await withTransaction(pool,async c=>{await verifyScope(c,s,a,false);
