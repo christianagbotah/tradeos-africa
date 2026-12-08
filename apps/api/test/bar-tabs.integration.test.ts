@@ -62,5 +62,28 @@ describe("bar tab canonical credit settlement",()=>{
   expect((await pool.query("SELECT count(*)::int AS n,sum(amount_delta_minor)::int AS net FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0]).toEqual({n:2,net:1000});
   expect(Number((await pool.query("SELECT sum(quantity_delta) AS qty FROM inventory_movements WHERE business_id=$1 AND item_id=$2 AND location_type='AVAILABLE'",[a.businessId,itemId])).rows[0].qty)).toBe(8);
   await expect(pool.query("UPDATE bar_tab_sales SET linked_at=now() WHERE sale_id=$1",[sale.saleId])).rejects.toThrow(/immutable/);
+  const direct={tabId:randomUUID(),customerId,label:"Direct checkout"};expect((await post("",direct)).statusCode).toBe(201);
+  const payload={customerId,barTabId:direct.tabId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId,saleUnitCode:"bottle",quantity:2}]};
+  const make=(p:object)=>({clientId:a.clientId,clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType:"SALE_CREATE",occurredAt:new Date().toISOString(),payload:p});
+  const submit=async(m:ReturnType<typeof make>)=>{
+   const r=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[m]}});
+   expect(r.statusCode,r.body).toBe(200);return r.json().mutationResults[0];
+  };
+  for(const invalid of [{...payload,barTabId:create.tabId},{...payload,barTabId:other.tabId},{...payload,barTabId:randomUUID()},{...payload,paymentMethod:"CASH"},{...payload,customerId:customer2}]){
+   expect((await submit(make(invalid))).status).toBe("REJECTED");
+  }
+  const mutation=make(payload),posted=await Promise.all([submit(mutation),submit(mutation)]);
+  expect(posted.map(x=>x.status)).toEqual(["APPLIED","APPLIED"]);
+  expect(posted[0].result.saleId).toBe(posted[1].result.saleId);
+  const directSale=posted[0].result.saleId;
+  expect((await read()).json().tabs.find((t:any)=>t.tabId===direct.tabId)).toMatchObject({openMinor:1000,originalMinor:1000,sales:[{saleId:directSale,actorStaffId:a.staffId}]});
+  expect((await app.inject({method:"GET",url:endpoint+"/"+direct.tabId+"/candidates"+q,headers:a.headers})).json().items).toEqual([]);
+  expect((await post("/"+direct.tabId+"/close",{commandId:randomUUID(),note:"Unpaid direct tab"})).statusCode).toBe(409);
+  expect((await pool.query("SELECT count(*)::int AS n FROM sales WHERE business_id=$1",[a.businessId])).rows[0].n).toBe(2);
+  expect((await pool.query("SELECT count(*)::int AS n,sum(amount_delta_minor)::int AS net FROM cashbook_entries WHERE business_id=$1",[a.businessId])).rows[0]).toEqual({n:2,net:1000});
+  expect(Number((await pool.query("SELECT sum(quantity_delta) AS qty FROM inventory_movements WHERE business_id=$1 AND item_id=$2 AND location_type='AVAILABLE'",[a.businessId,itemId])).rows[0].qty)).toBe(6);
+  await sync("CUSTOMER_PAYMENT_CREATE",{customerId,amountMinor:1000,method:"CASH"});
+  expect((await post("/"+direct.tabId+"/close",{commandId:randomUUID(),note:"Direct tab settled"})).statusCode).toBe(200);
+
  },30000);
 });

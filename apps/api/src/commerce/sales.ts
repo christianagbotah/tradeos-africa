@@ -20,6 +20,7 @@ export type PaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "CUSTOMER_CREDIT
 export interface SaleMutationPayload {
   currencyCode?: string;
   customerId?: string;
+  barTabId?: string;
   cashierStaffId?: string;
   cashierMembershipId?: string;
   lines: Array<{ itemId: string; quantity: number; saleUnitCode?: string;
@@ -42,6 +43,7 @@ export interface SaleMutationResult {
   status: "COMPLETED" | "AWAITING_PAYMENT";
   totalMinor: number;
   idempotentReplay: boolean;
+  barTabId?: string;
 }
 
 type CatalogRow = {
@@ -144,6 +146,22 @@ export async function applySaleMutationInTransaction(
       if (!customer.is_active) throw new SaleMutationError("Customer account is inactive", "CUSTOMER_INACTIVE");
     }
 
+    // The same branch and tab locks used by tab closure serialize checkout.
+    // Credit limits and stock continue to be checked by the canonical sale.
+    if(payload.barTabId!==undefined){
+      if(typeof payload.barTabId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.barTabId)||!payload.customerId||payload.paymentMethod!=="CUSTOMER_CREDIT"||payload.payments?.length||hubtel||options.settlePayments===false)
+        throw new SaleMutationError("A bar tab requires an identified customer and full customer credit.","BAR_TAB_INVALID");
+      const tab=await client.query(`SELECT t.id FROM bar_tabs t JOIN businesses b ON b.id=t.business_id
+        JOIN business_memberships m ON m.id=$6 AND m.business_id=t.business_id AND m.staff_id=$7
+        JOIN staff st ON st.id=m.staff_id AND st.business_id=m.business_id
+        WHERE t.id=$1 AND t.business_id=$2 AND t.branch_id=$3 AND t.customer_id=$4 AND t.currency_code=$5
+        AND t.closed_at IS NULL AND t.opened_at<=$8 AND b.business_type='DRINKING_SPOT' AND m.status='ACTIVE'
+        AND m.role IN ('OWNER','ADMIN','MANAGER') AND st.is_active FOR UPDATE OF t`,
+        [payload.barTabId,context.businessId,context.branchId,payload.customerId,currencyCode,payload.cashierMembershipId??null,payload.cashierStaffId??null,context.occurredAt]);
+      if(!tab.rowCount)throw new SaleMutationError("Open tab and authorized cashier required in this branch.","BAR_TAB_UNAVAILABLE");
+      if(Number((await client.query("SELECT count(*) FROM bar_tab_sales WHERE tab_id=$1",[payload.barTabId])).rows[0]?.count)>=500)
+        throw new SaleMutationError("Tab sale limit reached.","BAR_TAB_LIMIT");
+    }
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO sales (
          business_id, branch_id, customer_id, cashier_staff_id, status, currency_code,
@@ -326,8 +344,23 @@ export async function applySaleMutationInTransaction(
       });
       await createCustomerCreditObligation(client,{businessId:context.businessId,branchId:context.branchId,customerId:payload.customerId,saleId,currencyCode,amountMinor:creditMinor,termsDays:creditTermsDays,occurredAt:context.occurredAt});
     }
+    if(payload.barTabId!==undefined){
+      if(creditMinor<=0||creditMinor!==totalMinor)throw new SaleMutationError("Tab sale must create positive full credit.","BAR_TAB_INVALID");
+      // Sale ID is the deterministic UUID linkage command. The canonical sync
+      // receipt, sale, stock, credit obligation and linkage commit together.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["bar-tab-command:"+context.businessId+":"+saleId]);
+      const collision=await client.query("SELECT 1 FROM bar_tabs WHERE business_id=$1 AND close_command_id=$2 UNION ALL SELECT 1 FROM bar_tab_sales WHERE business_id=$1 AND command_id=$2",[context.businessId,saleId]);
+      if(collision.rowCount)throw new SaleMutationError("Tab linkage identifier already used.","BAR_TAB_INVALID");
+      const linked=await client.query(`INSERT INTO bar_tab_sales(tab_id,business_id,branch_id,sale_id,obligation_id,command_id,actor_staff_id,linked_at)
+        SELECT $1,$2,$3,$4,o.id,$4,$5,GREATEST(clock_timestamp(),$6::timestamptz) FROM customer_credit_obligations o
+        WHERE o.business_id=$2 AND o.branch_id=$3 AND o.sale_id=$4 AND o.customer_id=$7 AND o.open_minor=$8`,
+        [payload.barTabId,context.businessId,context.branchId,saleId,payload.cashierStaffId,context.occurredAt,payload.customerId,creditMinor]);
+      if(linked.rowCount!==1)throw new SaleMutationError("Canonical tab credit evidence unavailable.","BAR_TAB_INVALID");
+      await client.query(`INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,correlation_id,payload)
+        VALUES($1,$2,$3,'BAR_TAB_SALE_LINKED','BAR_TAB',$4,$5,$6::jsonb)`,[context.businessId,context.branchId,payload.cashierStaffId,payload.barTabId,saleId,JSON.stringify({saleId,source:"POS"})]);
+    }
     await writeEvent(client, context, payload.cashierStaffId ?? null, saleId, totalMinor,hubtel);
-    return {saleId,status:hubtel?"AWAITING_PAYMENT":"COMPLETED",totalMinor,idempotentReplay:false};
+    return {saleId,status:hubtel?"AWAITING_PAYMENT":"COMPLETED",totalMinor,idempotentReplay:false,...(payload.barTabId?{barTabId:payload.barTabId}:{})};
 }
 
 function validateSale(context: SaleMutationContext, payload: SaleMutationPayload): void {
