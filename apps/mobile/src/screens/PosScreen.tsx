@@ -366,7 +366,7 @@ export function PosScreen({
           </Pressable>)}
           {tabData?.hasMore?<Text style={styles.sectionCopy}>Latest 100 tabs only. Use web tab management for older records.</Text>:null}
           {!tabs.length&&!tabError?<Text style={styles.sectionCopy}>{tabData?"No open tabs in this branch.":"Loading open tabs…"}</Text>:null}
-          <Button variant="secondary" disabled={!tabAllowed||snapshot.checkoutBusy||snapshot.syncing} onPress={()=>setTabRetry(n=>n+1)}>Refresh tabs</Button>
+          <Button variant="secondary" accessibilityLabel="Refresh open bar tabs" disabled={!tabAllowed||snapshot.checkoutBusy||snapshot.syncing} onPress={()=>setTabRetry(n=>n+1)}>Refresh tabs</Button>
         </View>:null}
         {snapshot.paymentMethod==="MOMO"?<Banner tone="info" title="Direct MoMo" message="The customer pays directly to your business MoMo wallet. Confirm the money is received before recording this sale."/>:null}
         {snapshot.paymentMethod==="ELECTRONIC"?<Banner tone={providerReady?"info":"warning"} title="Electronic payment" message={providerReady?"Hubtel will collect the customer’s phone number and network on its secure payment page. The customer approves on their phone. The sale stays unpaid until verified.":(provider?.key===paymentScope?provider.provider:"The selected provider")+" is not ready for live collection. Configure it in Payment & SMS integrations, or choose Cash or MoMo."}/>:null}
