@@ -2,6 +2,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {ActivityIndicator,Pressable,ScrollView,StyleSheet,Text,View} from "react-native";
 import {MobileApiError,type MobileApiClient,type MobileCatalogItem,type MobileInventoryItem,type MobileInventoryDetail} from "../api-client";
 import {canBrowseStock,canManageCatalog,simpleCatalogDraft,multiUnitDraft,type AdditionalSaleUnit,catalogContactPatch,reconcileCatalog,matchesCatalogQuery,matchesStockAvailability,type StockAvailabilityFilter} from "../catalog-workspace";
+import {ItemIntelligenceCard} from "./ItemIntelligenceCard";
 import {StockAdjustmentPanel} from "./StockAdjustmentPanel";
 import type {StockAdjustment} from "../inventory-adjustment";
 import type {ReceiptOutcome} from "../customer-payment";
@@ -15,10 +16,10 @@ import {formatMoney,formatQuantity} from "../lib/format";
 import {colors,radius,spacing,touch,typography} from "../theme";
 import type {MobileActionFeedback} from "../action-feedback";
 
-type Props={api:Pick<MobileApiClient,"getCatalog"|"getInventory"|"getInventoryDetail"|"createCatalogItem"|"updateCatalogItem">;businessId:string;branchId:string;currencyCode:string;role:string;online:boolean;mode:"catalog"|"inventory";queueVersion:string;onBack:()=>void;onFeedback:(feedback:MobileActionFeedback)=>void;onCatalogChanged:()=>void;onAdjustment:(input:StockAdjustment)=>Promise<ReceiptOutcome>};
+type Props={api:Pick<MobileApiClient,"getCatalog"|"getInventory"|"getInventoryDetail"|"createCatalogItem"|"updateCatalogItem"|"getItemIntelligence">;userId:string;businessId:string;branchId:string;currencyCode:string;role:string;online:boolean;mode:"catalog"|"inventory";queueVersion:string;onBack:()=>void;onFeedback:(feedback:MobileActionFeedback)=>void;onCatalogChanged:()=>void;onAdjustment:(input:StockAdjustment)=>Promise<ReceiptOutcome>};
 type Draft={name:string;sku:string;kind:"PRODUCT"|"SERVICE"|"PREPARED_PRODUCT";unitLabel:string;price:string;trackStock:boolean};
 const fresh=():Draft=>({name:"",sku:"",kind:"PRODUCT",unitLabel:"Each",price:"",trackStock:true});
-export function CatalogStockScreen({api,businessId,branchId,currencyCode,role,online,mode,queueVersion,onBack,onFeedback,onCatalogChanged,onAdjustment}:Props){
+export function CatalogStockScreen({api,userId,businessId,branchId,currencyCode,role,online,mode,queueVersion,onBack,onFeedback,onCatalogChanged,onAdjustment}:Props){
  const allowed=canBrowseStock(role),write=canManageCatalog(role)&&mode==="catalog";
  const [items,setItems]=useState<MobileCatalogItem[]>([]),[stock,setStock]=useState<MobileInventoryItem[]>([]);
  const [query,setQuery]=useState(""),[filter,setFilter]=useState<"all"|"active"|"inactive">("all");
@@ -126,6 +127,7 @@ export function CatalogStockScreen({api,businessId,branchId,currencyCode,role,on
    {detail?<Card style={styles.card}><View style={styles.row}><Text style={[styles.heading,styles.flex]}>{detail.item.name}</Text><Button variant="secondary" size="compact" accessibilityLabel="Close stock detail" onPress={()=>{++detailSeq.current;setDetail(null);}}>Close</Button></View>
       <View style={styles.stockSummary}><Text style={styles.muted}>Physical available stock</Text><Text style={styles.title}>{formatQuantity(detail.item.available)} {detail.item.stockUnitCode}</Text>{(detail.item.reservedForPickup??0)>0?<Text style={styles.muted}>Held {formatQuantity(detail.item.reservedForPickup??0)} · Sellable {formatQuantity(detail.item.sellableAvailable??detail.item.available)}</Text>:null}<Text style={styles.heading}>Stock value · {formatMoney(detail.item.inventoryValueMinor,currencyCode)}</Text></View><View style={styles.wrap}>{([{label:"Quarantine",value:detail.item.quarantine},{label:"Damaged",value:detail.item.damaged},{label:"Waste",value:detail.item.waste}]).map(metric=><View key={metric.label} style={styles.metric}><Text style={styles.heading}>{formatQuantity(metric.value)}</Text><Text style={styles.muted}>{metric.label}</Text></View>)}</View>
       {canManageCatalog(role)&&detail.item.active?<StockAdjustmentPanel key={detail.item.id} itemId={detail.item.id} unit={detail.item.stockUnitCode} onRecord={onAdjustment} onFeedback={onFeedback} onRefresh={()=>{void openStock(detail.item.id);void refresh();onCatalogChanged();}}/>:null}
+      {detail.item.active&&["OWNER","ADMIN","MANAGER","INVENTORY","ACCOUNTANT"].includes(role)?<ItemIntelligenceCard key={JSON.stringify([userId,businessId,branchId,detail.item.id,online])} api={api} userId={userId} businessId={businessId} branchId={branchId} itemId={detail.item.id} online={online}/>:null}
       <Text style={styles.heading}>Recent movements</Text>{detail.movements.map(m=><View style={styles.line} key={m.id}><View style={styles.flex}><Text style={styles.heading}>{m.reason.replaceAll("_"," ")}</Text><Text style={styles.muted}>{m.occurredAt.slice(0,10)} · {m.location}</Text></View><Text style={styles.heading}>{m.quantityDelta>0?"+":""}{m.quantityDelta} {m.stockUnitCode}</Text></View>)}
       {detail.movements.length===0?<Text style={styles.muted}>No recorded movements.</Text>:null}
    </Card>:null}

@@ -45,7 +45,7 @@ interface LineRow {
   quantity: string; sale_unit_code: string; unit_net_minor: string;
   line_net_minor: string; line_tax_minor: string; line_total_minor: string;
 }
-class DocumentError extends Error {
+export class DocumentError extends Error {
   constructor(message: string, readonly code = "DOCUMENT_INVALID", readonly statusCode = 400) {
     super(message);
   }
@@ -163,6 +163,33 @@ function sendError(request:{log:{error:(error:unknown)=>void}},
   request.log.error(error);
   return reply.code(500).send({error:"DOCUMENT_OPERATION_FAILED",
     message:"Could not complete the document operation safely."});
+}
+/** Authoritative, tenant/branch scoped commercial PDF snapshot for download and reviewed email preparation.
+ * Caller must authenticate and authorize the business/branch and use a consistent transaction.
+ * The shareable gate rejects draft, cancelled and expired documents.
+ */
+export async function loadCommercialPdfSnapshot(
+  tx:DatabaseClient,businessId:string,branchId:string,documentId:string,
+  requireShareable:boolean,onLogoUnavailable?:()=>void,
+) {
+  const d=await loadDocument(tx,businessId,documentId);
+  if(d.branchId!==branchId)throw new DocumentError("Document not found in this branch","DOCUMENT_NOT_FOUND",404);
+  if(requireShareable&&(d.status!=="ISSUED"||(d.expiresAt!==null&&Date.parse(d.expiresAt)<=Date.now())))
+    throw new DocumentError("Only issued, unexpired documents can be prepared for customer sharing","DOCUMENT_NOT_SHAREABLE",409);
+  const info=(await tx.query<{business_name:string;branch_name:string;address:string;phone:string;timezone:string}>(`SELECT b.name AS business_name,br.name AS branch_name,CONCAT_WS(', ',COALESCE(br.address_line1,b.address_line1),COALESCE(br.city,b.city)) AS address,COALESCE(br.phone,b.phone,'') AS phone,br.timezone FROM businesses b JOIN branches br ON br.business_id=b.id WHERE b.id=$1 AND br.id=$2`,[businessId,branchId])).rows[0];
+  if(!info)throw new DocumentError("Branch not found","BRANCH_NOT_FOUND",404);
+  const logo=(await tx.query<{storage_name:string;size_bytes:string}>(`SELECT m.storage_name,m.size_bytes FROM managed_media m JOIN businesses b ON b.id=m.business_id
+    WHERE b.id=$1 AND m.purpose='BUSINESS_LOGO' AND m.retired_at IS NULL AND b.logo_url='/v1/media/'||m.id::text`,[businessId])).rows[0];
+  let logoBytes:Buffer|undefined;
+  if(logo&&Number(logo.size_bytes)<=MAX_IMAGE_BYTES){
+    try{const raw=await readStoredImage(logo.storage_name);if(raw.length<=MAX_IMAGE_BYTES)logoBytes=await sharp(raw,{limitInputPixels:16_000_000,failOn:"error"}).rotate().resize({width:640,height:400,fit:"inside",withoutEnlargement:true}).png().toBuffer();}
+    catch{/* A configured, unreadable image must not silently disappear from a PDF. */}
+  }
+  if(logo&&!logoBytes){
+    onLogoUnavailable?.();
+    throw new DocumentError("Company logo is unavailable. Re-upload the logo before generating a PDF.","DOCUMENT_LOGO_UNAVAILABLE",409);
+  }
+  return {...(logoBytes?{logoBytes}:{}),documentId:d.id,documentNumber:d.documentNumber,kind:d.kind,status:d.status,createdAt:d.issuedAt??d.createdAt,expiresAt:d.expiresAt,customerPhone:d.customerPhone??"",customerEmail:d.customerEmail??"",notes:d.notes,businessName:info.business_name,branchName:info.branch_name,address:info.address,phone:info.phone,timezone:info.timezone,customerName:d.customerName,currencyCode:d.currencyCode,totalMinor:d.totalMinor,lines:d.lines.map(l=>({name:l.itemName,quantity:l.quantity,unitCode:l.saleUnitCode,unitNetMinor:l.unitNetMinor,lineTaxMinor:l.lineTaxMinor,lineTotalMinor:l.lineTotalMinor}))};
 }
 export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:DatabasePool):void {
   app.get<{Querystring:{businessId?:string;branchId?:string;kind?:string;limit?:string}}>(
@@ -308,20 +335,7 @@ export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:Databa
         try{paper=parseReceiptPaper(request.query.paper??"A5");}catch{throw new DocumentError("Select A5, 80mm or 58mm paper");}
         const snapshot=await withTransaction(pool,async tx=>{
           await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-          const d=await loadDocument(tx,businessId,documentId);
-          if(d.branchId!==branchId)throw new DocumentError("Document not found in this branch","DOCUMENT_NOT_FOUND",404);
-          if(purpose==="share"&&(d.status!=="ISSUED"||(d.expiresAt!==null&&Date.parse(d.expiresAt)<=Date.now())))
-            throw new DocumentError("Only issued, unexpired documents can be prepared for customer sharing","DOCUMENT_NOT_SHAREABLE",409);
-          const info=(await tx.query<{business_name:string;branch_name:string;address:string;phone:string;timezone:string}>(`SELECT b.name AS business_name,br.name AS branch_name,CONCAT_WS(', ',COALESCE(br.address_line1,b.address_line1),COALESCE(br.city,b.city)) AS address,COALESCE(br.phone,b.phone,'') AS phone,br.timezone FROM businesses b JOIN branches br ON br.business_id=b.id WHERE b.id=$1 AND br.id=$2`,[businessId,branchId])).rows[0];
-          if(!info)throw new DocumentError("Branch not found","BRANCH_NOT_FOUND",404);
-          const logo=(await tx.query<{storage_name:string;size_bytes:string}>(`SELECT m.storage_name,m.size_bytes FROM managed_media m JOIN businesses b ON b.id=m.business_id
-            WHERE b.id=$1 AND m.purpose='BUSINESS_LOGO' AND m.retired_at IS NULL AND b.logo_url='/v1/media/'||m.id::text`,[businessId])).rows[0];
-          let logoBytes:Buffer|undefined;
-          if(logo&&Number(logo.size_bytes)<=MAX_IMAGE_BYTES){
-            try{const raw=await readStoredImage(logo.storage_name);if(raw.length<=MAX_IMAGE_BYTES)logoBytes=await sharp(raw,{limitInputPixels:16_000_000,failOn:"error"}).rotate().resize({width:640,height:400,fit:"inside",withoutEnlargement:true}).png().toBuffer();}
-            catch{request.log.warn({businessId},"Managed company logo unavailable for commercial PDF");}
-          }
-          return {...(logoBytes?{logoBytes}:{}),documentId:d.id,documentNumber:d.documentNumber,kind:d.kind,status:d.status,createdAt:d.issuedAt??d.createdAt,expiresAt:d.expiresAt,customerPhone:d.customerPhone??"",customerEmail:d.customerEmail??"",notes:d.notes,businessName:info.business_name,branchName:info.branch_name,address:info.address,phone:info.phone,timezone:info.timezone,customerName:d.customerName,currencyCode:d.currencyCode,totalMinor:d.totalMinor,lines:d.lines.map(l=>({name:l.itemName,quantity:l.quantity,unitCode:l.saleUnitCode,unitNetMinor:l.unitNetMinor,lineTaxMinor:l.lineTaxMinor,lineTotalMinor:l.lineTotalMinor}))};
+          return loadCommercialPdfSnapshot(tx,businessId,branchId,documentId,purpose==="share",()=>request.log.warn({businessId},"Managed company logo unavailable for commercial PDF"));
         });
         const pdf=await renderCommercialDocumentPdf(snapshot,paper);
         return reply.header("Content-Type","application/pdf").header("Cache-Control","private, no-store").header("X-Content-Type-Options","nosniff").header("Content-Disposition",'attachment; filename="TradeOS-'+snapshot.kind+'-'+documentId.slice(0,8)+'-'+paper+'.pdf"').send(pdf);
@@ -434,6 +448,16 @@ export function registerCommercialDocumentRoutes(app:FastifyInstance,pool:Databa
                 cancelled_at=CASE WHEN $3='CANCELLED' THEN now() ELSE cancelled_at END,
                 updated_at=now() WHERE business_id=$1 AND id=$2`,
               [businessId,documentId,target]);
+            if(action==="cancel"){
+              await tx.query(`WITH cancelled AS (
+                UPDATE commercial_document_emails SET status='CANCELLED',last_error_code='DOCUMENT_CANCELLED',updated_at=now()
+                WHERE business_id=$1 AND branch_id=$2 AND document_id=$3 AND status IN ('PREPARED','QUEUED')
+                RETURNING id
+              )
+              INSERT INTO audit_events(business_id,branch_id,actor_staff_id,event_type,entity_type,entity_id,payload)
+              SELECT $1,$2,$4,'COMMERCIAL_EMAIL_CANCELLED','COMMERCIAL_DOCUMENT_EMAIL',id,jsonb_build_object('documentId',$3::uuid,'reason','DOCUMENT_CANCELLED') FROM cancelled`,
+                [businessId,document.branch_id,documentId,access.staffId]);
+            }
             await audit(tx,{businessId,branchId:document.branch_id,staffId:access.staffId,
               eventType:action==="issue"?"COMMERCIAL_DOCUMENT_ISSUED":"COMMERCIAL_DOCUMENT_CANCELLED",
               documentId,kind:document.kind,number:document.document_number});

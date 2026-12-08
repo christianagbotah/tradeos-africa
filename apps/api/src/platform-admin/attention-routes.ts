@@ -8,7 +8,7 @@ const ADMIN_COOKIE = "__Host-tradeos_admin_session";
 export function registerPlatformAdminAttentionRoutes(app: FastifyInstance, pool: DatabasePool): void {
   app.get("/api/admin/attention", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { items: await listPlatformAttention(pool, admin) };
     } catch (error) {
       return sendAttentionError(request, reply, error, "ADMIN_ATTENTION_FAILED", "Platform attention could not be loaded.");
@@ -17,7 +17,7 @@ export function registerPlatformAdminAttentionRoutes(app: FastifyInstance, pool:
 
   app.post<{ Body: { correlationId?: unknown } }>("/api/admin/attention/evaluate", async (request, reply) => {
     try {
-      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie));
+      const admin = await authenticatePlatformAdmin(pool, readAdminCookie(request.headers.cookie), request.headers["x-tradeos-admin-context"]);
       return { items: await evaluatePlatformAttention(pool, admin, request.body ?? {}) };
     } catch (error) {
       return sendAttentionError(request, reply, error, "ADMIN_ATTENTION_EVALUATION_FAILED", "Platform attention could not be evaluated.");

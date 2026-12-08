@@ -1,10 +1,10 @@
-import type { SupplierCreateInput, SupplierUpdateInput } from "@tradeos/contracts";
+import { validPurchaseReturnTotals, type SupplierCreateInput, type SupplierUpdateInput, type PurchaseReturnTotals } from "@tradeos/contracts";
 import { quantityFromUnits, quantityUnits } from "./commerce/valuation.js";
 import type { FastifyInstance } from "fastify";
 import { requireBusinessRole, type BusinessRole } from "./auth/authorization.js";
 import { authenticateAccessToken, AuthError } from "./auth/security.js";
 import { requireBranchScope } from "./auth/branch-scope.js";
-import type { DatabasePool } from "./db.js";
+import {withTransaction,type DatabasePool} from "./db.js";
 import { createSupplier, deleteUnusedSupplier, loadSupplier, SUPPLIER_DELETE_ROLES, SUPPLIER_WRITE_ROLES, SupplierServiceError, updateSupplier } from "./supplier-service.js";
 
 const READ_ROLES: readonly BusinessRole[] = [
@@ -44,6 +44,7 @@ function toSupplierListView(row: SupplierRow) {
 
 export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: DatabasePool): void {
   app.get<{ Querystring: { businessId?: string; query?: string; limit?: string } }>("/v1/suppliers", async (request, reply) => {
+    reply.header("Cache-Control","private, no-store, max-age=0");
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
       const businessId = required(request.query.businessId, "businessId");
@@ -57,7 +58,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
          ORDER BY is_active DESC,name,id LIMIT $4`,
         [businessId,query,`%${query}%`,clampLimit(request.query.limit)],
       );
-      return { suppliers: result.rows.map(toSupplierListView) };
+      return {businessId, suppliers: result.rows.map(toSupplierListView) };
     } catch (error) {
       return sendError(request, reply, error);
     }
@@ -68,11 +69,21 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const auth = await authenticateAccessToken(pool,request.headers.authorization);
       const businessId = required(request.query.businessId,"businessId");
       await requireBusinessRole(pool,auth,businessId,READ_ROLES);
-      const supplier = await loadSupplier(pool,businessId,request.params.supplierId);
-      const balance = await pool.query<{balance:string}>(`SELECT COALESCE(SUM(balance_delta_minor),0) AS balance FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2`,[businessId,supplier.id]);
-      const entries = await pool.query<{id:string;branch_id:string;currency_code:string;balance_delta_minor:string;method:string;provider_reference:string|null;source_type:string;source_id:string;actor_staff_id:string;occurred_at:Date}>(`SELECT id,branch_id,currency_code,balance_delta_minor,method,provider_reference,source_type,source_id,actor_staff_id,occurred_at FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 200`,[businessId,supplier.id]);
-      const obligations = await pool.query<{id:string;purchase_id:string;original_minor:string;open_minor:string;issued_at:Date;due_at:Date}>(`SELECT id,purchase_id,original_minor,open_minor,issued_at,due_at FROM supplier_credit_obligations WHERE business_id=$1 AND supplier_id=$2 ORDER BY (open_minor>0) DESC,due_at,issued_at,id`,[businessId,supplier.id]);
-      return {supplier:{...supplier,balanceMinor:Number(balance.rows[0]!.balance)},obligations:obligations.rows.map(row=>({id:row.id,purchaseId:row.purchase_id,originalMinor:Number(row.original_minor),openMinor:Number(row.open_minor),issuedAt:row.issued_at.toISOString(),dueAt:row.due_at.toISOString()})),ledger:entries.rows.map(row=>({id:row.id,branchId:row.branch_id,currencyCode:row.currency_code,balanceDeltaMinor:Number(row.balance_delta_minor),method:row.method,providerReference:row.provider_reference,sourceType:row.source_type,sourceId:row.source_id,actorStaffId:row.actor_staff_id,occurredAt:row.occurred_at.toISOString()}))};
+      reply.header("Cache-Control","private, no-store, max-age=0");
+      return await withTransaction(pool,async tx=>{
+        await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const member=await tx.query("SELECT 1 FROM business_memberships m JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE' WHERE m.business_id=$1 AND m.user_id=$2 AND m.status='ACTIVE' AND m.role=ANY($3::text[])",[businessId,auth.userId,[...READ_ROLES]]);
+        if(!member.rowCount)throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
+        const supplier=await loadSupplier(tx,businessId,request.params.supplierId);
+        const entries=await tx.query<{id:string;branch_id:string;currency_code:string;balance_delta_minor:string;method:string;provider_reference:string|null;source_type:string;source_id:string;actor_staff_id:string;occurred_at:Date}>(`SELECT id,branch_id,currency_code,balance_delta_minor,method,provider_reference,source_type,source_id,actor_staff_id,occurred_at FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 200`,[businessId,supplier.id]);
+        const obligations=await tx.query<{id:string;purchase_id:string;branch_id:string;currency_code:string;original_minor:string;open_minor:string;issued_at:Date;due_at:Date}>(`SELECT id,purchase_id,branch_id,currency_code,original_minor,open_minor,issued_at,due_at FROM supplier_credit_obligations WHERE business_id=$1 AND supplier_id=$2 ORDER BY (open_minor>0) DESC,due_at,issued_at,id`,[businessId,supplier.id]);
+        const totals=await tx.query<{currency_code:string;balance_minor:string;ledger_count:string;open_minor:string;obligation_count:string}>(`WITH l AS (
+          SELECT currency_code,SUM(balance_delta_minor)::text AS balance_minor,COUNT(*)::text AS ledger_count FROM supplier_payable_ledger WHERE business_id=$1 AND supplier_id=$2 GROUP BY currency_code
+        ),o AS (
+          SELECT currency_code,SUM(open_minor)::text AS open_minor,COUNT(*)::text AS obligation_count FROM supplier_credit_obligations WHERE business_id=$1 AND supplier_id=$2 GROUP BY currency_code
+        ) SELECT COALESCE(l.currency_code,o.currency_code) AS currency_code,COALESCE(l.balance_minor,'0') AS balance_minor,COALESCE(l.ledger_count,'0') AS ledger_count,COALESCE(o.open_minor,'0') AS open_minor,COALESCE(o.obligation_count,'0') AS obligation_count FROM l FULL OUTER JOIN o USING(currency_code) ORDER BY 1`,[businessId,supplier.id]);
+        return {businessId,supplier, currencyTotals:totals.rows.map(row=>({currencyCode:row.currency_code,balanceMinor:Number(row.balance_minor),ledgerCount:Number(row.ledger_count),openMinor:Number(row.open_minor),obligationCount:Number(row.obligation_count)})),obligations:obligations.rows.map(row=>({id:row.id,purchaseId:row.purchase_id,branchId:row.branch_id,currencyCode:row.currency_code,originalMinor:Number(row.original_minor),openMinor:Number(row.open_minor),issuedAt:row.issued_at.toISOString(),dueAt:row.due_at.toISOString()})),ledger:entries.rows.map(row=>({id:row.id,branchId:row.branch_id,currencyCode:row.currency_code,balanceDeltaMinor:Number(row.balance_delta_minor),method:row.method,providerReference:row.provider_reference,sourceType:row.source_type,sourceId:row.source_id,actorStaffId:row.actor_staff_id,occurredAt:row.occurred_at.toISOString()}))};
+      });
     } catch(error) {return sendError(request,reply,error);}
   });
 
@@ -83,7 +94,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const access = await requireBusinessRole(pool, auth, businessId, SUPPLIER_WRITE_ROLES);
       const { businessId: _businessId, ...input } = request.body;
       const supplier = await createSupplier(pool, access, input);
-      return reply.code(201).send({ supplier });
+      return reply.code(201).send({ businessId,supplier });
     } catch (error) {
       return sendError(request, reply, error);
     }
@@ -95,7 +106,7 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       const businessId = required(request.body.businessId, "businessId");
       const access = await requireBusinessRole(pool, auth, businessId, SUPPLIER_WRITE_ROLES);
       const { businessId: _businessId, ...input } = request.body;
-      return { supplier: await updateSupplier(pool, access, request.params.supplierId, input) };
+      return { businessId,supplier: await updateSupplier(pool, access, request.params.supplierId, input) };
     } catch (error) {
       return sendError(request, reply, error);
     }
@@ -258,25 +269,48 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
     }
   });
 
-  app.get<{ Params: { purchaseId: string }; Querystring: { businessId?: string } }>("/v1/purchases/:purchaseId", async (request, reply) => {
+  app.get<{ Params: { purchaseId: string }; Querystring: { businessId?: string;branchId?:string } }>("/v1/purchases/:purchaseId", async (request, reply) => {
+    reply.header("Cache-Control","private, no-store, max-age=0");
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
       const businessId = required(request.query.businessId, "businessId");
       await requireBusinessRole(pool, auth, businessId, READ_ROLES);
-      const purchase = (await pool.query(`SELECT p.*,s.name AS supplier_name,
+      const branchId=request.query.branchId===undefined?null:required(request.query.branchId,"branchId");
+      if(branchId!==null&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(branchId))throw new SupplierError("Invalid branch reference",400,"BRANCH_INVALID");
+      return await withTransaction(pool,async tx=>{
+      await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const membership=await tx.query("SELECT 1 FROM business_memberships m JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE' WHERE m.business_id=$1 AND m.user_id=$2 AND m.status='ACTIVE' AND m.role=ANY($3::text[])",[businessId,auth.userId,[...READ_ROLES]]);
+      if(!membership.rowCount)throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
+      const purchase = (await tx.query(`SELECT p.*,s.name AS supplier_name,
         receiver.display_name AS receiver_name,po.order_number AS purchase_order_number
-        FROM purchases p JOIN suppliers s ON s.id=p.supplier_id
+        FROM purchases p JOIN suppliers s ON s.id=p.supplier_id AND s.business_id=p.business_id
         LEFT JOIN staff receiver ON receiver.id=p.received_by_staff_id
           AND receiver.business_id=p.business_id
         LEFT JOIN supplier_purchase_orders po ON po.id=p.purchase_order_id
           AND po.business_id=p.business_id
-        WHERE p.id=$1 AND p.business_id=$2`, [request.params.purchaseId,businessId])).rows[0];
+        WHERE p.id=$1 AND p.business_id=$2 AND ($3::uuid IS NULL OR p.branch_id=$3::uuid)`, [request.params.purchaseId,businessId,branchId])).rows[0];
       if (!purchase) throw new SupplierError("Purchase was not found",404,"PURCHASE_NOT_FOUND");
-      const lines = await pool.query(`SELECT pl.*,COALESCE(r.quantity,0) AS returned_quantity,
+      const lines = await tx.query(`SELECT pl.*,COALESCE(r.quantity,0) AS returned_quantity,
         COALESCE(r.recovery,0) AS returned_recovery_minor FROM purchase_lines pl
-        LEFT JOIN (SELECT purchase_line_id,SUM(purchase_quantity) AS quantity,SUM(supplier_recovery_minor) AS recovery FROM purchase_return_lines GROUP BY purchase_line_id) r ON r.purchase_line_id=pl.id
-        WHERE pl.purchase_id=$1 AND pl.business_id=$2 ORDER BY pl.created_at,pl.id`,[purchase.id,businessId]);
-      const returns = await pool.query(`SELECT id,recovery_method,supplier_recovery_minor,inventory_value_removed_minor,purchase_price_variance_minor,occurred_at FROM purchase_return_cases WHERE original_purchase_id=$1 AND business_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 25`,[purchase.id,businessId]);
+        LEFT JOIN (SELECT rl.purchase_line_id,SUM(rl.purchase_quantity) AS quantity,SUM(rl.supplier_recovery_minor) AS recovery
+          FROM purchase_return_lines rl JOIN purchase_return_cases rc ON rc.id=rl.return_case_id
+          WHERE rc.business_id=$2 AND rc.original_purchase_id=$1 AND rc.branch_id=$3 AND rc.supplier_id=$4 AND rc.currency_code=$5 GROUP BY rl.purchase_line_id) r ON r.purchase_line_id=pl.id
+        WHERE pl.purchase_id=$1 AND pl.business_id=$2 ORDER BY pl.created_at,pl.id`,[purchase.id,businessId,purchase.branch_id,purchase.supplier_id,purchase.currency_code]);
+      // Window aggregates cover every posted case before the display limit, in the same snapshot as the list.
+      const returns = await tx.query(`SELECT id,recovery_method,supplier_recovery_minor,inventory_value_removed_minor,purchase_price_variance_minor,occurred_at,
+        COUNT(*) OVER () AS complete_count,
+        SUM(supplier_recovery_minor) OVER () AS complete_recovery,
+        SUM(inventory_value_removed_minor) OVER () AS complete_removed,
+        SUM(purchase_price_variance_minor) OVER () AS complete_variance,
+        COUNT(*) FILTER (WHERE branch_id<>$3 OR supplier_id<>$4 OR currency_code<>$5) OVER () AS invalid_scope
+        FROM purchase_return_cases WHERE original_purchase_id=$1 AND business_id=$2 ORDER BY occurred_at DESC,id DESC LIMIT 25`,
+        [purchase.id,businessId,purchase.branch_id,purchase.supplier_id,purchase.currency_code]);
+      const r=returns.rows[0];
+      const totals:PurchaseReturnTotals={purchaseId:purchase.id,businessId,branchId:purchase.branch_id,currencyCode:purchase.currency_code,
+        count:Number(r?.complete_count??0),recoveryMinor:Number(r?.complete_recovery??0),inventoryRemovedMinor:Number(r?.complete_removed??0),
+        varianceMinor:Number(r?.complete_variance??0),receiptMinor:Number(purchase.total_minor),
+        receiptLessRecoveryMinor:Number(purchase.total_minor)-Number(r?.complete_recovery??0)};
+      const returnTotals=Number(r?.invalid_scope??0)===0&&validPurchaseReturnTotals(totals,{id:purchase.id,businessId,branchId:purchase.branch_id,currencyCode:purchase.currency_code,totalMinor:Number(purchase.total_minor)})?totals:null;
       return { purchase: { id:purchase.id,businessId,branchId:purchase.branch_id,supplierId:purchase.supplier_id,supplierName:purchase.supplier_name, supplierReference:purchase.supplier_reference,
         purchaseOrderId:purchase.purchase_order_id,
         purchaseOrderNumber:purchase.purchase_order_number,
@@ -284,11 +318,14 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
         lines:lines.rows.map(row=>({id:row.id,itemId:row.item_id,itemName:row.item_name_snapshot,
         purchaseOrderLineId:row.purchase_order_line_id,
         purchaseUnitCode:row.purchase_unit_code,purchaseQuantity:Number(row.purchase_quantity),stockUnitCode:row.stock_unit_code,stockQuantity:Number(row.stock_quantity),unitCostMinor:Number(row.unit_cost_minor),lineCostMinor:Number(row.line_cost_minor),returnedQuantity:Number(row.returned_quantity),remainingQuantity:quantityFromUnits(quantityUnits(Number(row.purchase_quantity))-quantityUnits(Number(row.returned_quantity))),returnedRecoveryMinor:Number(row.returned_recovery_minor)})),
+        returnTotals,
         returns:returns.rows.map(row=>({id:row.id,recoveryMethod:row.recovery_method,supplierRecoveryMinor:Number(row.supplier_recovery_minor),inventoryValueRemovedMinor:Number(row.inventory_value_removed_minor),purchasePriceVarianceMinor:Number(row.purchase_price_variance_minor),occurredAt:row.occurred_at.toISOString()})) };
+      });
     } catch (error) { return sendError(request,reply,error); }
   });
 
   app.get<{ Querystring: { businessId?: string; branchId?: string; limit?: string } }>("/v1/purchases", async (request, reply) => {
+    reply.header("Cache-Control","private, no-store, max-age=0");
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);
       const businessId = required(request.query.businessId,"businessId");
@@ -303,15 +340,15 @@ export function registerSupplierInventoryRoutes(app: FastifyInstance, pool: Data
       }>(
         `SELECT p.id,p.supplier_id,s.name AS supplier_name,p.supplier_reference,p.total_minor,
                 p.settlement_method,p.currency_code,p.received_at,p.purchase_order_id,
-                po.order_number AS purchase_order_number,st.display_name AS receiver_name,(SELECT COUNT(*) FROM purchase_lines pl WHERE pl.purchase_id=p.id) AS line_count
-         FROM purchases p JOIN suppliers s ON s.id=p.supplier_id
-         LEFT JOIN staff st ON st.id=p.received_by_staff_id
+                po.order_number AS purchase_order_number,st.display_name AS receiver_name,(SELECT COUNT(*) FROM purchase_lines pl WHERE pl.purchase_id=p.id AND pl.business_id=p.business_id) AS line_count
+         FROM purchases p JOIN suppliers s ON s.id=p.supplier_id AND s.business_id=p.business_id
+         LEFT JOIN staff st ON st.id=p.received_by_staff_id AND st.business_id=p.business_id
          LEFT JOIN supplier_purchase_orders po ON po.id=p.purchase_order_id AND po.business_id=p.business_id
          WHERE p.business_id=$1 AND p.branch_id=$2 AND p.status='RECEIVED'
          ORDER BY p.received_at DESC,p.id DESC LIMIT $3`,
         [businessId,branchId,clampLimit(request.query.limit,25)],
       );
-      return { purchases: result.rows.map((row) => ({
+      return { businessId,branchId,purchases: result.rows.map((row) => ({
         id: row.id,supplierId: row.supplier_id,supplierName: row.supplier_name,
         supplierReference: row.supplier_reference,
         purchaseOrderId:row.purchase_order_id,purchaseOrderNumber:row.purchase_order_number,

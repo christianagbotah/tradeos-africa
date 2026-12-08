@@ -1,7 +1,7 @@
 import {describe,expect,it} from "vitest";
 import {
   getCountry,getCurrencyMeta,getDefaultCurrencyCode,getSuggestedTimezones,
-  parseMoneyInput,formatMoneyInput,SUPPORTED_COUNTRIES,SUPPORTED_CURRENCIES,
+  parseMoneyInput,formatMoneyInput,formatMoney,SUPPORTED_COUNTRIES,SUPPORTED_CURRENCIES,
 } from "@tradeos/contracts";
 
 describe("European and African business currency coverage",()=>{
@@ -30,4 +30,14 @@ describe("European and African business currency coverage",()=>{
     expect(parseMoneyInput("1500.02","UGX")).toBeNull();
     expect(parseMoneyInput("2.123","TND")).toBe(2123);
   });
+});
+
+describe("Exact merchant money display",()=>{
+ it("preserves all safe integer digits without floating point conversion",()=>{
+  expect(formatMoney(Number.MAX_SAFE_INTEGER,"GHS")).toBe("₵ 90,071,992,547,409.91");
+  expect(formatMoney(-Number.MAX_SAFE_INTEGER,"GHS")).toBe("₵ -90,071,992,547,409.91");
+  expect(formatMoney(Number.MAX_SAFE_INTEGER,"TND")).toBe("DT 9,007,199,254,740.991");
+  expect(formatMoney(1234,"UGX")).toBe("USh 1,234");
+  expect(formatMoney(0,"GHS")).toBe("₵ 0.00");
+ });
 });

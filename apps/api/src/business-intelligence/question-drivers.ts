@@ -1,3 +1,4 @@
+import { formatQuestionMoney } from "./question-money.js";
 import type {
   BusinessQuestionFact, BusinessQuestionResultItem, FinancialFlowSummary,
 } from "@tradeos/contracts";
@@ -18,11 +19,7 @@ export interface RecordedChangeDrivers {
 }
 
 function currency(minor: number, code: string, signed = true): string {
-  const v = new Intl.NumberFormat("en-GH", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  }).format(Math.abs(minor) / 100);
-  return (minor < 0 ? "−" : minor > 0 && signed ? "+" : "") +
-    (code === "GHS" ? "₵" : code + " ") + v;
+  return formatQuestionMoney(minor, code, signed);
 }
 
 interface Movement {

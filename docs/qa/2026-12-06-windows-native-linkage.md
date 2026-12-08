@@ -1,0 +1,5 @@
+# Windows native startup linkage mitigation
+
+Hosted run 47648939746 reproduced exit 0xC0000005. The captured stack included `vertdll!WaitOnAddress`, Rust's condvar and Tokio thread parking. Build logs show Rust 1.100.1 and windows_x86_64_msvc 0.36.1. This closely matches https://github.com/rust-lang/rust/issues/165915 (incorrect selection of the VBS enclave import library with Rust 1.100). The upstream report demonstrated Rust 1.99.1 as a working control.
+
+Pin the desktop toolchain to 1.99.1 for qualification; this is a temporary compatibility mitigation, not a permanent dependency upgrade. The executable must pass MSVC import inspection (no vertdll.dll; expected synchronization imports) and the existing 30-second real-window/secure-storage smoke before any Windows artifact is uploaded. Existing encryption, credentials, WebView security and persisted data remain unchanged. macOS and Linux checks remain required. Do not claim the fix until hosted runtime evidence and real-device acceptance pass. A later dependency review must replace the legacy import library, assess compiler security updates, and requalify before removing the pin.

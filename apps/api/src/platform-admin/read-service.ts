@@ -145,16 +145,15 @@ export async function listAdminAuditEvents(pool: DatabasePool, requestedLimit?: 
     entity_type: string;
     entity_id: string | null;
     reason: string | null;
-    payload: Record<string, unknown>;
     occurred_at: Date;
   }>(
     `SELECT e.id,e.platform_user_id,u.display_name AS platform_user_display_name,
             e.business_id,b.name AS business_name,e.event_type,e.entity_type,e.entity_id,
-            e.reason,e.payload,e.occurred_at
+            e.reason,e.occurred_at
      FROM platform_audit_events e
      LEFT JOIN platform_users u ON u.id=e.platform_user_id
      LEFT JOIN businesses b ON b.id=e.business_id
-     ORDER BY e.occurred_at DESC
+     ORDER BY e.occurred_at DESC,e.id DESC
      LIMIT $1`,
     [limit],
   );
@@ -168,7 +167,7 @@ export async function listAdminAuditEvents(pool: DatabasePool, requestedLimit?: 
     entityType: row.entity_type,
     entityId: row.entity_id,
     reason: row.reason,
-    payload: row.payload ?? {},
+    payload: {},
     occurredAt: row.occurred_at.toISOString(),
   }));
 }
@@ -207,34 +206,39 @@ export async function listAdminReleases(pool: DatabasePool): Promise<AdminClient
   }));
 }
 
-export async function listAdminFeatureFlags(pool: DatabasePool): Promise<AdminFeatureFlag[]> {
+export async function listAdminFeatureFlags(pool: DatabasePool): Promise<{flags:AdminFeatureFlag[];limited:boolean;registryOnly:true}> {
   const result = await pool.query<{
     id: string;
     code: string;
     business_id: string | null;
     business_name: string | null;
     enabled: boolean;
-    configuration: Record<string, unknown>;
+    configuration_shape:"EMPTY_OBJECT"|"OBJECT"|"NON_OBJECT";
+    configuration_field_count:number|null;
     updated_by_platform_user_id: string | null;
     updated_at: Date;
   }>(
-    `SELECT f.id,f.code,f.business_id,b.name AS business_name,f.enabled,f.configuration,
+    `SELECT f.id,f.code,f.business_id,b.name AS business_name,f.enabled,
+            CASE WHEN jsonb_typeof(f.configuration)<>'object' THEN 'NON_OBJECT'
+                 WHEN f.configuration='{}'::jsonb THEN 'EMPTY_OBJECT' ELSE 'OBJECT' END AS configuration_shape,
+            CASE WHEN jsonb_typeof(f.configuration)='object'
+                 THEN (SELECT count(*)::int FROM jsonb_object_keys(f.configuration)) ELSE NULL END AS configuration_field_count,
             f.updated_by_platform_user_id,f.updated_at
      FROM platform_feature_flags f
      LEFT JOIN businesses b ON b.id=f.business_id
-     ORDER BY f.code,b.name NULLS FIRST,f.updated_at DESC
-     LIMIT 500`,
+     ORDER BY f.code,b.name NULLS FIRST,f.updated_at DESC,f.id
+     LIMIT 501`,
   );
-  return result.rows.map((row) => ({
+  return {limited:result.rows.length>500,registryOnly:true,flags:result.rows.slice(0,500).map((row) => ({
     id: row.id,
     code: row.code,
     businessId: row.business_id,
     businessName: row.business_name,
     enabled: row.enabled,
-    configuration: row.configuration ?? {},
+    configuration: {},configurationRedacted:true,configurationShape:row.configuration_shape,configurationFieldCount:row.configuration_field_count,
     updatedByPlatformUserId: row.updated_by_platform_user_id,
     updatedAt: row.updated_at.toISOString(),
-  }));
+  }))};
 }
 
 function tenantListSql(suffix: string): string {

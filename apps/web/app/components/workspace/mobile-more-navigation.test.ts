@@ -26,7 +26,7 @@ describe("five-item mobile bottom navigation", () => {
     expect(groups.map((group) => group.title)).toEqual(["Sales & stock", "Operations & insights", "Business & account"]);
     const menu = links("OWNER");
     expect(menu.map((item) => item.id)).toEqual([
-      "documents", "pricing", "catalog", "marketplace", "delivery-roster", "inventory", "returns", "purchases", "purchase-orders", "cashbook", "operations", "reports",
+      "documents", "pricing", "catalog", "marketplace", "delivery-roster", "inventory", "returns", "purchases", "purchase-orders", "kitchen", "cashbook", "operations", "business-pulse", "reports",
       "business", "branches", "team", "billing", "devices", "profile", "security", "settings",
     ]);
     expect(menu.find((item) => item.id === "business")?.href).toBe("/settings?section=business");
@@ -37,6 +37,8 @@ describe("five-item mobile bottom navigation", () => {
 
   it("keeps role restrictions in the mobile sheet", () => {
     const cashier = links("CASHIER");
+    for(const role of ["OWNER","ADMIN","MANAGER","ACCOUNTANT"] as const) expect(links(role).some(item=>item.href==="/business-pulse")).toBe(true);
+    for(const role of ["CASHIER","POS_ATTENDANT","SALES","INVENTORY","STAFF","VIEWER"] as const) expect(links(role).some(item=>item.href==="/business-pulse")).toBe(false);
     expect(cashier.some((item) => item.id === "documents" && item.href === "/documents")).toBe(true);
     expect(links("OWNER").some(item=>item.id==="marketplace"&&item.href==="/marketplace")).toBe(true);
     for(const role of ["OWNER","STAFF"] as const) expect(links(role).some(item=>item.id==="delivery-roster"&&item.href==="/marketplace/delivery")).toBe(true);
@@ -71,4 +73,10 @@ describe("settings mobile action layout", () => {
   it("prevents long device identifiers from overflowing the session card", () => {
     expect(css).toContain('.tos-settings__session-main > span { overflow-wrap: anywhere; }');
   });
+});
+
+it("shows appointments only for authorized salon businesses",()=>{
+ for(const role of ["OWNER","ADMIN","MANAGER"] as const)expect(mobileMoreNavigationGroups(role,"SALON_BARBER").flatMap(g=>g.items).some(i=>i.href==="/salon")).toBe(true);
+ for(const role of ["CASHIER","POS_ATTENDANT","STAFF","VIEWER","ACCOUNTANT"] as const)expect(mobileMoreNavigationGroups(role,"SALON_BARBER").flatMap(g=>g.items).some(i=>i.href==="/salon")).toBe(false);
+ expect(mobileMoreNavigationGroups("OWNER","FOOD").flatMap(g=>g.items).some(i=>i.href==="/salon")).toBe(false);
 });

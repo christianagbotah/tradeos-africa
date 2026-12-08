@@ -14,6 +14,8 @@ export interface BusinessActionItem {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  /** Queue ordering only; never changes source severity, task state or permissions. */
+  reviewPriority?: { basis: "RECENT_LOW_USEFULNESS"; reviewed: number; notUseful: number };
 }
 
 export interface BusinessActionListResponse {
@@ -24,10 +26,20 @@ export interface BusinessActionListResponse {
   /** Number newly created by the current explicit Generate request. */
   createdCount?: number;
 }
+export type BusinessReviewOutcome = "USEFUL" | "NOT_USEFUL" | "UNSURE";
+export const BUSINESS_REVIEW_OUTCOMES: readonly BusinessReviewOutcome[] = ["USEFUL","NOT_USEFUL","UNSURE"];
+export function isBusinessReviewOutcome(value:unknown):value is BusinessReviewOutcome {
+ return BUSINESS_REVIEW_OUTCOMES.some(outcome=>outcome===value);
+}
+
 export interface BusinessActionTransition {
+  /** Optional feedback on a reviewed completion, not proof of economic impact. */
+  reviewOutcome?: BusinessReviewOutcome;
   state: BusinessActionState;
   /** Mandatory optimistic concurrency check. */
   expectedState: BusinessActionState;
+  /** Reviewed server revision; newer clients send it to reject reopened stale tasks. */
+  expectedUpdatedAt?: string;
 }
 
 export interface BusinessActionAuditEvent {
@@ -36,6 +48,7 @@ export interface BusinessActionAuditEvent {
   actorUserId: string;
   actorDisplayName: string;
   eventType: "CREATED" | "STATE_CHANGED";
+  reviewOutcome?: BusinessReviewOutcome;
   fromState: BusinessActionState | null;
   toState: BusinessActionState;
   occurredAt: string;

@@ -400,3 +400,172 @@ describe("native delivery order account binding",()=>{
   await expect(client.submitDeliveryOrder("user-1",body)).rejects.toBeInstanceOf(SessionExpiredError);
  });
 });
+
+describe("Native commercial email exact session",()=>{
+ it("pins all calls to the verified staff account and never replays a 401",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(init?.method==="GET")return jsonResponse({deliveries:[],senderReady:true,deliveryConfirmed:false});
+   expect(JSON.parse(String(init?.body))).toMatchObject({recipientConfirmed:true,consentConfirmed:true,pdfSha256:"a".repeat(64)});
+   return jsonResponse({error:"AUTH_REQUIRED"},401);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const session=await client.openCommercialEmailSession("user-1",mePayload.memberships[0]!.businessId,"branch","document");
+  expect((await session.list()).deliveries).toEqual([]);
+  await expect(session.authorize("delivery","buyer@example.test","a".repeat(64))).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(3);
+  expect(await persistence.loadSession()).toEqual(oldSession);
+ });
+ it("rejects another identity before dispatching a request",async()=>{
+  let calls=0;const {client,persistence}=harness((async()=>{calls++;return jsonResponse(mePayload);}) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.openCommercialEmailSession("wrong",mePayload.memberships[0]!.businessId,"branch","document")).rejects.toBeInstanceOf(SessionExpiredError);
+  const session=await client.openCommercialEmailSession("user-1",mePayload.memberships[0]!.businessId,"branch","document");
+  await persistence.saveSession(newSession);
+  await expect(session.cancel("delivery")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(calls).toBe(2);
+ });
+ it("rejects a PDF returned after token rotation",async()=>{
+  const {client,persistence}=harness((async(input)=>{
+   if(String(input).endsWith("/v1/me"))return jsonResponse(mePayload);
+   await persistence.saveSession(newSession);
+   return new Response("%PDF-synthetic",{headers:{"content-type":"application/pdf"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const session=await client.openCommercialEmailSession("user-1",mePayload.memberships[0]!.businessId,"branch","document");
+  await expect(session.preview("delivery")).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
+
+describe("Native business briefing account scope",()=>{
+ it("reads only the pinned account and never replays under a different session",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   seen.push(String(input));expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(String(input).endsWith("/v1/me"))return jsonResponse(mePayload);
+   return jsonResponse({businessId:"business",branchId:"branch",range:"today"});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.getBusinessBriefing("user-1","business","branch","today")).resolves.toMatchObject({range:"today"});
+  await expect(client.getBusinessBriefing("other","business","branch","today")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen.filter(x=>x.includes("/intelligence/briefing"))).toHaveLength(1);
+ });
+});
+
+describe("Native internal task actions",()=>{
+ it("pins account, sends reviewed revision, and does not retry stale actions",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   expect(init?.method).toBe("PATCH");expect(JSON.parse(String(init?.body))).toEqual({state:"DONE",expectedState:"OPEN",expectedUpdatedAt:"2026-11-30T00:00:00Z"});return jsonResponse({error:"BUSINESS_ACTION_STALE"},409);
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  const task={id:"task",businessId:"business",branchId:"branch",state:"OPEN",updatedAt:"2026-11-30T00:00:00Z"} as import("@tradeos/contracts").BusinessActionItem;
+  await expect(client.updateBusinessAction("user-1","business","branch",task,"DONE")).rejects.toBeDefined();
+  expect(seen).toHaveLength(2);
+  expect(()=>client.updateBusinessAction("user-1","other","branch",task,"DONE")).toThrow();
+  expect(seen).toHaveLength(2);
+ });
+});
+
+describe("Native owner automation review",()=>{
+ it("sends versioned configuration and does not replay an uncertain decision",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   if(init?.method==="PUT"){expect(JSON.parse(String(init.body))).toEqual({enabled:true,minSeverity:"HIGH",expectedVersion:2});return jsonResponse({businessId:"b",branchId:"br"});}
+   expect(JSON.parse(String(init?.body))).toEqual({decision:"APPROVE"});return jsonResponse({error:"SESSION_EXPIRED"},401);
+  }) as typeof fetch);await persistence.saveSession(oldSession);
+  await client.saveMerchantAutomation("user-1","b","br",{enabled:true,minSeverity:"HIGH",expectedVersion:2});
+  await expect(client.decideMerchantAutomation("user-1","b","br","run","APPROVE")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(4);
+ });
+});
+
+describe("Native merchant billing account scope",()=>{
+ it("pins the read to the verified account and does not replay under another user",async()=>{
+  const seen:string[]=[];const {client,persistence}=harness((async(input,init)=>{
+   const path=String(input);seen.push(path);expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   if(path.endsWith("/v1/me"))return jsonResponse(mePayload);
+   expect(init?.method).toBe("GET");expect(init?.cache).toBe("no-store");expect(path).toContain("/v1/billing/overview?businessId=business");return jsonResponse({businessId:"business"});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  await expect(client.getMerchantBillingOverview("user-1","business")).resolves.toMatchObject({businessId:"business"});
+  await expect(client.getMerchantBillingOverview("other","business")).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen.filter(p=>p.includes("/v1/billing/overview"))).toHaveLength(1);
+ });
+});
+
+describe("Verified mobile receipt and commercial PDF delivery",()=>{
+ const business="11111111-1111-4111-8111-111111111111",branch="22222222-2222-4222-8222-222222222222",id="33333333-3333-4333-8333-333333333333";
+ const pdf="%PDF-1.4\n"+"x".repeat(120);
+ it("uses the authenticated scoped endpoint without redirects or automatic identity replay",async()=>{
+  let calls=0;
+  const {client,persistence}=harness((async(input,init)=>{
+   calls++;const url=new URL(String(input));
+   expect(url.pathname).toContain("/v1/sales/"+id+"/receipt.pdf");
+   expect(url.searchParams.get("businessId")).toBe(business);expect(url.searchParams.get("branchId")).toBe(branch);
+   expect(url.searchParams.get("paper")).toBe("58mm");expect(init?.redirect).toBe("error");expect(init?.cache).toBe("no-store");
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   return new Response(pdf,{headers:{"content-type":"application/pdf; charset=binary"}});
+  }) as typeof fetch);
+  await persistence.saveSession(oldSession);
+  expect(new TextDecoder().decode(await client.downloadDocumentPdf("receipt",business,branch,id,"58mm"))).toBe(pdf);
+  await expect(client.downloadDocumentPdf("receipt",business,"wrong",id,"A5")).rejects.toThrow(/invalid/i);
+  expect(calls).toBe(1);
+ });
+ it("refuses a changed session, invalid MIME, length and unauthorized response",async()=>{
+  for(const response of [()=>new Response(pdf,{headers:{"content-type":"application/pdf-html"}}),()=>new Response(pdf,{headers:{"content-type":"application/pdf","content-length":"6000001"}}),()=>new Response("%PDF-",{headers:{"content-type":"application/pdf"}}),()=>new Response("Unauthorized",{status:401})]){
+   const {client,persistence}=harness((async()=>response()) as typeof fetch);
+   await persistence.saveSession(oldSession);
+   await expect(client.downloadDocumentPdf("document",business,branch,id,"A5")).rejects.toThrow();
+  }
+  const f=harness((async()=>{await f.persistence.saveSession(newSession);return new Response(pdf,{headers:{"content-type":"application/pdf"}});}) as typeof fetch);
+  await f.persistence.saveSession(oldSession);
+  await expect(f.client.downloadDocumentPdf("document",business,branch,id,"A5")).rejects.toBeInstanceOf(SessionExpiredError);
+ });
+});
+
+it("never retries an old 401 with a replacement account or exposes its successful response",async()=>{
+ for(const status of [200,401]){
+  const seen:string[]=[];
+  const {client,persistence}=harness(async(input,init)=>{
+   seen.push(String(input));
+   expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-old");
+   await persistence.saveSession(newSession);
+   return jsonResponse(status===200?mePayload:{error:"AUTH_REQUIRED"},status);
+  });
+  await persistence.saveSession(oldSession);
+  await expect(client.getMe()).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(1);expect(await persistence.loadSession()).toEqual(newSession);
+ }
+});
+
+describe("Mobile economic synchronization identity",()=>{
+ const actor={userId:"user-1",businessId:"11111111-1111-4111-8111-111111111111",branchId:"22222222-2222-4222-8222-222222222222",role:"OWNER",staffId:"staff-1"};
+ const request={mutations:[{clientId:"mobile-11111111-1111-4111-8111-111111111111",clientMutationId:"original",businessId:actor.businessId,branchId:actor.branchId,mutationType:"SALE_CREATE",occurredAt:"2026-12-01T00:00:00Z",payload:{}}]};
+ it("retains the original ID and never replays an unauthorized write using refreshed tokens",async()=>{
+  const seen:string[]=[];
+  const {client,persistence}=harness(async(url)=>{
+   const path=String(url);seen.push(path);
+   if(path.endsWith("/v1/me"))return jsonResponse({...mePayload,client:{...mePayload.client,deviceKey:request.mutations[0]!.clientId}});
+   if(path.endsWith("/v1/sync"))return jsonResponse({error:"AUTH_REQUIRED"},401);
+   throw Error("Unexpected request");
+  });
+  await persistence.saveSession(oldSession);await persistence.getOrCreateDeviceKey();
+  await expect(client.pushForWorkspace(actor,request)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(seen).toHaveLength(2);expect(seen[1]).toContain("/v1/sync");
+  expect(await persistence.loadSession()).toEqual(oldSession);
+  await expect(client.pushForWorkspace(actor,{mutations:[{...request.mutations[0]!,branchId:"other"}]})).rejects.toThrow(/workspace/i);
+  expect(seen).toHaveLength(2);
+ });
+ it("does not send a transaction when the authenticated device differs",async()=>{
+  let calls=0;
+  const {client,persistence}=harness(async()=>{calls++;return jsonResponse(mePayload);});
+  await persistence.saveSession(oldSession);await persistence.getOrCreateDeviceKey();
+  await expect(client.pushForWorkspace(actor,request)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(calls).toBe(1);
+ });
+});

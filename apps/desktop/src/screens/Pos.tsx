@@ -20,7 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   DesktopCartLine,
   DesktopCustomerRow,
-  DesktopPaymentMethod,
+  DesktopCheckoutMethod,
   DesktopSellableItem,
   ScreenId,
 } from "../lib/types.js";
@@ -41,9 +41,11 @@ import {
 } from "../lib/desktop-runtime.js";
 import type {
   DesktopCatalogResponse,
-  DesktopCustomerListResponse,
   DesktopInventoryResponse,
 } from "../lib/desktop-api-client.js";
+import {canReadDesktopCustomers,verifiedCustomerDirectory} from "../lib/customer-directory.js";
+import {desktopCartStockError,DesktopStockLimitError} from "../lib/desktop-stock-guard.js";
+import {desktopCartPreview,verifiedDesktopQuote} from "../lib/desktop-price-review.js";
 import { fmtMoneyMinor } from "../lib/format.js";
 import { PosBrowser } from "../components/PosBrowser.js";
 import { PosCart } from "../components/PosCart.js";
@@ -73,13 +75,19 @@ export interface PosProps {
 
 export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [items, setItems] = useState<readonly DesktopSellableItem[]>(demoMode ? SAMPLE_SELLABLE_ITEMS : []);
-  const [customers, setCustomers] = useState<readonly DesktopCustomerRow[]>(demoMode ? SAMPLE_CUSTOMERS : []);
+  type PickerCustomer=Pick<DesktopCustomerRow,"id"|"name"|"phone"|"balanceMinor"|"active">;
+  const [customers,setCustomers]=useState<readonly PickerCustomer[]>(demoMode?SAMPLE_CUSTOMERS:[]);
+  const [customerSearch,setCustomerSearch]=useState("");
+  const [customerError,setCustomerError]=useState("");
+  const [customerLoading,setCustomerLoading]=useState(false);
   const [commerceSource, setCommerceSource] = useState<"LIVE" | "CACHE" | "DEMO" | null>(demoMode ? "DEMO" : null);
   const [warning, setWarning] = useState<string | null>(null);
   const [commerceError, setCommerceError] = useState<string | null>(null);
+  const commerceSequence=useRef(0);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [lines, setLines] = useState<DesktopCartLine[]>([]);
+  const cartRef=useRef<DesktopCartLine[]>([]);
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [customerOpen, setCustomerOpen] = useState(false);
@@ -87,37 +95,77 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
   const [toast, setToast] = useState<string | null>(null);
   const [captureOutcome, setCaptureOutcome] = useState<CheckoutCaptureOutcome | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [provider,setProvider]=useState<{key:string;provider:string;enabled:boolean}|null>(null);
+  const providerKey=JSON.stringify([ready?.user.id,ready?.business.id,ready?.branch.id,ready?.membership.role,ready?.business.currencyCode]);
+  useEffect(()=>{
+    let active=true;setProvider(null);
+    if(checkoutOpen&&online&&!demoMode&&runtime?.api.getPosElectronicReadiness&&ready){
+      void runtime.api.getPosElectronicReadiness({userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId},ready.business.currencyCode).then(r=>{if(active)setProvider({key:providerKey,...r});}).catch(()=>{if(active)setProvider(null);});
+    }
+    return()=>{active=false;};
+  },[checkoutOpen,online,demoMode,runtime,providerKey]);
+  const captureLock=useRef(false);
+  const [quoteRevision,setQuoteRevision]=useState(0);
+  const [priceReview,setPriceReview]=useState<{key:string;cart:DesktopCartLine[];totalMinor:number}|null>(null);
+  const [quoteFailure,setQuoteFailure]=useState<string|null>(null);
+  const quoteKey=JSON.stringify([ready?.user.id,ready?.membership.businessId,ready?.branch.id,ready?.membership.role,customerId,online,quoteRevision,lines.map(l=>[l.itemId,l.saleUnitCode,l.quantity,l.displayPriceMinor])]);
+  const activeQuote=priceReview?.key===quoteKey?priceReview:null;
+  const needsQuote=online&&!demoMode;
+  const reviewedCart=needsQuote&&activeQuote?activeQuote.cart:lines;
+  const pricingReady=!desktopCartStockError(reviewedCart,items)&&desktopCartPreview(reviewedCart)!==null&&reviewedCart.length>0&&(!needsQuote||!!activeQuote);
+  useEffect(()=>{
+    if(!checkoutOpen||!needsQuote||!runtime||!ready||captureOutcome!==null)return;
+    let active=true;
+    setQuoteFailure(null);
+    setPriceReview(null);
+    const scope=JSON.stringify([ready.user.id,ready.membership.businessId,ready.branch.id,ready.membership.role]);
+    void runtime.api.getSaleQuote(ready.membership.businessId,ready.branch.id,customerId,lines.map(l=>({itemId:l.itemId,unitCode:l.saleUnitCode,quantity:l.quantity}))).then(raw=>{
+      const current=runtime.getCurrentReadyState();
+      if(!current||JSON.stringify([current.user.id,current.membership.businessId,current.branch.id,current.membership.role])!==scope)throw Error("Business session changed.");
+      const quote=verifiedDesktopQuote(raw,lines,ready.branch.id,customerId);
+      if(!quote)throw Error("Inconsistent pricing response.");
+      if(active)setPriceReview({key:quoteKey,...quote});
+    }).catch(()=>{if(active)setQuoteFailure(quoteKey);});
+    return()=>{active=false;};
+  },[checkoutOpen,needsQuote,runtime,quoteKey,captureOutcome]);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Load commerce (live or cached) when ready. Demo mode skips this.
   useEffect(() => {
     if (demoMode || !runtime || !ready) return;
     let cancelled = false;
+    const request=++commerceSequence.current;
     setCommerceError(null);
     runtime.loadCommerce(online)
       .then((snap: DesktopCommerceSnapshot) => {
-        if (cancelled) return;
+        if (cancelled||request!==commerceSequence.current) return;
         setItems(snap.items);
         setCommerceSource(snap.source);
         setWarning(snap.warning);
       })
       .catch((e: unknown) => {
-        if (cancelled) return;
+        if (cancelled||request!==commerceSequence.current) return;
         setCommerceError(e instanceof Error ? e.message : String(e));
-      });
-    // Also load customers for the picker.
-    runtime.api.getCustomers(ready.membership.businessId)
-      .then((res: DesktopCustomerListResponse) => {
-        if (cancelled) return;
-        setCustomers(res.items);
-      })
-      .catch(() => {
-        // Customer picker is optional; silent failure is OK.
       });
     return () => {
       cancelled = true;
     };
   }, [demoMode, runtime, ready, online]);
+
+  useEffect(()=>{
+    if(demoMode||!customerOpen||!ready||!runtime)return;
+    let active=true;setCustomers([]);setCustomerError("");setCustomerLoading(false);
+    if(!online||!canReadDesktopCustomers(ready.membership.role)){setCustomerError("Connect online with customer-directory access to choose a customer.");return;}
+    setCustomerLoading(true);
+    const actor={userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId};
+    const timer=window.setTimeout(()=>{void runtime.api.getCustomerDirectory(actor,customerSearch).then(raw=>{
+      const current=runtime.getCurrentReadyState();
+      if(!current||current.user.id!==actor.userId||current.business.id!==actor.businessId||current.membership.role!==actor.role||current.membership.staffId!==actor.staffId||!verifiedCustomerDirectory(raw))throw Error("Customer directory unavailable");
+      if(active)setCustomers(raw.customers.filter(c=>c.active));
+    }).catch(()=>{if(active)setCustomerError("Could not verify customers. Change the search or reconnect.");}).finally(()=>{if(active)setCustomerLoading(false);});},250);
+    return()=>{active=false;window.clearTimeout(timer);};
+  },[runtime,ready,customerOpen,customerSearch,online,demoMode]);
+  const [selectedCustomerName,setSelectedCustomerName]=useState<string|null>(null);
 
   const categories = useMemo(() => {
     // Sample/demo categories: derive from SKU prefix until live catalog lands.
@@ -137,26 +185,23 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     toastTimer.current = setTimeout(() => setToast(null), 2600);
   }
 
-  function addToCart(item: DesktopSellableItem) {
-    setLines((prev) => addCartItem(prev, item));
+  function applyCart(next:DesktopCartLine[],check:boolean){
+    if(check){const error=desktopCartStockError(next,items);if(error){flash(error);return;}}
+    cartRef.current=next;setLines(next);
   }
-
+  function addToCart(item: DesktopSellableItem) {
+    applyCart(addCartItem(cartRef.current,item),true);
+  }
   function inc(key: string) {
-    setLines((prev) => prev.map((l) => l.key === key ? { ...l, quantity: l.quantity + 1 } : l));
+    applyCart(cartRef.current.map(l=>l.key===key?{...l,quantity:l.quantity+1}:l),true);
   }
   function dec(key: string) {
-    setLines((prev) =>
-      prev
-        .map((l) => l.key === key ? { ...l, quantity: l.quantity - 1 } : l)
-        .filter((l) => l.quantity > 0),
-    );
+    applyCart(cartRef.current.map(l=>l.key===key?{...l,quantity:l.quantity-1}:l).filter(l=>l.quantity>0),false);
   }
   function removeLine(key: string) {
-    setLines((prev) => removeCartLine(prev, key));
+    applyCart(removeCartLine(cartRef.current,key),false);
   }
-  function clearCart() {
-    setLines([]);
-  }
+  function clearCart() {applyCart([],false);}
 
   function focusSearch() {
     const el = document.getElementById("pos-product-search") as HTMLInputElement | null;
@@ -167,16 +212,19 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     setCustomerOpen(true);
   }
   function openCheckout() {
+    if(checkoutOpen||captureLock.current)return;
     if (lines.length === 0) {
       flash("Add items to the cart before charging.");
       return;
     }
+    const stockError=desktopCartStockError(cartRef.current,items);if(stockError){flash(stockError);return;}
     setCaptureOutcome(null);
+    setPriceReview(null);setQuoteFailure(null);setQuoteRevision(n=>n+1);
     setCheckoutOpen(true);
   }
   function closeTop() {
     if (checkoutOpen) {
-      setCheckoutOpen(false);
+      handleCheckoutClose();
       return;
     }
     if (customerOpen) {
@@ -218,31 +266,54 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [checkoutOpen, customerOpen, helpOpen, query, lines.length],
+    [checkoutOpen, customerOpen, helpOpen, query, lines.length,captureOutcome,items],
   );
   useKeyboardShortcuts(shortcutMap, { enabled: true });
 
-  async function handleCapture(method: DesktopPaymentMethod) {
+  async function refreshStockAfterCapture(){
+    if(!runtime||!ready||!online||demoMode)return;
+    const request=++commerceSequence.current;
+    const expected=JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]);
+    const current=()=>{const r=runtime.getCurrentReadyState();return request===commerceSequence.current&&!!r&&JSON.stringify([r.user.id,r.business.id,r.branch.id,r.membership.role,r.membership.staffId])===expected;};
+    try{
+      const snap=await runtime.loadCommerce(true);
+      if(current()){setItems(snap.items);setCommerceSource(snap.source);setWarning(snap.warning);setCommerceError(null);}
+    }catch{if(current())setWarning("Current stock could not be refreshed. Review branch inventory before collecting another payment.");}
+  }
+
+  async function handleCapture(method: DesktopCheckoutMethod) {
+    if(captureLock.current||captureOutcome!==null||!checkoutOpen)return;
+    if(!pricingReady||(method==="ELECTRONIC"&&(!online||provider?.key!==providerKey||!provider.enabled)))return;
     if (demoMode) {
       // Demo mode: fake the sale with a random receipt no.
       const no = `RCP-DEMO-${String(Math.floor(Math.random() * 90000) + 10000)}`;
-      setCaptureOutcome({ kind: "SYNCED", receiptNo: no });
+      setCaptureOutcome({ kind: "DEMO", receiptNo: no });
       if (method === "CASH") {
         // No cash drawer in demo mode.
       }
       return;
     }
     if (!runtime || !ready) return;
+    captureLock.current=true;
     setCapturing(true);
     try {
       const result: DesktopSaleCaptureResult = await runtime.captureSale({
-        cart: lines,
+        cart: reviewedCart,
         paymentMethod: method,
         ...(customerId ? { customerId } : {}),
         online,
       });
-      if (result.outcome === "SYNCED") {
-        setCaptureOutcome({ kind: "SYNCED", receiptNo: `RCP-${result.clientMutationId.slice(0, 8).toUpperCase()}` });
+      if(result.outcome==="SYNCED"&&result.pendingElectronicSale){
+        const original=result.pendingElectronicSale;
+        setCaptureOutcome({kind:"AWAITING_PAYMENT",...original,checkoutUrl:null});
+        const current=()=>{const now=runtime.getCurrentReadyState();return !!now&&JSON.stringify([now.user.id,now.business.id,now.branch.id,now.membership.role,now.business.currencyCode])===providerKey;};
+        try{
+          if(!current()||!runtime.api.preparePosElectronicCheckout)throw Error("Workspace changed.");
+          const url=await runtime.api.preparePosElectronicCheckout({userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId},ready.branch.id,original.saleId,original.totalMinor,crypto.randomUUID());
+          if(current())setCaptureOutcome({kind:"AWAITING_PAYMENT",...original,checkoutUrl:url});
+        }catch{/* The original pending sale stays available for review. */}
+      } else if (result.outcome === "SYNCED"&&result.completedSale) {
+        setCaptureOutcome({kind:"SYNCED",saleId:result.completedSale.saleId,totalMinor:result.completedSale.totalMinor});
       } else if (result.outcome === "PENDING") {
         setCaptureOutcome({ kind: "PENDING" });
       } else {
@@ -253,24 +324,28 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
         });
       }
     } catch (e) {
-      flash(e instanceof Error ? e.message : String(e));
+      if(e instanceof DesktopStockLimitError){flash(e.message+(method==="MOMO"?" If funds already arrived, reconcile the original transfer before collecting again.":""));setCheckoutOpen(false);return;}
+      setCaptureOutcome({kind:"NEEDS_REVIEW",errorCode:"CAPTURE_UNCONFIRMED",errorMessage:"Sale outcome is unconfirmed. Check sales history and local queue before recording another sale."});
     } finally {
+      await refreshStockAfterCapture();
+      captureLock.current=false;
       setCapturing(false);
     }
   }
 
   async function handleRetry() {
     if (!runtime) return;
-    setCaptureOutcome(null);
+    if(captureLock.current)return;
     try {
       await runtime.flush(online);
-      // Re-capture is not automatic — the user can press Charge again.
+      flash("Synchronization checked. Review sale history and the sync panel; do not re-charge this order.");
     } catch (e) {
       flash(e instanceof Error ? e.message : String(e));
     }
   }
 
   function handleCheckoutClose() {
+    if(captureLock.current)return;
     setCheckoutOpen(false);
     // If the dialog closed from the success/pending/needs-review panel,
     // start a fresh sale.
@@ -281,9 +356,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
     }
   }
 
-  const customerName = customerId
-    ? customers.find((c) => c.id === customerId)?.name ?? "Walk-in"
-    : "Walk-in";
+  const customerName=customerId?selectedCustomerName??"Selected customer":"Walk-in";
   const pendingSale = ready?.queue.pending !== 0 && ready?.queue.pending !== undefined;
 
   if (!demoMode && (!ready || !runtime)) {
@@ -363,6 +436,7 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
             categories={categories}
             onAdd={addToCart}
             isSample={demoMode}
+            currencyCode={ready?.business.currencyCode??"GHS"}
           />
         </div>
         <div className="dsk-pos__right">
@@ -377,18 +451,35 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
             onCharge={openCheckout}
             taxRate={TAX_RATE}
             pendingSale={pendingSale || false}
+            currencyCode={ready?.business.currencyCode??"GHS"}
           />
         </div>
       </div>
 
       <CheckoutDialog
         open={checkoutOpen}
-        lines={lines}
+        lines={reviewedCart}
         customerName={customerName}
         cashier={ready?.user.displayName ?? "Operator"}
         taxRate={TAX_RATE}
         pendingSale={pendingSale || false}
         captureOutcome={captureOutcome}
+        busy={capturing}
+        pricingReady={pricingReady}
+        electronicReady={online&&provider?.key===providerKey&&provider.enabled}
+        electronicProvider={provider?.key===providerKey?provider.provider:undefined}
+        pricingMessage={needsQuote?(activeQuote?"Current server quote · revalidated when recorded":quoteFailure===quoteKey?"Current prices could not be verified. Refresh before collecting payment.":"Verifying current prices…"):"Cached prices · changes require review at synchronization"}
+        reviewKey={quoteKey+":"+(activeQuote?.totalMinor??"pending")}
+        onRefreshPrices={needsQuote&&quoteFailure===quoteKey?()=>setQuoteRevision(n=>n+1):undefined}
+        currencyCode={ready?.business.currencyCode??"GHS"}
+        receiptScope={ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]):""}
+        downloadReceipt={online&&runtime&&ready&&!demoMode?async(saleId,paper)=>{
+          const scope=JSON.stringify([ready.user.id,ready.business.id,ready.branch.id]);
+          const bytes=await runtime.api.downloadReceiptPdf(ready.business.id,ready.branch.id,saleId,paper);
+          const current=runtime.getCurrentReadyState();
+          if(!current||JSON.stringify([current.user.id,current.business.id,current.branch.id])!==scope)throw new Error("Business session changed during receipt delivery.");
+          return bytes;
+        }:undefined}
         onClose={handleCheckoutClose}
         onCapture={(method) => void handleCapture(method)}
         onRetry={() => void handleRetry()}
@@ -397,14 +488,20 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
       {customerOpen ? (
         <CustomerPickerDialog
           customers={customers}
+          currencyCode={ready?.business.currencyCode??"GHS"}
+          remote={!demoMode}
+          query={customerSearch}
+          onQuery={setCustomerSearch}
+          loading={customerLoading}
+          error={customerError}
           selectedId={customerId}
           onPick={(c) => {
-            setCustomerId(c.id);
+            setCustomerId(c.id);setSelectedCustomerName(c.name);
             setCustomerOpen(false);
             flash(`Customer: ${c.name}`);
           }}
           onClear={() => {
-            setCustomerId(null);
+            setCustomerId(null);setSelectedCustomerName(null);
             setCustomerOpen(false);
           }}
           onClose={() => setCustomerOpen(false)}
@@ -464,20 +561,21 @@ export function Pos({ runtime, ready, online, demoMode, onSignIn }: PosProps) {
 
 /* --- Inline customer picker ------------------------------------------- */
 function CustomerPickerDialog({
-  customers,
+  customers,currencyCode,remote,query,onQuery,loading,error,
   selectedId,
   onPick,
   onClear,
   onClose,
 }: {
-  customers: readonly DesktopCustomerRow[];
+  customers: readonly Pick<DesktopCustomerRow,"id"|"name"|"phone"|"balanceMinor"|"active">[];
+  currencyCode:string;remote:boolean;query:string;onQuery:(q:string)=>void;loading:boolean;error:string;
   selectedId: string | null;
-  onPick: (c: DesktopCustomerRow) => void;
+  onPick: (c: Pick<DesktopCustomerRow,"id"|"name"|"phone"|"balanceMinor"|"active">) => void;
   onClear: () => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
-  const filtered = customers.filter(
+  const filtered = remote?customers:customers.filter(
     (c) =>
       !q ||
       c.name.toLowerCase().includes(q.toLowerCase()) ||
@@ -515,12 +613,14 @@ function CustomerPickerDialog({
               type="search"
               className="dsk-cmdbar__search-input"
               placeholder="Search by name or phone\u2026"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
+              value={remote?query:q}
+              maxLength={160}
+              onChange={(e) => remote?onQuery(e.target.value):setQ(e.target.value)}
               autoFocus
               aria-label="Search customers"
             />
           </div>
+          {error?<p role="alert">{error}</p>:loading?<p role="status">Searching customers…</p>:remote?<p className="dsk-text-muted">Active customers only · up to 200 server matches.</p>:null}
           <div className="dsk-table__wrap" style={{ maxHeight: "320px" }}>
             <table className="dsk-table">
               <thead>
@@ -548,7 +648,7 @@ function CustomerPickerDialog({
                     <td className="dsk-table__cell-mono">{c.phone ?? "—"}</td>
                     <td data-num>
                       <span className={c.balanceMinor > 0 ? "dsk-text-neg" : "dsk-text-muted"}>
-                        {fmtMoneyMinor(c.balanceMinor)}
+                        {fmtMoneyMinor(c.balanceMinor,currencyCode)}
                       </span>
                     </td>
                   </tr>

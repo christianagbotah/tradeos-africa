@@ -3,6 +3,17 @@ import { registerMerchantBillingRoutes } from "./merchant-billing/routes.js";
 import { registerCashForecastRoutes } from "./cash-forecast.js";
 import { registerReportRoutes } from "./reports.js";
 import { registerOperationsRoutes } from "./operations.js";
+import { registerInventoryRecoveryRoutes } from "./operations/inventory-recoveries.js";
+import { registerSalonTipRoutes } from "./operations/salon-tips.js";
+import { registerSalonSettlementRoutes } from "./operations/salon-commission-settlements.js";
+import { registerCustomerReservationRoutes } from "./operations/customer-stock-reservations.js";
+import { registerReturnableContainerRoutes } from "./operations/returnable-containers.js";
+import { registerBarTabRoutes } from "./operations/bar-tabs.js";
+import { registerParkingRoutes } from "./operations/parking.js";
+import { registerCustomerAdvanceRoutes } from "./operations/customer-advances.js";
+import { registerSalonCommissionRoutes } from "./operations/salon-commission.js";
+import { registerSalonBookingRoutes } from "./operations/salon-bookings.js";
+import { registerKitchenTicketRoutes } from "./operations/kitchen-tickets.js";
 import { registerShiftSalePolicyRoutes } from "./operations/shift-sale-policy-routes.js";
 import { registerTreasuryRoutes } from "./treasury.js";
 import { registerCashbookRoutes } from "./cashbook.js";
@@ -39,6 +50,7 @@ import { registerRefundOriginalOrderRoutes } from "./refund-original-order-obser
 import { registerRefundProviderEvidenceRoutes } from "./refund-provider-evidence.js";
 import { registerRefundEvidenceExportRoutes } from "./refund-evidence-export.js";
 import { registerCommercialDocumentRoutes } from "./commercial-documents.js";
+import { registerCommercialEmailRoutes } from "./commercial-document-email.js";
 import { registerPurchaseOrderRoutes } from "./purchase-orders.js";
 import { registerSupplierDocumentDeliveryRoutes } from "./supplier-document-delivery.js";
 import { registerSupplierInvoiceMatchRoutes } from "./supplier-invoice-matches.js";
@@ -47,6 +59,7 @@ import { registerPaymentProviderRoutes } from "./payment-providers/routes.js";
 import { registerSmsProviderRoutes } from "./messaging/routes.js";
 import { registerPricingRoutes } from "./commerce/pricing-routes.js";
 import { registerStaffRoutes } from "./staff/routes.js";
+import {registerSyncReviewRoutes} from "./sync-review.js";
 import { ingestSyncBatch, SyncRequestError } from "./sync.js";
 
 const SALE_ROLES: readonly BusinessRole[] = ["OWNER", "ADMIN", "MANAGER", "CASHIER", "POS_ATTENDANT", "SALES", "STAFF"];
@@ -64,6 +77,10 @@ const MASTER_DATA_MUTATIONS = new Set(["CUSTOMER_CREATE", "CUSTOMER_UPDATE", "SU
 
 export function buildApp(pool: DatabasePool) {
   const app = Fastify({ logger: true });
+  app.addHook("onSend",async(request,reply,payload)=>{
+    if(request.url.split("?")[0]?.startsWith("/api/admin/")&&!String(reply.getHeader("Cache-Control")??"").split(",").some(v=>v.trim().toLowerCase()==="no-store"))reply.header("Cache-Control","private, no-store");
+    return payload;
+  });
 
   app.get("/health", async () => {
     const result = await pool.query<{ now: Date }>("SELECT now() AS now");
@@ -96,6 +113,7 @@ export function buildApp(pool: DatabasePool) {
   registerRefundProviderEvidenceRoutes(app, pool);
   registerRefundEvidenceExportRoutes(app, pool);
   registerCommercialDocumentRoutes(app, pool);
+  registerCommercialEmailRoutes(app, pool);
   registerPurchaseOrderRoutes(app, pool);
   registerSupplierDocumentDeliveryRoutes(app, pool);
   registerSupplierInvoiceMatchRoutes(app, pool);
@@ -107,6 +125,17 @@ export function buildApp(pool: DatabasePool) {
   registerSupplierInventoryRoutes(app, pool);
   registerCashbookRoutes(app, pool);
   registerOperationsRoutes(app,pool);
+  registerKitchenTicketRoutes(app,pool);
+  registerSalonBookingRoutes(app,pool);
+  registerSalonCommissionRoutes(app,pool);
+  registerCustomerAdvanceRoutes(app,pool);
+  registerParkingRoutes(app,pool);
+  registerBarTabRoutes(app,pool);
+  registerReturnableContainerRoutes(app,pool);
+  registerCustomerReservationRoutes(app,pool);
+  registerSalonSettlementRoutes(app,pool);
+  registerSalonTipRoutes(app,pool);
+  registerInventoryRecoveryRoutes(app,pool);
   registerShiftSalePolicyRoutes(app,pool);
   registerTreasuryRoutes(app,pool);
   registerReportRoutes(app,pool);
@@ -114,6 +143,7 @@ export function buildApp(pool: DatabasePool) {
   registerBusinessIntelligenceRoutes(app, pool);
   registerMerchantBillingRoutes(app, pool);
 
+  registerSyncReviewRoutes(app,pool);
   app.post<{ Body: SyncPushRequest }>("/v1/sync", async (request, reply) => {
     try {
       const auth = await authenticateAccessToken(pool, request.headers.authorization);

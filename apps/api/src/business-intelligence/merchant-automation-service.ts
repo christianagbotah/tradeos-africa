@@ -1,6 +1,6 @@
 import type {
   MerchantAlertThreshold, MerchantAutomationConfigUpdate, MerchantAutomationPolicy,
-  MerchantAutomationRun, MerchantAutomationView,
+  MerchantAutomationRun, MerchantAutomationView, MerchantAutomationEffectiveness,
 } from "@tradeos/contracts";
 import type { DatabasePool } from "../db.js";
 import { withTransaction } from "../db.js";
@@ -54,11 +54,23 @@ function mapRun(row: RunRow): MerchantAutomationRun {
   };
 }
 function policyCode(branchId: string): string { return CODE_PREFIX + branchId; }
+// Revalidate the actor under transaction locks before changing policy or decisions.
+// A revoked owner cannot authorize a proposal using a prior route-level check.
+async function lockActiveOwner(client:import("../db.js").DatabaseClient,businessId:string,branchId:string,userId:string){
+  const active=await client.query(`SELECT 1 FROM business_memberships m
+    JOIN businesses b ON b.id=m.business_id AND b.status='ACTIVE'
+    JOIN branches br ON br.business_id=b.id AND br.id=$2 AND br.is_active
+    WHERE m.business_id=$1 AND m.user_id=$3 AND m.status='ACTIVE' AND m.role='OWNER'
+    FOR SHARE OF m,b,br`,[businessId,branchId,userId]);
+  if(active.rowCount!==1)throw new MerchantAutomationError("Active owner and branch required.",403,"MERCHANT_OWNER_REQUIRED");
+}
 
 export async function readMerchantAutomation(
   pool: DatabasePool, businessId: string, branchId: string,
 ): Promise<MerchantAutomationView> {
-  const found = await pool.query<PolicyRow>(
+ return withTransaction(pool,async tx=>{
+  await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  const found = await tx.query<PolicyRow>(
     "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
     "WHERE business_id=$1 AND branch_id=$2 AND code=$3 AND execution_class=2 AND action_type='CREATE_ACTION_ITEM'",
     [businessId, branchId, policyCode(branchId)],
@@ -66,7 +78,7 @@ export async function readMerchantAutomation(
   const policy = found.rows[0];
   const runs: RunRow[] = [];
   if (policy) {
-    const result = await pool.query<RunRow>(
+    const result = await tx.query<RunRow>(
       "SELECT id,policy_version,state,structured_input,output_summary,created_at,approved_at,rejected_at " +
       "FROM business_automation_runs " +
       "WHERE business_id=$1 AND branch_id=$2 AND policy_id=$3 " +
@@ -75,13 +87,69 @@ export async function readMerchantAutomation(
     );
     runs.push(...result.rows);
   }
+  const bounds=(await tx.query<{window_start:string;window_end:string}>(`SELECT
+     (transaction_timestamp()-interval '720 hours')::text AS window_start,
+     transaction_timestamp()::text AS window_end`)).rows[0]!;
+  const generatedAt=new Date(bounds.window_end);
+  const windowStart=new Date(bounds.window_start);
+  // The policy/run/task join requires exact tenant and branch and verified
+  // owner approval. Manual tasks never count as automation outcomes.
+  const counts=(await tx.query<{
+    proposals:number;approved:number;rejected:number;pending:number;canceled:number;other:number;
+    created:number;done:number;open:number;snoozed:number;task_canceled:number;manual:number;median_hours:number|string|null;useful:number;not_useful:number;unsure:number;
+  }>(`WITH cohort AS (
+    SELECT id,state,approved_at,approved_by_user_id FROM business_automation_runs
+    WHERE business_id=$1 AND branch_id=$2 AND policy_id=$3::uuid
+      AND created_at >= $4 AND created_at <= $5
+  ), tasks AS (
+    SELECT t.state,t.created_at,t.completed_at,
+      CASE WHEN t.state='DONE' THEN (
+        SELECT CASE WHEN count(*)=1 THEN min(e.evidence->>'reviewOutcome') END
+        FROM business_action_events e WHERE e.business_id=t.business_id AND e.action_id=t.id
+          AND e.event_type='STATE_CHANGED' AND e.to_state='DONE' AND e.occurred_at=t.completed_at
+      ) END AS review_outcome
+    FROM business_action_items t JOIN cohort c ON c.id=t.source_automation_run_id
+    WHERE t.business_id=$1 AND t.branch_id=$2
+      AND c.state='SUCCEEDED' AND c.approved_at IS NOT NULL AND c.approved_by_user_id IS NOT NULL
+      AND t.created_at >= c.approved_at - interval '1 millisecond' AND t.created_at <= $5
+  ), proposal_counts AS (
+    SELECT count(*)::int AS proposals,
+      count(*) FILTER(WHERE state='SUCCEEDED' AND approved_at IS NOT NULL AND approved_by_user_id IS NOT NULL)::int AS approved,
+      count(*) FILTER(WHERE state='REJECTED')::int AS rejected,
+      count(*) FILTER(WHERE state='WAITING_APPROVAL')::int AS pending,
+      count(*) FILTER(WHERE state='CANCELED')::int AS canceled
+    FROM cohort
+  )
+  SELECT pc.*, (pc.proposals-pc.approved-pc.rejected-pc.pending-pc.canceled)::int AS other,
+    (SELECT count(*)::int FROM tasks) AS created,
+    (SELECT count(*)::int FROM tasks WHERE state='DONE') AS done,
+    (SELECT count(*)::int FROM tasks WHERE review_outcome='USEFUL') AS useful,
+    (SELECT count(*)::int FROM tasks WHERE review_outcome='NOT_USEFUL') AS not_useful,
+    (SELECT count(*)::int FROM tasks WHERE review_outcome='UNSURE') AS unsure,
+    (SELECT count(*)::int FROM tasks WHERE state='OPEN') AS open,
+    (SELECT count(*)::int FROM tasks WHERE state='SNOOZED') AS snoozed,
+    (SELECT count(*)::int FROM tasks WHERE state='CANCELED') AS task_canceled,
+    (SELECT count(*)::int FROM business_action_items WHERE business_id=$1 AND branch_id=$2 AND source_automation_run_id IS NULL AND created_at >= $4 AND created_at <= $5) AS manual,
+    (SELECT percentile_cont(0.5) WITHIN GROUP(ORDER BY EXTRACT(EPOCH FROM (completed_at-created_at))/3600.0)
+     FROM tasks WHERE state='DONE' AND completed_at>=created_at AND completed_at<=$5) AS median_hours
+  FROM proposal_counts pc`,[businessId,branchId,policy?.id??null,bounds.window_start,bounds.window_end])).rows[0]!;
+  const effectiveness:MerchantAutomationEffectiveness={
+    windowDays:30,windowStart:windowStart.toISOString(),windowEnd:generatedAt.toISOString(),
+    proposals:counts.proposals,approved:counts.approved,rejected:counts.rejected,pending:counts.pending,canceled:counts.canceled,other:counts.other,
+    automatedTasksCreated:counts.created,automatedTasksCompleted:counts.done,automatedTasksOpen:counts.open,
+    automatedTasksSnoozed:counts.snoozed,automatedTasksCanceled:counts.task_canceled,manualTasksCreated:counts.manual,
+    completionRate:counts.created?counts.done/counts.created:null,
+    reviewFeedback:{useful:counts.useful,notUseful:counts.not_useful,unsure:counts.unsure,unrated:counts.done-counts.useful-counts.not_useful-counts.unsure},
+    medianCompletionHours:counts.median_hours===null?null:Number(counts.median_hours),
+  };
   return {
     businessId, branchId, policy: policy ? mapPolicy(policy) : null,
     pending: runs.filter((row) => row.state === "WAITING_APPROVAL" &&
       row.policy_version === policy?.policy_version).slice(0, 50).map(mapRun),
     recent: runs.filter((row) => row.state !== "WAITING_APPROVAL").slice(0, 25).map(mapRun),
-    generatedAt: new Date().toISOString(),
+    generatedAt: generatedAt.toISOString(),effectiveness,
   };
+ });
 }
 
 /** Owner-only configuration; default disabled and always approval required. */
@@ -95,12 +163,7 @@ export async function configureMerchantAutomation(
     throw new MerchantAutomationError("Enabled, supported minimum severity and expected version are required.");
   }
   await withTransaction(pool, async (client) => {
-    const scope = await client.query(
-      "SELECT 1 FROM branches br JOIN businesses b ON b.id=br.business_id " +
-      "WHERE b.id=$1 AND br.id=$2 AND b.status='ACTIVE' AND br.is_active=true",
-      [businessId, branchId],
-    );
-    if (!scope.rows[0]) throw new MerchantAutomationError("Business branch is unavailable.", 404, "MERCHANT_BRANCH_NOT_FOUND");
+    await lockActiveOwner(client,businessId,branchId,actorUserId);
     const old = await client.query<PolicyRow>(
       "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
       "WHERE business_id=$1 AND code=$2 FOR UPDATE",
@@ -217,26 +280,26 @@ export async function decideMerchantAutomationRun(
     throw new MerchantAutomationError("Decision must be APPROVE or REJECT.");
   }
   const row = await withTransaction(pool, async (client) => {
+    await lockActiveOwner(client,input.businessId,input.branchId,input.actorUserId);
+    // Match configuration's lock order: policy first, then run. Lock the
+    // canonical policy, not an arbitrary policy supplied by a client.
+    const locked = await client.query<PolicyRow>(
+      "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
+      "WHERE business_id=$1 AND branch_id=$2 AND code=$3 AND execution_class=2 AND approval_role='OWNER' AND action_type='CREATE_ACTION_ITEM' FOR SHARE",
+      [input.businessId,input.branchId,policyCode(input.branchId)],
+    );
+    const policy=locked.rows[0];
+    if(!policy)throw new MerchantAutomationError("Proposal not found.",404,"MERCHANT_RUN_NOT_FOUND");
     const res = await client.query<RunRow & { policy_id: string; business_id: string; branch_id: string }>(
       "SELECT id,policy_version,state,structured_input,output_summary,created_at,approved_at,rejected_at," +
       "policy_id,business_id,branch_id FROM business_automation_runs " +
-      "WHERE id=$1 AND business_id=$2 AND branch_id=$3 FOR UPDATE",
-      [input.runId, input.businessId, input.branchId],
+      "WHERE id=$1 AND business_id=$2 AND branch_id=$3 AND policy_id=$4 FOR UPDATE",
+      [input.runId,input.businessId,input.branchId,policy.id],
     );
-    const run = res.rows[0];
-    if (!run) throw new MerchantAutomationError("Proposal not found.", 404, "MERCHANT_RUN_NOT_FOUND");
-    if (run.state !== "WAITING_APPROVAL") {
-      throw new MerchantAutomationError("This proposal is no longer awaiting approval.", 409, "MERCHANT_RUN_STALE");
-    }
-    const locked = await client.query<PolicyRow>(
-      "SELECT " + POLICY_SELECT + " FROM business_automation_policies " +
-      "WHERE id=$1 AND business_id=$2 AND branch_id=$3 FOR SHARE",
-      [run.policy_id, input.businessId, input.branchId],
-    );
-    const policy = locked.rows[0];
-    if (!policy || !policy.enabled || policy.policy_version !== run.policy_version) {
-      throw new MerchantAutomationError("The approval policy has changed.", 409, "MERCHANT_POLICY_STALE");
-    }
+    const run=res.rows[0];
+    if(!run)throw new MerchantAutomationError("Proposal not found.",404,"MERCHANT_RUN_NOT_FOUND");
+    if(run.state!=="WAITING_APPROVAL")throw new MerchantAutomationError("This proposal is no longer awaiting approval.",409,"MERCHANT_RUN_STALE");
+    if(!policy.enabled||policy.policy_version!==run.policy_version)throw new MerchantAutomationError("The approval policy has changed.",409,"MERCHANT_POLICY_STALE");
     let taskCreated = false;
     if (input.decision === "APPROVE") {
       const alertId = run.structured_input?.sourceAttentionId;
@@ -250,6 +313,9 @@ export async function decideMerchantAutomationRun(
       const threshold = isThreshold(policy.conditions?.minSeverity) ? policy.conditions.minSeverity : "HIGH";
       if (!source || (alertRank[source.severity] ?? -1) < RANK[threshold]) {
         throw new MerchantAutomationError("The alert has resolved or no longer meets the policy.", 409, "MERCHANT_SOURCE_STALE");
+      }
+      if(source.title!==run.structured_input.title||source.summary!==run.structured_input.summary||source.severity!==run.structured_input.severity){
+        throw new MerchantAutomationError("Alert details changed. Reject the outdated proposal and review current alerts.",409,"MERCHANT_SOURCE_CHANGED");
       }
       const inserted = await client.query<{ id: string }>(
         "INSERT INTO business_action_items(" +

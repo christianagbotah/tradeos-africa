@@ -1,0 +1,41 @@
+import {test} from "vitest";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {salonLocalDate,salonNextDate,salonLocalInstant,salonDayRange,salonDraft,salonRecoveryKey,decodeSalonRecovery,saveSalonRecovery,clearSalonRecovery,confirmSalonResponse,type SalonActor,type SalonRequest} from "./salon-workspace-model";
+const actor:SalonActor={businessId:randomUUID(),branchId:randomUUID(),staffId:randomUUID(),clientId:randomUUID(),role:"OWNER"};
+const draft=salonDraft({bookingId:randomUUID(),staffId:actor.staffId,chairCode:" chair-1 ",serviceLabel:" Haircut ",date:"2026-12-07",start:"09:00",duration:30,zone:"Africa/Accra"});
+test("branch wall-clock dates do not depend on device timezone",()=>{
+ assert.equal(draft.startsAt,"2026-12-07T09:00:00.000Z");
+ assert.equal(draft.endsAt,"2026-12-07T09:30:00.000Z");
+ assert.equal(draft.chairCode,"CHAIR-1");
+ assert.equal(salonLocalInstant("2026-12-07","09:00","Africa/Nairobi"),"2026-12-07T06:00:00.000Z");
+ assert.equal(salonLocalDate("Africa/Nairobi",Date.parse("2026-12-06T22:00:00Z")),"2026-12-07");
+ assert.equal(salonNextDate("2026-12-31",1),"2027-01-01");
+ assert.throws(()=>salonNextDate("2026-02-30",0));
+ assert.throws(()=>salonLocalInstant("2026-03-08","02:30","America/New_York"));
+ assert.throws(()=>salonLocalInstant("2026-11-01","01:30","America/New_York"));
+ const range=salonDayRange("2026-03-08","America/New_York");
+ assert.equal(Date.parse(range.to)-Date.parse(range.from),23*3600000);
+});
+test("tab recovery retains exact scoped request and refuses overwrite",()=>{
+ const key=salonRecoveryKey("account",actor),r:SalonRequest={method:"POST",body:draft};
+ const data=new Map<string,string>(),storage={getItem:(k:string)=>data.get(k)??null,setItem:(k:string,v:string)=>{data.set(k,v);},removeItem:(k:string)=>{data.delete(k);}};
+ saveSalonRecovery(storage,key,r);
+ assert.deepEqual(decodeSalonRecovery(storage.getItem(key),key),r);
+ assert.throws(()=>decodeSalonRecovery(storage.getItem(key),salonRecoveryKey("other",actor)));
+ assert.throws(()=>saveSalonRecovery(storage,key,{...r,body:{...draft,bookingId:randomUUID()}}));
+ assert.throws(()=>decodeSalonRecovery(JSON.stringify({key,request:{...r,body:{...draft,unknownField:"not allowed"}}}),key));
+ clearSalonRecovery(storage,key,r);assert.equal(storage.getItem(key),null);
+});
+test("confirm exact appointment, scope, actor and replayed transition identity",()=>{
+ const request:SalonRequest={method:"POST",body:draft};
+ const b={...draft,businessId:actor.businessId,branchId:actor.branchId,createdByStaffId:actor.staffId,state:"BOOKED",revision:0,events:[]};
+ assert.equal(confirmSalonResponse(request,{booking:b,replayed:false},actor).booking.bookingId,draft.bookingId);
+ assert.throws(()=>confirmSalonResponse(request,{booking:{...b,branchId:randomUUID()},replayed:false},actor));
+ assert.throws(()=>confirmSalonResponse(request,{booking:{...b,chairCode:"CHAIR-2"},replayed:false},actor));
+ const p:SalonRequest={method:"PATCH",bookingId:b.bookingId,body:{commandId:randomUUID(),expectedRevision:0,action:"START"}};
+ const event={...p.body,revision:1,actorStaffId:actor.staffId,reason:null,state:"IN_SERVICE"};
+ const advanced={...b,state:"IN_SERVICE",revision:1,events:[event]};
+ assert.equal(confirmSalonResponse(p,{booking:advanced,event,replayed:true},actor).replayed,true);
+ assert.throws(()=>confirmSalonResponse(p,{booking:advanced,event:{...event,actorStaffId:randomUUID()},replayed:true},actor));
+});

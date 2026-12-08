@@ -69,6 +69,39 @@ describe("platform admin authentication", () => {
     expect(afterLogout.statusCode).toBe(401);
   });
 
+  it("rejects a stale browser context for another cookie or role without changing the new session",async()=>{
+    const id=await seedAdmin("scope@tradeos.test");
+    await seedAdmin("other-scope@tradeos.test");
+    const first=await adminLogin("scope@tradeos.test");
+    const second=await adminLogin("other-scope@tradeos.test");
+    expect(first.statusCode,first.body).toBe(200);
+    expect(second.statusCode,second.body).toBe(200);
+    const a=first.json().session.contextId,b=second.json().session.contextId;
+    expect(a).toMatch(/^[0-9a-f-]+:SUPER_ADMIN$/);
+    expect(a).not.toBe(b);
+    const ca=adminCookie(first.headers),cb=adminCookie(second.headers);
+    const scoped=(cookie:string,context:string)=>({...cookieHeader(cookie),"x-tradeos-admin-context":context});
+    for(const url of ["/api/admin/session/me","/api/admin/billing/invoices","/api/admin/tenants","/api/admin/metrics"]){
+      const stale=await app.inject({method:"GET",url,headers:scoped(cb,a)});
+      expect(stale.statusCode,stale.body).toBe(401);
+      expect(stale.json().error).toBe("ADMIN_CONTEXT_CHANGED");
+      expect(stale.headers["cache-control"]).toContain("no-store");
+    }
+    const logout=await app.inject({method:"POST",url:"/api/admin/session/logout",headers:scoped(cb,a)});
+    expect(logout.statusCode).toBe(401);
+    expect(logout.headers["set-cookie"]).toBeUndefined();
+    const valid=await app.inject({method:"GET",url:"/api/admin/session/me",headers:scoped(cb,b)});
+    expect(valid.statusCode,valid.body).toBe(200);
+    expect(valid.json().session.contextId).toBe(b);
+    await pool.query("UPDATE platform_users SET role='SUPPORT' WHERE id=$1",[id]);
+    const changed=await app.inject({method:"GET",url:"/api/admin/session/me",headers:scoped(ca,a)});
+    expect(changed.statusCode,changed.body).toBe(401);
+    expect(changed.json().error).toBe("ADMIN_CONTEXT_CHANGED");
+    const legacy=await app.inject({method:"GET",url:"/api/admin/session/me",headers:cookieHeader(ca)});
+    expect(legacy.statusCode,legacy.body).toBe(200);
+    expect(legacy.json().session.contextId).toMatch(/:SUPPORT$/);
+  });
+
   it("locks after five failed attempts without revealing account existence and resets after a later success", async () => {
     const adminId = await seedAdmin("lockout@tradeos.test");
 
@@ -152,6 +185,30 @@ describe("platform admin authentication", () => {
 });
 
 describe("platform admin read plane", () => {
+  it("reviews compatibility by exact platform and channel without including draft releases or retired devices",async()=>{
+    await seedAdmin("compatibility@tradeos.test");
+    const login=await adminLogin("compatibility@tradeos.test");
+    expect(login.statusCode,login.body).toBe(200);
+    const headers=cookieHeader(adminCookie(login.headers));
+    const business=(await pool.query<{id:string}>(`INSERT INTO businesses(name,business_type,country_code,currency_code,timezone,status)
+      VALUES('Version review','RETAIL','GH','GHS','Africa/Accra','ACTIVE') RETURNING id`)).rows[0]!.id;
+    await pool.query(`INSERT INTO registered_devices(business_id,device_key,platform,app_version,release_channel,status)
+      VALUES($1,'old','ANDROID','1.9.0','STABLE','ACTIVE'),($1,'current','ANDROID','2.10.0','STABLE','ACTIVE'),
+       ($1,'unknown','ANDROID','test','STABLE','ACTIVE'),($1,'beta','ANDROID','1.0.0','BETA','ACTIVE'),($1,'retired','ANDROID','1.0.0','STABLE','RETIRED')`,[business]);
+    await pool.query(`INSERT INTO client_releases(platform,version,release_channel,status,minimum_supported_version,rollout_percent,released_at)
+      VALUES('ANDROID','2.10.0','STABLE','ACTIVE','2.2.0',100,now()),('ANDROID','3.0.0','STABLE','DRAFT','3.0.0',100,NULL)`);
+    const url="/api/admin/releases/compatibility";
+    const response=await app.inject({method:"GET",url,headers});
+    expect(response.statusCode,response.body).toBe(200);
+    expect(response.json().enforced).toBe(false);
+    expect(response.json().groups).toEqual(expect.arrayContaining([
+      expect.objectContaining({platform:"ANDROID",channel:"STABLE",decision:"ADVISORY_ONLY",registeredActiveDevices:3,belowMinimum:1,meetsMinimum:1,uncomparable:1}),
+      expect.objectContaining({platform:"ANDROID",channel:"BETA",decision:"NO_ACTIVE_POLICY",registeredActiveDevices:1,unassessed:1})
+    ]));
+    expect((await app.inject({method:"GET",url})).statusCode).toBe(401);
+    expect((await pool.query("SELECT count(*)::int n FROM registered_devices")).rows[0].n).toBe(5);
+  });
+
   it("returns authoritative tenants, devices, audit events, releases and feature flags", async () => {
     const adminId = await seedAdmin("read@tradeos.test");
     const login = await adminLogin("read@tradeos.test");
@@ -239,6 +296,50 @@ describe("platform admin read plane", () => {
     expect(flags.json<{ flags: Array<Record<string, unknown>> }>().flags).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "AI_INSIGHTS", businessId, enabled: true }),
     ]));
+  });
+
+  it("redacts arbitrary flag configuration values and reports bounded registry metadata",async()=>{
+    await seedAdmin("flags-review@tradeos.test");
+    const headers=cookieHeader(adminCookie((await adminLogin("flags-review@tradeos.test")).headers));
+    await pool.query(`INSERT INTO platform_feature_flags(code,enabled,configuration)
+      VALUES('FLAG_A',true,'{"private_note":"REDACTION_TEST_SENTINEL","nested":{"private_value":"REDACTION_TEST_NESTED"}}'),
+       ('FLAG_B',false,'[]'),('FLAG_C',false,'{}')`);
+    const url="/api/admin/feature-flags";
+    const result=await app.inject({method:"GET",url,headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.headers["cache-control"]).toContain("no-store");
+    expect(result.body).not.toContain("REDACTION_TEST");
+    expect(result.body).not.toContain("private_note");
+    expect(result.json()).toMatchObject({limited:false,registryOnly:true,flags:[
+      {code:"FLAG_A",configuration:{},configurationRedacted:true,configurationShape:"OBJECT",configurationFieldCount:2},
+      {code:"FLAG_B",configuration:{},configurationRedacted:true,configurationShape:"NON_OBJECT",configurationFieldCount:null},
+      {code:"FLAG_C",configuration:{},configurationRedacted:true,configurationShape:"EMPTY_OBJECT",configurationFieldCount:0}]});
+    await pool.query("INSERT INTO platform_feature_flags(code) SELECT 'ZZ_'||g FROM generate_series(1,500) g");
+    const bounded=await app.inject({method:"GET",url,headers});
+    expect(bounded.statusCode,bounded.body).toBe(200);
+    expect(bounded.json().limited).toBe(true);expect(bounded.json().flags).toHaveLength(500);
+  });
+
+  it("exports only bounded audit metadata to privileged roles and omits raw payloads",async()=>{
+    const id=await seedAdmin("audit-export@tradeos.test");
+    const headers=cookieHeader(adminCookie((await adminLogin("audit-export@tradeos.test")).headers));
+    const day="2026-11-01";
+    await pool.query(`INSERT INTO platform_audit_events(platform_user_id,event_type,entity_type,reason,payload,occurred_at)
+      VALUES($1,'=TEST','TEST','PRIVATE_REASON_SENTINEL','{"private":"PRIVATE_PAYLOAD_SENTINEL"}','2026-11-01T23:59:59Z'),
+       ($1,'OUTSIDE_RANGE','TEST',NULL,'{}','2026-11-02T00:00:00Z')`,[id]);
+    const url="/api/admin/audit-events/export?from="+day+"&to="+day;
+    const result=await app.inject({method:"GET",url,headers});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.headers["content-type"]).toContain("text/csv");
+    expect(result.headers["cache-control"]).toContain("no-store");
+    expect(result.body).toContain("'=TEST");expect(result.body).not.toContain("OUTSIDE_RANGE");
+    expect(result.body).not.toContain("PRIVATE_");
+    const list=await app.inject({method:"GET",url:"/api/admin/audit-events",headers});
+    expect(list.body).not.toContain("PRIVATE_PAYLOAD_SENTINEL");
+    expect((await app.inject({method:"GET",url})).statusCode).toBe(401);
+    expect((await app.inject({method:"GET",url:"/api/admin/audit-events/export?from=2026-11-01&to=2026-12-02",headers})).statusCode).toBe(400);
+    await pool.query("UPDATE platform_users SET role='SUPPORT' WHERE id=$1",[id]);
+    expect((await app.inject({method:"GET",url,headers})).statusCode).toBe(403);
   });
 
   it("requires platform authentication for every read endpoint and returns 404 for an unknown tenant", async () => {

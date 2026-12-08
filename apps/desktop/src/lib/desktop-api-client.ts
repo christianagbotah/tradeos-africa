@@ -1,3 +1,11 @@
+import {parsePosElectronicReadiness,parsePosHostedCheckout,collectiblePosSale,type PosElectronicReadiness} from "./desktop-electronic-payment.js";
+import {parseSupplierDirectory,parseSupplierDetail,parseSupplierSaved,canManageSupplierContact,canManageSupplierTerms,type SupplierContactInput,type SupplierContact,type SupplierDetail} from "./supplier-directory.js";
+import {parsePurchaseCatalog,verifySavedPurchaseDraft,canDraftPurchaseOrders,canControlPurchaseOrders,reviewedPurchaseStatus,type PurchaseCatalogItem,type PurchaseDraftInput} from "./purchase-order-drafts.js";
+import {parsePurchaseReceipts,parsePurchaseReceipt,type ReceiptScope,type PurchaseReceiptRow,type PurchaseReceiptDetail} from "./purchase-receipts.js";
+import {parsePurchaseOrders,parsePurchaseOrder,type OrderSummary,type PurchaseOrder} from "./purchase-order-directory.js";
+import {parseDocumentDirectory,parseCommercialDocument,uuid,type DocumentScope,type CommercialDocument,type DocumentSummary} from "./commercial-documents.js";
+import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
+import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 /**
  * Real TradeOS API client for the desktop application.
  *
@@ -24,6 +32,8 @@ import type {
   SyncPushRequest,
   SyncResponse,
 } from "@tradeos/client-core/sync-runtime";
+import type {FinancialSummaryReport,CreditAgingReport,CashForecastResponse} from "@tradeos/contracts";
+import type {CustomerActor,CustomerContact,CustomerRecord,CustomerDetail} from "./customer-directory.js";
 import type { SessionStore, SessionTokens } from "./session-store.js";
 
 // ---------------------------------------------------------------------------
@@ -109,6 +119,8 @@ export interface DesktopInventoryItem {
   name: string;
   stockUnitCode: string;
   available: number;
+  reservedForPickup?:number;
+  sellableAvailable?:number;
   quarantine: number;
   damaged: number;
   waste: number;
@@ -158,6 +170,18 @@ export interface DesktopSale {
 export interface DesktopSaleListResponse {
   items: DesktopSale[];
 }
+export type PostedSaleSummary={
+ id:string;status:string;currencyCode:string;totalMinor:number;
+ refundTotalMinor:number;refundSettledMinor:number;refundPendingMinor:number;refundFailedMinor:number;
+ createdAt:string;completedAt:string|null;customer:{name:string|null;phone:string|null}|null;cashierName:string|null;
+ payments:Array<{method:string;amountMinor:number;status:string}>;
+};
+export type PostedSaleDetail={
+ id:string;businessId:string;branchId:string;status:string;currencyCode:string;totalMinor:number;
+ createdAt:string;completedAt:string|null;customer:{id:string;name:string|null;phone:string|null}|null;cashierName:string|null;
+ lines:Array<{id:string;itemName:string;quantity:number;saleUnitCode:string;unitNetMinor:number;lineTotalMinor:number;quantityReturned:number}>;
+ payments:Array<{id:string;method:string;amountMinor:number;status:string;refundedMinor:number}>;
+};
 
 export interface DesktopDashboardKpis {
   todaySalesMinor: number;
@@ -229,6 +253,8 @@ export interface DesktopApiClientOptions {
   fetchImpl?: typeof fetch;
   platform: "WINDOWS" | "MACOS";
   appVersion: string;
+  /** Required for real login; the factory supplies the durable installation key. */
+  deviceKey?:string;
   /** Async token getter — used by the sync transport. Defaults to the session store. */
 }
 
@@ -347,23 +373,29 @@ export function clearApiBaseUrlOverride(): void {
 export class DesktopApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
-  private refreshInFlight: Promise<SessionTokens> | null = null;
+  private readonly sessionFence:NativeSessionFence<SessionTokens>;
 
   constructor(private readonly options: DesktopApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sessionFence=new NativeSessionFence({load:()=>this.options.sessionStore.getTokens(),save:tokens=>this.options.sessionStore.setTokens(tokens),clear:()=>this.options.sessionStore.clearTokens()},()=>new SessionExpiredError(),()=>new NoSessionError());
   }
 
   // -- Auth lifecycle ------------------------------------------------------
 
   async login(identifier: string, password: string): Promise<DesktopUser> {
+    const deviceKey=this.options.deviceKey;
+    if(!deviceKey||deviceKey.trim()!==deviceKey||!deviceKey.trim())throw new DesktopApiError("Desktop installation identity is unavailable.",400,"DEVICE_REQUIRED");
+    return this.sessionFence.transition(async()=>{
+    await this.options.sessionStore.clearTokens();
     const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/login`, {
-      method: "POST",
+      method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         identifier: identifier.trim(),
         password,
         platform: this.options.platform,
+        deviceKey,
         appVersion: this.options.appVersion,
       }),
     });
@@ -377,15 +409,17 @@ export class DesktopApiClient {
       );
     }
     await this.options.sessionStore.setTokens(payload.session);
-    return payload.user;
+    return {value:payload.user,activate:true};
+    });
   }
 
   async logout(): Promise<void> {
+    return this.sessionFence.transition(async()=>{
     const session = await this.options.sessionStore.getTokens();
     try {
       if (session) {
         await this.fetchImpl(`${this.baseUrl}/v1/auth/logout`, {
-          method: "POST",
+          method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
           headers: { authorization: `Bearer ${session.accessToken}` },
         });
       }
@@ -394,12 +428,16 @@ export class DesktopApiClient {
     } finally {
       await this.options.sessionStore.clearTokens();
     }
+    return {value:undefined,activate:false};
+    });
   }
 
   // -- Tenant data --------------------------------------------------------
 
-  getMe(): Promise<DesktopMe> {
-    return this.authorizedJson<DesktopMe>("/v1/me", { method: "GET" });
+  async getMe(): Promise<DesktopMe> {
+    const me=await this.authorizedJson<DesktopMe>("/v1/me", {method:"GET"});
+    if(this.options.deviceKey&&(me.client?.deviceKey!==this.options.deviceKey||me.client.platform!==this.options.platform))throw new SessionExpiredError("This session belongs to another installation or platform. Sign in again.");
+    return me;
   }
 
   getBusinessContext(businessId: string): Promise<DesktopBusinessContext> {
@@ -407,6 +445,27 @@ export class DesktopApiClient {
       `/v1/businesses/${encodeURIComponent(businessId)}/context`,
       { method: "GET" },
     );
+  }
+
+  /** Read identity and the requested business context under one unchanged session. */
+  async getWorkspaceOptions(expectedUserId:string,businessId:string):Promise<{me:DesktopMe;context:DesktopBusinessContext}>{
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==expectedUserId||!Array.isArray(me.memberships))throw new SessionExpiredError();
+    if(this.options.deviceKey&&(me.client?.deviceKey!==this.options.deviceKey||me.client.platform!==this.options.platform))throw new SessionExpiredError("This session belongs to another installation or platform. Sign in again.");
+    const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
+    if(!membership)throw Error("The requested business is not available to this operator.");
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/businesses/"+encodeURIComponent(businessId)+"/context",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const context=await readJson<DesktopBusinessContext&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,context);
+    if(context.business?.id!==businessId||context.business.status!=="ACTIVE"||context.membership?.role!==membership.role||context.membership.staffId!==membership.staffId||!Array.isArray(context.branches))throw Error("Workspace authorization could not be verified.");
+    return {me,context};
   }
 
   getCatalog(businessId: string): Promise<DesktopCatalogResponse> {
@@ -429,6 +488,115 @@ export class DesktopApiClient {
     });
   }
 
+  getCustomerDirectory(actor:CustomerActor,search:string):Promise<{customers:CustomerRecord[]}>{
+    const query=new URLSearchParams({businessId:actor.businessId,limit:"200"});
+    if(search.trim())query.set("query",search.trim().slice(0,160));
+    return this.scopedCustomerJson(actor,"/v1/customers?"+query,{method:"GET"});
+  }
+  getCustomerDetails(actor:CustomerActor,id:string):Promise<CustomerDetail>{
+    return this.scopedCustomerJson(actor,"/v1/customers/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:actor.businessId,limit:"100"}),{method:"GET"});
+  }
+  createCustomerContact(actor:CustomerActor,contact:CustomerContact):Promise<{customer:CustomerRecord}>{
+    return this.scopedCustomerJson(actor,"/v1/customers",{method:"POST",body:JSON.stringify({businessId:actor.businessId,...contact})});
+  }
+  updateCustomerContact(actor:CustomerActor,id:string,contact:CustomerContact,expectedUpdatedAt:string):Promise<{customer:CustomerRecord}>{
+    return this.scopedCustomerJson(actor,"/v1/customers/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({businessId:actor.businessId,...contact,expectedUpdatedAt})});
+  }
+  updateCustomerCredit(actor:CustomerActor,id:string,input:{creditLimitMinor:number|null;creditTermsDays:number;expectedUpdatedAt:string}):Promise<{customer:CustomerRecord}>{
+    return this.scopedCustomerJson(actor,"/v1/customers/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({businessId:actor.businessId,creditLimitMinor:input.creditLimitMinor,creditTermsDays:input.creditTermsDays,expectedUpdatedAt:input.expectedUpdatedAt})});
+  }
+  getReceivingAccounts(actor:CustomerActor,branchId:string):Promise<unknown>{
+    return this.scopedCustomerJson(actor,"/v1/money-accounts?"+new URLSearchParams({businessId:actor.businessId,branchId}),{method:"GET"});
+  }
+  async saveSupplierContact(actor:CustomerActor,input:SupplierContactInput,revision?:{id:string;expectedUpdatedAt:string}):Promise<SupplierContact>{
+    if(!canManageSupplierContact(actor.role)||(input.paymentTermsDays!==undefined&&!canManageSupplierTerms(actor.role))||(revision&&!uuid(revision.id)))throw Error("Supplier editing is not authorized.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({businessId:actor.businessId,...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
+    return parseSupplierSaved(raw,actor.businessId,input,revision?.id);
+  }
+  async getSupplierDirectory(actor:CustomerActor):Promise<SupplierContact[]>{
+    return parseSupplierDirectory(await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers?"+new URLSearchParams({businessId:actor.businessId,limit:"200"}),{method:"GET"}),actor.businessId);
+  }
+  async getSupplierDetail(actor:CustomerActor,id:string):Promise<SupplierDetail>{
+    if(!uuid(id))throw Error("Invalid supplier reference.");
+    return parseSupplierDetail(await this.scopedCustomerJson<unknown>(actor,"/v1/suppliers/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"}),actor.businessId,id);
+  }
+  async getPurchaseReceipts(actor:CustomerActor,scope:ReceiptScope):Promise<PurchaseReceiptRow[]>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase receipt scope.");
+    return parsePurchaseReceipts(await this.scopedCustomerJson<unknown>(actor,"/v1/purchases?"+new URLSearchParams({...scope,limit:"100"}),{method:"GET"}),scope);
+  }
+  async getPurchaseReceipt(actor:CustomerActor,scope:ReceiptScope,id:string):Promise<PurchaseReceiptDetail>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid purchase receipt scope.");
+    return parsePurchaseReceipt(await this.scopedCustomerJson<unknown>(actor,"/v1/purchases/"+encodeURIComponent(id)+"?"+new URLSearchParams(scope),{method:"GET"}),scope,id);
+  }
+  async getPurchaseCatalog(actor:CustomerActor):Promise<PurchaseCatalogItem[]>{
+    return parsePurchaseCatalog(await this.scopedCustomerJson<unknown>(actor,"/v1/catalog/items?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"}),actor.businessId);
+  }
+  async savePurchaseDraft(actor:CustomerActor,scope:DocumentScope,input:PurchaseDraftInput,revision?:{id:string;expectedUpdatedAt:string}):Promise<PurchaseOrder>{
+    if(!canDraftPurchaseOrders(actor.role)||actor.businessId!==scope.businessId||input.businessId!==scope.businessId||input.branchId!==scope.branchId||input.expectedCurrencyCode!==scope.currencyCode||(revision&&!uuid(revision.id)))throw Error("Invalid or unauthorized draft scope.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
+    return verifySavedPurchaseDraft(parsePurchaseOrder(raw,scope,revision?.id??(raw as {order?:{id?:string}})?.order?.id??""),input,revision?.id);
+  }
+  async changeReviewedPurchaseStatus(actor:CustomerActor,scope:DocumentScope,order:PurchaseOrder,action:"issue"|"cancel"):Promise<PurchaseOrder>{
+    if(!canControlPurchaseOrders(actor.role)||actor.businessId!==scope.businessId)throw Error("Order control is not authorized.");
+    const body=reviewedPurchaseStatus(order,scope,action);
+    const next=parsePurchaseOrder(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders/"+encodeURIComponent(order.id)+"/"+action,{method:"POST",body:JSON.stringify(body)}),scope,order.id);
+    if(next.status!==(action==="issue"?"ISSUED":"CANCELLED"))throw Error("Order status not confirmed.");
+    return next;
+  }
+  async getPurchaseOrders(actor:CustomerActor,scope:DocumentScope):Promise<OrderSummary[]>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid purchase order scope.");
+    return parsePurchaseOrders(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,limit:"100"}),{method:"GET"}),scope);
+  }
+  async getPurchaseOrder(actor:CustomerActor,scope:DocumentScope,id:string):Promise<PurchaseOrder>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid purchase order scope.");
+    return parsePurchaseOrder(await this.scopedCustomerJson<unknown>(actor,"/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId}),{method:"GET"}),scope,id);
+  }
+  async getCommercialDocuments(actor:CustomerActor,scope:DocumentScope):Promise<DocumentSummary[]>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId))throw Error("Invalid document scope.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,limit:"100"}),{method:"GET"});
+    return parseDocumentDirectory(raw,scope);
+  }
+  async getCommercialDocument(actor:CustomerActor,scope:DocumentScope,id:string):Promise<CommercialDocument>{
+    if(actor.businessId!==scope.businessId||!uuid(scope.branchId)||!uuid(id))throw Error("Invalid document scope.");
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/commercial-documents/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId:scope.businessId}),{method:"GET"});
+    return parseCommercialDocument(raw,scope,id);
+  }
+  managedDocumentLogo(path:string|null):string|null{
+    return path&&path.startsWith("/v1/media/")&&uuid(path.slice(10))&&this.baseUrl.startsWith("https://")?this.baseUrl+path:null;
+  }
+  async downloadCommercialPdf(actor:CustomerActor,scope:DocumentScope,id:string,paper:"A5"|"80mm"|"58mm",share:boolean):Promise<Uint8Array>{
+    if(actor.businessId!==scope.businessId||![scope.businessId,scope.branchId,id].every(uuid)||!["A5","80mm","58mm"].includes(paper)||!this.baseUrl.startsWith("https://"))throw Error("Invalid PDF scope or insecure connection.");
+    const snapshot=await this.sessionFence.capture();
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},snapshot.tokens.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===scope.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
+    const path="/v1/commercial-documents/"+encodeURIComponent(id)+"/pdf?"+new URLSearchParams({businessId:scope.businessId,branchId:scope.branchId,paper,...(share?{purpose:"share"}:{})});
+    const bytes=await this.readOfficialPdf(await this.fetchAuthorized(path,{method:"GET"},snapshot.tokens.accessToken));
+    await this.sessionFence.assert(snapshot);return bytes;
+  }
+
+  async lookupDeviceReceiptEvidence(actor:CustomerActor,branchId:string,ids:readonly string[]):Promise<DeviceReceiptEvidenceResponse>{
+    const raw=await this.scopedCustomerJson<unknown>(actor,"/v1/sync/device-receipt-evidence",{method:"POST",body:JSON.stringify({businessId:actor.businessId,branchId,clientMutationIds:ids})});
+    return parseDeviceReceiptEvidence(raw,actor.businessId,branchId,ids);
+  }
+  private async scopedCustomerJson<T>(actor:CustomerActor,path:string,init:RequestInit):Promise<T>{
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId))throw new SessionExpiredError();
+    await unchanged();
+    const response=await this.fetchAuthorized(path,{...init,cache:"no-store",redirect:"error"},session.accessToken);
+    const data=await readJson<T&ApiErrorPayload>(response);
+    await unchanged();
+    if(response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw apiError(response.status,data);
+    return data;
+  }
+
   getCustomers(businessId: string): Promise<DesktopCustomerListResponse> {
     const query = new URLSearchParams({ businessId });
     return this.authorizedJson<DesktopCustomerListResponse>(`/v1/customers?${query.toString()}`, {
@@ -441,6 +609,64 @@ export class DesktopApiClient {
     return this.authorizedJson<DesktopSaleListResponse>(`/v1/sales?${query.toString()}`, {
       method: "GET",
     });
+  }
+
+  getPostedSales(businessId:string,branchId:string,search:string):Promise<{sales:PostedSaleSummary[]}>{
+    const query=new URLSearchParams({businessId,branchId,limit:"100"});
+    if(search.trim())query.set("query",search.trim());
+    return this.authorizedJson("/v1/sales?"+query,{method:"GET",cache:"no-store"});
+  }
+
+  async getPosElectronicReadiness(actor:CustomerActor,currencyCode:string):Promise<PosElectronicReadiness>{
+    return parsePosElectronicReadiness(await this.scopedCustomerJson<unknown>(actor,"/v1/payments/hubtel/readiness?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"}),actor.businessId,currencyCode);
+  }
+  async preparePosElectronicCheckout(actor:CustomerActor,branchId:string,saleId:string,amountMinor:number,clientRequestId:string):Promise<string>{
+    if(![actor.businessId,branchId,saleId,clientRequestId].every(uuid))throw Error("Invalid original payment scope.");
+    const path="/v1/sales/"+encodeURIComponent(saleId),query="?"+new URLSearchParams({businessId:actor.businessId});
+    const raw=await this.scopedCustomerJson<{sale:PostedSaleDetail}>(actor,path+query,{method:"GET"});
+    if(!collectiblePosSale(raw.sale,actor.businessId,branchId,saleId,amountMinor))throw Error("Original unpaid sale does not match this branch.");
+    return parsePosHostedCheckout(await this.scopedCustomerJson<unknown>(actor,path+"/hubtel/checkout",{method:"POST",body:JSON.stringify({businessId:actor.businessId,clientRequestId})}),saleId,amountMinor);
+  }
+  async verifyPosElectronicPayment(actor:CustomerActor,branchId:string,saleId:string,amountMinor:number):Promise<"PAID"|"UNPAID"|"REFUND_REVIEW">{
+    if(![actor.businessId,branchId,saleId].every(uuid))throw Error("Invalid original payment scope.");
+    const path="/v1/sales/"+encodeURIComponent(saleId);
+    const raw=await this.scopedCustomerJson<{sale:PostedSaleDetail}>(actor,path+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET"});
+    if(!collectiblePosSale(raw.sale,actor.businessId,branchId,saleId,amountMinor))throw Error("Original unpaid sale does not match this branch.");
+    const verified=await this.scopedCustomerJson<{result:{saleId:string;state:"PAID"|"UNPAID"|"REFUND_REVIEW"}}>(actor,path+"/hubtel/verify",{method:"POST",body:JSON.stringify({businessId:actor.businessId})});
+    if(verified.result?.saleId!==saleId||!["PAID","UNPAID","REFUND_REVIEW"].includes(verified.result.state))throw Error("Original payment could not be verified.");
+    return verified.result.state;
+  }
+  getPostedSale(businessId:string,saleId:string):Promise<{sale:PostedSaleDetail}>{
+    return this.authorizedJson("/v1/sales/"+encodeURIComponent(saleId)+"?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store"});
+  }
+
+  getSaleQuote(businessId:string,branchId:string,customerId:string|null,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
+    return this.authorizedJson("/v1/pricing/quote",{method:"POST",cache:"no-store",body:JSON.stringify({businessId,branchId,customerId,lines})});
+  }
+
+  getFinancialReport(userId:string,businessId:string,branchId:string|null,role:string,range:string):Promise<FinancialSummaryReport>{
+    return this.scopedReport(userId,businessId,branchId,role,"financial-summary",{range});
+  }
+  getCreditAging(userId:string,businessId:string,branchId:string|null,role:string):Promise<CreditAgingReport>{
+    return this.scopedReport(userId,businessId,branchId,role,"credit-aging",{});
+  }
+  getCashForecast(userId:string,businessId:string,branchId:string|null,role:string,days:7|14|30):Promise<CashForecastResponse>{
+    return this.scopedReport(userId,businessId,branchId,role,"cash-forecast",{days:String(days)});
+  }
+  private async scopedReport<T>(userId:string,businessId:string,branchId:string|null,role:string,endpoint:"financial-summary"|"credit-aging"|"cash-forecast",params:Record<string,string>):Promise<T>{
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==userId||!me.memberships?.some(m=>m.businessId===businessId&&m.role===role))throw new SessionExpiredError();
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/reports/"+endpoint+"?"+new URLSearchParams({businessId,...(branchId?{branchId}:{}),...params}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
   }
 
   getDashboardKpis(businessId: string, branchId: string): Promise<DesktopDashboardKpis> {
@@ -464,6 +690,27 @@ export class DesktopApiClient {
     });
   }
 
+  /** One pinned workspace and session for an economic submission; never replay a
+   * request under a new identity after an unauthorized response. */
+  async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string;role:string;staffId:string|null},request:SyncPushRequest):Promise<SyncResponse>{
+    if(!request.mutations.length||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Mutation workspace differs from current branch.");
+    if(this.options.deviceKey&&request.mutations.some(m=>m.clientId!==this.options.deviceKey))throw Error("Queued device identity differs from this installation. Preserve the record for reconciliation.");
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const unchanged=()=>this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<DesktopMe>(identity);
+    if(me.user?.id!==actor.userId||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError();
+    if(!me.client?.deviceKey||me.client.platform!==this.options.platform||request.mutations.some(m=>m.clientId!==me.client.deviceKey)||(this.options.deviceKey&&me.client.deviceKey!==this.options.deviceKey))throw new DesktopApiError("The authenticated device does not match the original queued device. No transaction was submitted.",409,"DEVICE_IDENTITY_REVIEW_REQUIRED");
+    await unchanged();
+    const response=await this.fetchAuthorized("/v1/sync",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify(request)},session.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const payload=await readJson<SyncResponse&ApiErrorPayload>(response);
+    await unchanged();
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
+  }
+
   // -- Sync transport -----------------------------------------------------
 
   push(request: SyncPushRequest): Promise<SyncResponse> {
@@ -473,60 +720,74 @@ export class DesktopApiClient {
     });
   }
 
+  /** Download a server-issued PDF under one unchanged authenticated session. */
+  async downloadReceiptPdf(businessId:string,branchId:string,saleId:string,paper:"A5"|"80mm"|"58mm"):Promise<Uint8Array>{
+    if(!this.baseUrl.startsWith("https://"))throw new Error("Receipt delivery requires HTTPS.");
+    if(![businessId,branchId,saleId].every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))throw new Error("Invalid receipt scope.");
+    if(!["A5","80mm","58mm"].includes(paper))throw new Error("Unsupported paper size.");
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const response=await this.fetchAuthorized("/v1/sales/"+encodeURIComponent(saleId)+"/receipt.pdf?"+new URLSearchParams({businessId,branchId,paper}),{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
+    const bytes=await this.readOfficialPdf(response);
+    await this.sessionFence.assert(snapshot);
+    return bytes;
+  }
+
+  private async readOfficialPdf(response:Response):Promise<Uint8Array>{
+    if(response.status===401)throw new SessionExpiredError();
+    if(!response.ok)throw new Error("The server could not release a verified PDF.");
+    if(response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()!=="application/pdf")throw new Error("The server did not return a PDF.");
+    const limit=6_000_000;
+    if(Number(response.headers.get("content-length")??0)>limit)throw new Error("Receipt PDF exceeds the size limit.");
+    const reader=response.body?.getReader();
+    if(!reader)throw new Error("Receipt PDF is empty.");
+    const chunks:Uint8Array[]=[];let size=0;
+    try{
+      while(true){
+        const next=await reader.read();if(next.done)break;
+        size+=next.value.byteLength;
+        if(size>limit){await reader.cancel();throw new Error("Receipt PDF exceeds the size limit.");}
+        chunks.push(next.value);
+      }
+    }finally{reader.releaseLock();}
+    const bytes=new Uint8Array(size);let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    if(size<100||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid receipt PDF.");
+    return bytes;
+  }
+
   // -- Internals ----------------------------------------------------------
 
-  private async authorizedJson<T>(path: string, init: RequestInit): Promise<T> {
-    const session = await this.options.sessionStore.getTokens();
-    if (!session) throw new NoSessionError();
-
-    let response = await this.fetchAuthorized(path, init, session.accessToken);
-    if (response.status === 401) {
-      const refreshed = await this.refreshAfterUnauthorized(session.accessToken);
-      response = await this.fetchAuthorized(path, init, refreshed.accessToken);
-      if (response.status === 401) {
-        await this.options.sessionStore.clearTokens();
+  private async authorizedJson<T>(path:string,init:RequestInit):Promise<T>{
+    let snapshot=await this.sessionFence.capture();
+    let response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+    if(response.status===401){
+      snapshot=await this.sessionFence.refresh(snapshot,token=>this.requestRefresh(token));
+      await this.sessionFence.assert(snapshot);
+      response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+      if(response.status===401){
+        await this.sessionFence.invalidate(snapshot);
         throw new SessionExpiredError();
       }
     }
-
-    const payload = await readJson<T & ApiErrorPayload>(response);
-    if (!response.ok) throw apiError(response.status, payload);
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    await this.sessionFence.assert(snapshot);
+    if(!response.ok)throw apiError(response.status,payload);
     return payload;
   }
 
-  private fetchAuthorized(path: string, init: RequestInit, accessToken: string): Promise<Response> {
-    const headers: Record<string, string> = { authorization: `Bearer ${accessToken}` };
-    if (init.body !== undefined) headers["content-type"] = "application/json";
-    return this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+  private fetchAuthorized(path:string,init:RequestInit,accessToken:string):Promise<Response>{
+    const headers:Record<string,string>={authorization:`Bearer ${accessToken}`};
+    if(init.body!==undefined)headers["content-type"]="application/json";
+    return this.fetchImpl(this.baseUrl+path,{...init,redirect:"error",cache:"no-store",credentials:"omit",headers});
   }
 
-  private async refreshAfterUnauthorized(rejectedAccessToken: string): Promise<SessionTokens> {
-    const current = await this.options.sessionStore.getTokens();
-    if (!current) throw new SessionExpiredError();
-    if (current.accessToken !== rejectedAccessToken) return current;
-    if (this.refreshInFlight) return this.refreshInFlight;
-
-    const refresh = this.performRefresh(current.refreshToken).finally(() => {
-      if (this.refreshInFlight === refresh) this.refreshInFlight = null;
-    });
-    this.refreshInFlight = refresh;
-    return refresh;
-  }
-
-  private async performRefresh(refreshToken: string): Promise<SessionTokens> {
-    const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const payload = await readJson<{ session?: SessionTokens } & ApiErrorPayload>(response);
-    if (!response.ok || !isSessionTokens(payload.session)) {
-      await this.options.sessionStore.clearTokens();
-      throw new SessionExpiredError(payload.message);
-    }
-    await this.options.sessionStore.setTokens(payload.session);
+  private async requestRefresh(refreshToken:string):Promise<SessionTokens|null>{
+    const response=await this.fetchImpl(this.baseUrl+"/v1/auth/refresh",{method:"POST",redirect:"error",cache:"no-store",credentials:"omit",headers:{"content-type":"application/json"},body:JSON.stringify({refreshToken})});
+    const payload=await readJson<{ session?: SessionTokens }&ApiErrorPayload>(response);
+    if(!response.ok||!isSessionTokens(payload.session))return null;
     return payload.session;
   }
+
 }
 
 // ---------------------------------------------------------------------------

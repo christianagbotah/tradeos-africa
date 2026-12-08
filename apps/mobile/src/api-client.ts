@@ -1,6 +1,10 @@
+import {parsePosElectronicReadiness,parsePosHostedCheckout,collectiblePosSale,type PosElectronicReadiness} from "./pos-electronic-payment";
+import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
+import {NativeSessionFence} from "@tradeos/client-core/session-fence";
+import {readVerifiedPdfBytes,validPdfScope} from "./pdf-delivery";
 import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
-import type { BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
+import type { BusinessEntitlementOverview, MerchantBillingOverview, PurchaseReturnTotals, AccountObligationKind, AccountObligationOverview, InventoryIntelligenceReport, SyncReviewResponse, MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessReviewOutcome, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
 
 export type MobilePlatform = "ANDROID" | "IOS";
@@ -64,17 +68,27 @@ export type MobileCatalogItem = {
 export type MobileCatalogDraft=Pick<MobileCatalogItem,"name"|"sku"|"kind"|"trackStock"|"stockUnitCode"|"units"|"conversions">;
 export type MobileCatalogPatch=Partial<Pick<MobileCatalogItem,"name"|"sku"|"units"|"active">>&{expectedUpdatedAt:string};
 export type MobileInventoryDetail={item:Omit<MobileInventoryItem,"latestStockUnitCostMinor">&{active:boolean};movements:Array<{id:string;stockUnitCode:string;quantityDelta:number;location:string;reason:string;actorName:string|null;occurredAt:string}>};
+export type CommercialEmailDelivery={id:string;documentId:string;clientRequestId:string;recipientEmail:string;pdfSha256:string;status:"PREPARED"|"QUEUED"|"SENDING"|"ACCEPTED"|"REVIEW_REQUIRED"|"CANCELLED";deliveryConfirmed:false;createdAt:string};
+export type CommercialEmailSession={
+ list():Promise<{deliveries:CommercialEmailDelivery[];senderReady:boolean;deliveryConfirmed:false}>;
+ prepare(clientRequestId:string,recipientEmail:string):Promise<{delivery:CommercialEmailDelivery}>;
+ preview(deliveryId:string):Promise<Uint8Array>;
+ authorize(deliveryId:string,recipientEmail:string,pdfSha256:string):Promise<{delivery:CommercialEmailDelivery}>;
+ cancel(deliveryId:string):Promise<{delivery:CommercialEmailDelivery}>;
+ assertCurrent():Promise<void>;
+};
 export type MobileDocumentKind="QUOTATION"|"PROFORMA";
 export type MobileDocumentSummary={id:string;businessId:string;branchId:string;documentNumber:string;kind:MobileDocumentKind;status:"DRAFT"|"ISSUED"|"CANCELLED";customerId:string|null;customerName:string;customerPhone:string|null;customerEmail:string|null;currencyCode:string;notes:string;totalMinor:number;expiresAt:string|null;updatedAt:string};
 export type MobileDocument=MobileDocumentSummary&{companyLogoUrl?:string|null;lines:Array<{id:string;itemId:string;itemName:string;saleUnitCode:string;quantity:number;unitNetMinor:number;lineTotalMinor:number}>};
 export type MobileDocumentInput={businessId:string;branchId:string;clientRequestId:string;kind:MobileDocumentKind;customerId?:string;customerName:string;customerPhone:string;customerEmail:string;notes:string;expiresAt?:string;lines:Array<{itemId:string;saleUnitCode:string;quantity:number}>};
 export type MobileSupplier={id:string;name:string;phone:string|null;email:string|null;address:string|null;paymentTermsDays:number;active:boolean;balanceMinor:number;updatedAt:string};
-export type MobileSupplierDetail={supplier:MobileSupplier;obligations:Array<{id:string;purchaseId:string;originalMinor:number;openMinor:number;dueAt:string}>;ledger:Array<{id:string;currencyCode:string;balanceDeltaMinor:number;method:string;sourceType:string;occurredAt:string}>};
+export type MobileSupplierCurrencyTotal={currencyCode:string;balanceMinor:number;ledgerCount:number;openMinor:number;obligationCount:number};
+export type MobileSupplierDetail={businessId?:string;supplier:MobileSupplier;currencyTotals?:MobileSupplierCurrencyTotal[];obligations:Array<{id:string;purchaseId:string;branchId?:string;currencyCode?:string;originalMinor:number;openMinor:number;dueAt:string}>;ledger:Array<{id:string;branchId?:string;currencyCode:string;balanceDeltaMinor:number;method:string;sourceType:string;occurredAt:string}>};
 export type MobileSupplierInput={name:string;phone:string|null;email:string|null;address:string|null;paymentTermsDays?:number};
 export type MobilePurchase={id:string;supplierId:string;supplierName:string;supplierReference:string|null;totalMinor:number;currencyCode:string;settlementMethod:string;receivedAt:string|null};
-export type MobilePurchaseDetail={purchase:MobilePurchase&{businessId:string;branchId:string};lines:Array<{id:string;itemName:string;purchaseQuantity:number;purchaseUnitCode:string;stockQuantity:number;stockUnitCode:string;unitCostMinor:number;lineCostMinor:number;returnedQuantity:number}>};
+export type MobilePurchaseDetail={returnTotals?:PurchaseReturnTotals|null;purchase:MobilePurchase&{businessId:string;branchId:string};returns?:Array<{id:string;supplierRecoveryMinor:number;inventoryValueRemovedMinor:number;purchasePriceVarianceMinor:number}>;lines:Array<{id:string;itemName:string;purchaseQuantity:number;purchaseUnitCode:string;stockQuantity:number;stockUnitCode:string;unitCostMinor:number;lineCostMinor:number;returnedQuantity:number}>};
 export type MobilePurchaseOrderSummary={id:string;businessId:string;branchId:string;supplierId:string;supplierName:string;orderNumber:string;status:"DRAFT"|"ISSUED"|"CANCELLED";currencyCode:string;totalMinor:number;notes:string;expectedDeliveryDate:string|null;updatedAt:string};
-export type MobilePurchaseOrder=MobilePurchaseOrderSummary&{fulfillmentStatus:"NOT_RECEIVED"|"PARTIAL"|"RECEIVED";canReceive:boolean;receivedTotalMinor:number;priceVarianceMinor:number;lines:Array<{id:string;itemId:string;itemName:string;purchaseUnitCode:string;purchaseUnitLabel:string;quantity:number;remainingQuantity:number;receivedQuantity:number;unitCostMinor:number;lineTotalMinor:number}>;receipts:Array<{id:string;receivedAt:string;totalMinor:number;settlementMethod:string}>};
+export type MobilePurchaseOrder=MobilePurchaseOrderSummary&{fulfillmentStatus:"NOT_RECEIVED"|"PARTIAL"|"RECEIVED";canReceive:boolean;receivedTotalMinor:number;priceVarianceMinor:number;receiptCount?:number;lines:Array<{id:string;itemId:string;itemName:string;purchaseUnitCode:string;purchaseUnitLabel:string;quantity:number;remainingQuantity:number;receivedQuantity:number;unitCostMinor:number;lineTotalMinor:number}>;receipts:Array<{id:string;receivedAt:string;totalMinor:number;settlementMethod:string}>};
 export type MobilePurchaseOrderInput={businessId:string;branchId:string;clientRequestId:string;supplierId:string;notes:string;expectedDeliveryDate?:string;lines:Array<{itemId:string;purchaseUnitCode:string;quantity:number;unitCostMinor:number}>};
 export type MobileTreasuryAccount=MobileMoneyAccount&{kind:string;balanceMinor:number;allowNegative:boolean;provider:string|null;referenceLabel:string|null;updatedAt:string};
 export type MobileReconciliation={id:string;branchId:string;moneyAccountId:string;accountName:string;type:"CASH_COUNT"|"STATEMENT";periodStart:string;periodEnd:string;expectedBalanceMinor:number;observedBalanceMinor:number;differenceMinor:number;status:"MATCHED"|"VARIANCE"|"RESOLVED";note:string|null;occurredAt:string;resolutionNote:string|null};
@@ -128,7 +142,7 @@ export type MobileSaleDetail={
   id:string;businessId:string;branchId:string;status:string;currencyCode:string;totalMinor:number;
   completedAt:string|null;createdAt:string;
   customer:{id:string;name:string|null;phone:string|null}|null;cashierName:string|null;
-  lines:Array<{id:string;itemName:string;itemKind?:"PRODUCT"|"SERVICE"|"PREPARED_PRODUCT";quantity:number;saleUnitCode:string;unitNetMinor:number;unitTaxMinor?:number;lineTotalMinor:number;quantityReturned:number;quantityReturnable?:number}>;
+  lines:Array<{id:string;itemName:string;itemKind?:"PRODUCT"|"SERVICE"|"PREPARED_PRODUCT";quantity:number;saleUnitCode:string;unitNetMinor:number;unitTaxMinor?:number;lineTotalMinor:number;quantityReturned:number;quantityReturnable?:number;returnAmountBasis?:import("@tradeos/contracts").ReturnAmountBasis}>;
   payments:Array<{id:string;method:string;amountMinor:number;status:string;refundedMinor:number}>;
 };
 
@@ -184,17 +198,20 @@ import {parseMarketplaceStockChanges,type MarketplaceStockChange,type Marketplac
 export class MobileApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
-  private refreshInFlight: Promise<MobileSessionTokens> | null = null;
+  private readonly sessionFence:NativeSessionFence<MobileSessionTokens>;
 
   constructor(private readonly options: MobileApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sessionFence=new NativeSessionFence({load:()=>this.options.persistence.loadSession(),save:tokens=>this.options.persistence.saveSession(tokens),clear:()=>this.options.persistence.clearSession()},()=>new SessionExpiredError());
   }
 
   async login(identifier: string, password: string): Promise<MobileUser> {
+    return this.sessionFence.transition(async()=>{
+    await this.options.persistence.clearSession();
     const deviceKey = await this.options.persistence.getOrCreateDeviceKey();
     const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/login`, {
-      method: "POST",
+      method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         identifier: identifier.trim(),
@@ -210,7 +227,8 @@ export class MobileApiClient {
       throw new MobileApiError("Authentication service returned an invalid session.", 502, "INVALID_AUTH_RESPONSE");
     }
     await this.options.persistence.saveSession(payload.session);
-    return payload.user;
+    return {value:payload.user,activate:true};
+    });
   }
 
   // Anonymous consumer browsing never loads or forwards a merchant session.
@@ -318,18 +336,20 @@ export class MobileApiClient {
   }
   // Pin each consumer operation to the already signed-in identity. Never retry a
   // request using credentials from a changed account or overwrite merchant storage.
+  async lookupDeviceReceiptEvidence(actor:{userId:string;businessId:string},branchId:string,ids:readonly string[]):Promise<DeviceReceiptEvidenceResponse>{
+    const raw=await this.customerScopedJson<unknown>(actor.userId,"/v1/sync/device-receipt-evidence",{method:"POST",body:JSON.stringify({businessId:actor.businessId,branchId,clientMutationIds:ids})});
+    return parseDeviceReceiptEvidence(raw,actor.businessId,branchId,ids);
+  }
   private async customerScopedJson<T>(userId:string,path:string,init:RequestInit):Promise<T>{
-    const session=await this.options.persistence.loadSession();
-    if(!session)throw new SessionExpiredError();
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},session.accessToken);
     const me=await readJson<MobileMe & ApiErrorPayload>(identity);
     if(!identity.ok||me.user?.id!==userId)throw new SessionExpiredError();
-    const current=await this.options.persistence.loadSession();
-    if(current?.accessToken!==session.accessToken)throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
     const response=await this.fetchAuthorized(path,init,session.accessToken);
     const payload=await readJson<T&ApiErrorPayload>(response);
-    const after=await this.options.persistence.loadSession();
-    if(after?.accessToken!==session.accessToken||response.status===401)throw new SessionExpiredError();
+    await this.sessionFence.assert(snapshot);
+    if(response.status===401)throw new SessionExpiredError();
     if(!response.ok)throw apiError(response.status,payload);
     return payload;
   }
@@ -340,6 +360,32 @@ export class MobileApiClient {
 
   getBusinessContext(businessId: string): Promise<MobileBusinessContext> {
     return this.authorizedJson<MobileBusinessContext>(`/v1/businesses/${encodeURIComponent(businessId)}/context`, { method: "GET" });
+  }
+
+  async getPosElectronicReadiness(userId:string,businessId:string,currencyCode:string):Promise<PosElectronicReadiness>{
+    return parsePosElectronicReadiness(await this.customerScopedJson<unknown>(userId,"/v1/payments/hubtel/readiness?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store",redirect:"error"}),businessId,currencyCode);
+  }
+  async preparePosElectronicCheckout(actor:{userId:string;businessId:string;branchId:string},saleId:string,amountMinor:number,clientRequestId:string):Promise<string>{
+    const path="/v1/sales/"+encodeURIComponent(saleId),query="?"+new URLSearchParams({businessId:actor.businessId});
+    const raw=await this.customerScopedJson<{sale:MobileSaleDetail}>(actor.userId,path+query,{method:"GET",cache:"no-store",redirect:"error"});
+    if(!collectiblePosSale(raw.sale,actor.businessId,actor.branchId,saleId,amountMinor))throw Error("Original pending payment is not available for this branch.");
+    const checkout=await this.customerScopedJson<unknown>(actor.userId,path+"/hubtel/checkout",{method:"POST",redirect:"error",body:JSON.stringify({businessId:actor.businessId,clientRequestId})});
+    return parsePosHostedCheckout(checkout,saleId,amountMinor);
+  }
+  async verifyPosElectronicPayment(actor:{userId:string;businessId:string;branchId:string},saleId:string,amountMinor:number):Promise<"PAID"|"UNPAID"|"REFUND_REVIEW">{
+    const path="/v1/sales/"+encodeURIComponent(saleId);
+    const current=await this.customerScopedJson<{sale:MobileSaleDetail}>(actor.userId,path+"?"+new URLSearchParams({businessId:actor.businessId}),{method:"GET",cache:"no-store",redirect:"error"});
+    if(!collectiblePosSale(current.sale,actor.businessId,actor.branchId,saleId,amountMinor))throw Error("Reload the original sale before checking payment.");
+    const raw=await this.customerScopedJson<{result:{saleId:string;state:"PAID"|"UNPAID"|"REFUND_REVIEW"}}>(actor.userId,path+"/hubtel/verify",{method:"POST",redirect:"error",body:JSON.stringify({businessId:actor.businessId})});
+    if(raw.result?.saleId!==saleId||!["PAID","UNPAID","REFUND_REVIEW"].includes(raw.result.state))throw Error("Provider verification could not be confirmed.");
+    return raw.result.state;
+  }
+  getPosPriceQuote(userId:string,businessId:string,branchId:string,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>,customerId:string|null=null):Promise<unknown>{
+    return this.customerScopedJson(userId,"/v1/pricing/quote",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify({businessId,branchId,customerId,lines})});
+  }
+
+  getPosBarTabs(userId:string,businessId:string,branchId:string):Promise<unknown>{
+    return this.customerScopedJson(userId,"/v1/bar/tabs?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
   }
 
   getCatalog(businessId: string): Promise<MobileCatalogResponse> {
@@ -383,20 +429,20 @@ export class MobileApiClient {
   getPurchases(businessId:string,branchId:string):Promise<{purchases:MobilePurchase[]}>{
     return this.authorizedJson("/v1/purchases?"+new URLSearchParams({businessId,branchId,limit:"100"}).toString(),{method:"GET"});
   }
-  getPurchase(businessId:string,id:string):Promise<MobilePurchaseDetail>{
-    return this.authorizedJson("/v1/purchases/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId}).toString(),{method:"GET"});
+  getPurchase(businessId:string,id:string,branchId?:string):Promise<MobilePurchaseDetail>{
+    return this.authorizedJson("/v1/purchases/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId,...(branchId?{branchId}:{})}).toString(),{method:"GET"});
   }
   getPurchaseOrders(businessId:string,branchId:string):Promise<{orders:MobilePurchaseOrderSummary[]}>{
     return this.authorizedJson("/v1/purchase-orders?"+new URLSearchParams({businessId,branchId,limit:"100"}).toString(),{method:"GET"});
   }
-  getPurchaseOrder(businessId:string,id:string):Promise<{order:MobilePurchaseOrder}>{
-    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId}).toString(),{method:"GET"});
+  getPurchaseOrder(businessId:string,id:string,branchId?:string):Promise<{order:MobilePurchaseOrder}>{
+    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId,...(branchId?{branchId}:{})}).toString(),{method:"GET"});
   }
   savePurchaseOrder(input:MobilePurchaseOrderInput,revision?:{id:string;expectedUpdatedAt:string}):Promise<{order:MobilePurchaseOrder}>{
     return this.authorizedJson("/v1/purchase-orders"+(revision?"/"+encodeURIComponent(revision.id):""),{method:revision?"PATCH":"POST",body:JSON.stringify({...input,...(revision?{expectedUpdatedAt:revision.expectedUpdatedAt}:{})})});
   }
-  changePurchaseOrderStatus(businessId:string,id:string,action:"issue"|"cancel"):Promise<{order:MobilePurchaseOrder}>{
-    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"/"+action,{method:"POST",body:JSON.stringify({businessId})});
+  changePurchaseOrderStatus(businessId:string,id:string,action:"issue"|"cancel",review?:{branchId:string;expectedUpdatedAt:string;expectedCurrencyCode:string;expectedReceiptCount:number;expectedReceivedTotalMinor:number}):Promise<{order:MobilePurchaseOrder}>{
+    return this.authorizedJson("/v1/purchase-orders/"+encodeURIComponent(id)+"/"+action,{method:"POST",body:JSON.stringify({businessId,...review})});
   }
   createTreasuryAccount(businessId:string,input:MobileAccountDraft):Promise<{account:MobileTreasuryAccount}>{
     return this.authorizedJson("/v1/money-accounts",{method:"POST",body:JSON.stringify({businessId,...input})});
@@ -561,6 +607,50 @@ export class MobileApiClient {
     });
   }
 
+  getMerchantAutomation(userId:string,businessId:string,branchId:string):Promise<MerchantAutomationView>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  saveMerchantAutomation(userId:string,businessId:string,branchId:string,input:MerchantAutomationConfigUpdate):Promise<MerchantAutomationView>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation/config?"+new URLSearchParams({businessId,branchId}),{method:"PUT",redirect:"error",body:JSON.stringify(input)});
+  }
+  proposeMerchantAutomation(userId:string,businessId:string,branchId:string):Promise<MerchantAutomationView&{proposedCount:number}>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation/propose?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error"});
+  }
+  decideMerchantAutomation(userId:string,businessId:string,branchId:string,runId:string,decision:"APPROVE"|"REJECT"):Promise<MerchantAutomationRun>{
+    return this.customerScopedJson(userId,"/v1/intelligence/automation/runs/"+encodeURIComponent(runId)+"/decision?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error",body:JSON.stringify({decision})});
+  }
+  getItemIntelligence(userId:string,businessId:string,branchId:string,itemId:string,horizonDays:7|14|30):Promise<InventoryIntelligenceReport>{
+    return this.customerScopedJson(userId,"/v1/intelligence/inventory?"+new URLSearchParams({businessId,branchId,itemId,horizonDays:String(horizonDays)}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getSyncReview(userId:string,businessId:string,branchId:string):Promise<SyncReviewResponse>{
+    return this.customerScopedJson(userId,"/v1/sync/review?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getBusinessActions(userId:string,businessId:string,branchId:string):Promise<BusinessActionListResponse>{
+    return this.customerScopedJson(userId,"/v1/intelligence/actions?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  generateBusinessActions(userId:string,businessId:string,branchId:string):Promise<BusinessActionListResponse>{
+    return this.customerScopedJson(userId,"/v1/intelligence/actions/generate?"+new URLSearchParams({businessId,branchId}),{method:"POST",redirect:"error"});
+  }
+  updateBusinessAction(userId:string,businessId:string,branchId:string,action:BusinessActionItem,state:BusinessActionState,reviewOutcome?:BusinessReviewOutcome):Promise<BusinessActionItem>{
+    if(action.businessId!==businessId||action.branchId!==branchId)throw new Error("Task context mismatch.");
+    return this.customerScopedJson(userId,"/v1/intelligence/actions/"+encodeURIComponent(action.id)+"?"+new URLSearchParams({businessId,branchId}),{method:"PATCH",redirect:"error",body:JSON.stringify({state,expectedState:action.state,expectedUpdatedAt:action.updatedAt,...(reviewOutcome===undefined?{}:{reviewOutcome})})});
+  }
+  explainBusinessAction(userId:string,businessId:string,branchId:string,actionId:string):Promise<BusinessActionExplanation>{
+    return this.customerScopedJson(userId,"/v1/intelligence/actions/"+encodeURIComponent(actionId)+"/explanation?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getAccountObligationOverview(userId:string,businessId:string,branchId:string,kind:AccountObligationKind,id:string):Promise<AccountObligationOverview>{
+    return this.customerScopedJson(userId,"/v1/intelligence/accounts/"+kind+"/"+encodeURIComponent(id)+"?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getBusinessEntitlementOverview(userId:string,businessId:string):Promise<BusinessEntitlementOverview>{
+    return this.customerScopedJson(userId,"/v1/businesses/"+encodeURIComponent(businessId)+"/entitlements",{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getMerchantBillingOverview(userId:string,businessId:string):Promise<MerchantBillingOverview>{
+    return this.customerScopedJson(userId,"/v1/billing/overview?"+new URLSearchParams({businessId}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+  getBusinessBriefing(userId:string,businessId:string,branchId:string,range:BusinessBriefingRange):Promise<BusinessBriefing>{
+    return this.customerScopedJson(userId,"/v1/intelligence/briefing?"+new URLSearchParams({businessId,branchId,range}),{method:"GET",cache:"no-store",redirect:"error"});
+  }
+
   getBusinessNotifications(businessId: string, branchId: string): Promise<BusinessNotificationsResponse> {
     const query = new URLSearchParams({ businessId, branchId });
     return this.authorizedJson<BusinessNotificationsResponse>(
@@ -579,6 +669,28 @@ export class MobileApiClient {
     );
   }
 
+  /** Economic writes retain their original authenticated operator, branch and
+   * installation. A 401 or uncertain response requires reconciliation with
+   * the same mutation ID, not transparent replay under another session. */
+  async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string;role:string;staffId:string|null},request:SyncPushRequest):Promise<SyncResponse>{
+    if(!request.mutations.length||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Mutation workspace differs from the active branch.");
+    const snapshot=await this.sessionFence.capture();
+    const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
+    if(request.mutations.some(m=>m.clientId!==deviceKey))throw Error("Queued device identity differs from this installation. Preserve the original record for review.");
+    await this.sessionFence.assert(snapshot);
+    const identity=await this.fetchAuthorized("/v1/me",{method:"GET"},snapshot.tokens.accessToken);
+    if(!identity.ok)throw new SessionExpiredError();
+    const me=await readJson<MobileMe>(identity);
+    await this.sessionFence.assert(snapshot);
+    if(me.user?.id!==actor.userId||me.client?.deviceKey!==deviceKey||me.client.platform!==this.options.platform||!me.memberships?.some(m=>m.businessId===actor.businessId&&m.role===actor.role&&m.staffId===actor.staffId&&m.businessStatus==="ACTIVE"))throw new SessionExpiredError("The current operator or installation could not be verified. Sign in again before synchronizing.");
+    const response=await this.fetchAuthorized("/v1/sync",{method:"POST",body:JSON.stringify(request)},snapshot.tokens.accessToken);
+    if(response.status===401)throw new SessionExpiredError();
+    const payload=await readJson<SyncResponse&ApiErrorPayload>(response);
+    await this.sessionFence.assert(snapshot);
+    if(!response.ok)throw apiError(response.status,payload);
+    return payload;
+  }
+
   push(request: SyncPushRequest): Promise<SyncResponse> {
     return this.authorizedJson<SyncResponse>("/v1/sync", {
       method: "POST",
@@ -587,11 +699,12 @@ export class MobileApiClient {
   }
 
   async logout(): Promise<void> {
+    return this.sessionFence.transition(async()=>{
     const session = await this.options.persistence.loadSession();
     try {
       if (session) {
         await this.fetchImpl(`${this.baseUrl}/v1/auth/logout`, {
-          method: "POST",
+          method: "POST",redirect:"error",cache:"no-store",credentials:"omit",
           headers: { authorization: `Bearer ${session.accessToken}` },
         });
       }
@@ -600,80 +713,97 @@ export class MobileApiClient {
     } finally {
       await this.options.persistence.clearSession();
     }
+    return {value:undefined,activate:false};
+    });
+  }
+
+  // Pin every email operation to the same authenticated account and exact tokens.
+  // No refresh/replay after an uncertain POST and no offline queue.
+  async openCommercialEmailSession(userId:string,businessId:string,branchId:string,documentId:string):Promise<CommercialEmailSession>{
+    if(!this.baseUrl.startsWith("https://"))throw new Error("Email delivery requires HTTPS.");
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
+    const assertCurrent=()=>this.sessionFence.assert(snapshot);
+    const send=async(path:string,init:RequestInit)=>{
+      await assertCurrent();
+      const response=await this.fetchAuthorized(path,{...init,redirect:"error",credentials:"omit",cache:"no-store"},session.accessToken);
+      await assertCurrent();
+      if(response.status===401)throw new SessionExpiredError("Refresh the workspace before reviewing an email.");
+      return response;
+    };
+    const meResponse=await send("/v1/me",{method:"GET"});
+    const me=await readJson<MobileMe&ApiErrorPayload>(meResponse);
+    if(!meResponse.ok||me.user?.id!==userId||!me.memberships?.some(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE"&&!!m.staffId&&["OWNER","ADMIN","MANAGER"].includes(m.role)))throw new SessionExpiredError();
+    const root="/v1/commercial-documents/"+encodeURIComponent(documentId)+"/email-deliveries";
+    const scope={businessId,branchId},query="?"+new URLSearchParams(scope);
+    const json=async<T>(path:string,init:RequestInit):Promise<T>=>{
+      const res=await send(path,init);const payload=await readJson<T&ApiErrorPayload>(res);
+      await assertCurrent();if(!res.ok)throw apiError(res.status,payload);return payload;
+    };
+    const post=(path:string,body:object)=>json<{delivery:CommercialEmailDelivery}>(path,{method:"POST",body:JSON.stringify({...scope,...body})});
+    return {
+      assertCurrent,
+      list:()=>json(root+query,{method:"GET"}),
+      prepare:(clientRequestId,recipientEmail)=>post(root,{clientRequestId,recipientEmail}),
+      preview:async deliveryId=>{
+        const res=await send(root+"/"+encodeURIComponent(deliveryId)+"/pdf"+query,{method:"GET"});
+        if(!res.ok||!res.headers.get("content-type")?.toLowerCase().startsWith("application/pdf"))throw new Error("Private PDF unavailable.");
+        const length=Number(res.headers.get("content-length")??0);
+        if(length>2097152)throw new Error("PDF exceeds supported size.");
+        const bytes=new Uint8Array(await res.arrayBuffer());
+        await assertCurrent();
+        if(bytes.length<5||bytes.length>2097152||String.fromCharCode(...bytes.slice(0,5))!=="%PDF-")throw new Error("Invalid PDF.");
+        return bytes;
+      },
+      authorize:(deliveryId,recipientEmail,pdfSha256)=>post(root+"/"+encodeURIComponent(deliveryId)+"/authorize",{recipientEmail,pdfSha256,recipientConfirmed:true,consentConfirmed:true}),
+      cancel:deliveryId=>post(root+"/"+encodeURIComponent(deliveryId)+"/cancel",{})
+    };
   }
 
   async downloadDocumentPdf(kind:"receipt"|"document",businessId:string,branchId:string,id:string,paper:"A5"|"80mm"|"58mm"):Promise<Uint8Array>{
     if(!this.baseUrl.startsWith("https://"))throw new Error("PDF delivery requires HTTPS.");
+    if(!validPdfScope(kind,businessId,branchId,id,paper))throw new Error("Invalid PDF reference or paper size.");
     const path=(kind==="receipt"?"/v1/sales/"+encodeURIComponent(id)+"/receipt.pdf":"/v1/commercial-documents/"+encodeURIComponent(id)+"/pdf")+"?"+new URLSearchParams({businessId,branchId,paper}).toString();
-    const session=await this.options.persistence.loadSession();
-    if(!session)throw new SessionExpiredError();
+    const snapshot=await this.sessionFence.capture(),session=snapshot.tokens;
     // Binary exports must never retry under a different account. A stale
     // session is refreshed through the ordinary workspace request path.
-    const response=await this.fetchAuthorized(path,{method:"GET"},session.accessToken);
+    const response=await this.fetchAuthorized(path,{method:"GET",cache:"no-store",redirect:"error"},session.accessToken);
     if(response.status===401)throw new SessionExpiredError("Refresh the workspace before exporting a PDF.");
-    if(!response.ok)throw new Error("The server could not release a verified PDF.");
-    if(!response.headers.get("content-type")?.toLowerCase().startsWith("application/pdf"))throw new Error("The response is not a PDF.");
-    const length=Number(response.headers.get("content-length")??0);
-    if(length>6_000_000)throw new Error("PDF exceeds the supported size.");
-    const data=new Uint8Array(await response.arrayBuffer());
-    if(data.length<5||data.length>6_000_000||String.fromCharCode(...data.slice(0,5))!=="%PDF-")throw new Error("Invalid PDF response.");
-    const active=await this.options.persistence.loadSession();
-    if(!active||active.accessToken!==session.accessToken||active.refreshToken!==session.refreshToken)throw new SessionExpiredError("Session changed during PDF export.");
+    const data=await readVerifiedPdfBytes(response);
+    await this.sessionFence.assert(snapshot);
     return data;
   }
 
-  private async authorizedJson<T>(path: string, init: RequestInit): Promise<T> {
-    const session = await this.options.persistence.loadSession();
-    if (!session) throw new SessionExpiredError();
-
-    let response = await this.fetchAuthorized(path, init, session.accessToken);
-    if (response.status === 401) {
-      const refreshed = await this.refreshAfterUnauthorized(session.accessToken);
-      response = await this.fetchAuthorized(path, init, refreshed.accessToken);
-      if (response.status === 401) {
-        await this.options.persistence.clearSession();
+  private async authorizedJson<T>(path:string,init:RequestInit):Promise<T>{
+    let snapshot=await this.sessionFence.capture();
+    let response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+    if(response.status===401){
+      snapshot=await this.sessionFence.refresh(snapshot,token=>this.requestRefresh(token));
+      await this.sessionFence.assert(snapshot);
+      response=await this.fetchAuthorized(path,init,snapshot.tokens.accessToken);
+      if(response.status===401){
+        await this.sessionFence.invalidate(snapshot);
         throw new SessionExpiredError();
       }
     }
-
-    const payload = await readJson<T & ApiErrorPayload>(response);
-    if (!response.ok) throw apiError(response.status, payload);
+    const payload=await readJson<T&ApiErrorPayload>(response);
+    await this.sessionFence.assert(snapshot);
+    if(!response.ok)throw apiError(response.status,payload);
     return payload;
   }
 
-  private fetchAuthorized(path: string, init: RequestInit, accessToken: string): Promise<Response> {
-    const headers: Record<string, string> = { authorization: `Bearer ${accessToken}` };
-    if (init.body !== undefined) headers["content-type"] = "application/json";
-    return this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+  private fetchAuthorized(path:string,init:RequestInit,accessToken:string):Promise<Response>{
+    const headers:Record<string,string>={authorization:`Bearer ${accessToken}`};
+    if(init.body!==undefined)headers["content-type"]="application/json";
+    return this.fetchImpl(this.baseUrl+path,{...init,redirect:"error",cache:"no-store",credentials:"omit",headers});
   }
 
-  private async refreshAfterUnauthorized(rejectedAccessToken: string): Promise<MobileSessionTokens> {
-    const current = await this.options.persistence.loadSession();
-    if (!current) throw new SessionExpiredError();
-    if (current.accessToken !== rejectedAccessToken) return current;
-    if (this.refreshInFlight) return this.refreshInFlight;
-
-    const refresh = this.performRefresh(current.refreshToken).finally(() => {
-      if (this.refreshInFlight === refresh) this.refreshInFlight = null;
-    });
-    this.refreshInFlight = refresh;
-    return refresh;
-  }
-
-  private async performRefresh(refreshToken: string): Promise<MobileSessionTokens> {
-    const response = await this.fetchImpl(`${this.baseUrl}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const payload = await readJson<SessionResponse & ApiErrorPayload>(response);
-    if (!response.ok || !isSessionTokens(payload.session)) {
-      await this.options.persistence.clearSession();
-      throw new SessionExpiredError(payload.message);
-    }
-    await this.options.persistence.saveSession(payload.session);
+  private async requestRefresh(refreshToken:string):Promise<MobileSessionTokens|null>{
+    const response=await this.fetchImpl(this.baseUrl+"/v1/auth/refresh",{method:"POST",redirect:"error",cache:"no-store",credentials:"omit",headers:{"content-type":"application/json"},body:JSON.stringify({refreshToken})});
+    const payload=await readJson<SessionResponse&ApiErrorPayload>(response);
+    if(!response.ok||!isSessionTokens(payload.session))return null;
     return payload.session;
   }
+
 }
 
 async function readJson<T>(response: Response): Promise<T> {

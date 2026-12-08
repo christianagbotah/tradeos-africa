@@ -103,6 +103,7 @@ export class HubtelRefundClient {
           authorization:"Basic "+Buffer.from(this.options.apiId+":"+this.options.apiKey).toString("base64"),
         },
         body:JSON.stringify({callbackUrl:valid.callbackUrl}),
+        redirect:"error",
         signal:AbortSignal.timeout(10000),
       });
     }catch{

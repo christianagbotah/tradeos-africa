@@ -158,6 +158,73 @@ describe("Business action queue", () => {
     expect(history.json().events.every((e: { actorDisplayName: string }) => e.actorDisplayName === "Action Owner")).toBe(true);
   });
 
+  it("records optional completion feedback once, without accepting arbitrary evidence",async()=>{
+    const b=await owner("outcome");await addAlert(b);
+    const gen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});
+    const t=gen.json().items[0];
+    const url="/v1/intelligence/actions/"+t.id+params(b);
+    const payload={state:"DONE",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt,reviewOutcome:"USEFUL"};
+    for(const invalid of [{...payload,reviewOutcome:"PROFIT_GUARANTEED"},{...payload,state:"SNOOZED"},{...payload,expectedUpdatedAt:undefined}]){
+      expect((await app.inject({method:"PATCH",url,headers:b.headers,payload:invalid})).statusCode).toBe(400);
+    }
+    expect((await app.inject({method:"PATCH",url,headers:b.headers,payload})).statusCode).toBe(200);
+    expect((await app.inject({method:"PATCH",url,headers:b.headers,payload})).statusCode).toBe(409);
+    const history=await app.inject({method:"GET",url:"/v1/intelligence/actions/"+t.id+"/history"+params(b),headers:b.headers});
+    expect(history.statusCode).toBe(200);
+    expect(history.json().events.filter((e:{reviewOutcome?:string})=>e.reviewOutcome)).toHaveLength(1);
+    expect(history.json().events.find((e:{reviewOutcome?:string})=>e.reviewOutcome).reviewOutcome).toBe("USEFUL");
+    const rows=await pool.query("SELECT evidence FROM business_action_events WHERE action_id=$1 AND to_state='DONE'",[t.id]);
+    expect(rows.rows).toEqual([{evidence:{reviewOutcome:"USEFUL"}}]);
+  });
+
+  it("uses recent distinct reviewed alerts for a bounded advisory tie-breaker without lowering critical tasks",async()=>{
+    const b=await owner("review-order");
+    const a=await owner("review-foreign");
+    const oldIds=[];
+    for(let i=0;i<3;i++)oldIds.push(await addAlert(b,"MEDIUM"));
+    const generate=()=>app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});
+    const gen=await generate();
+    expect(gen.statusCode).toBe(200);
+    for(const t of gen.json().items){
+      const completed=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+t.id+params(b),headers:b.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt,reviewOutcome:"NOT_USEFUL"}});
+      expect(completed.statusCode).toBe(200);
+    }
+    const other=await addAlert(b,"MEDIUM");
+    await pool.query("UPDATE business_attention_items SET rule_code='PAYABLES_OVERDUE' WHERE id=$1",[other]);
+    const same=await addAlert(b,"MEDIUM");
+    const critical=await addAlert(b,"CRITICAL");
+    const result=await generate();
+    expect(result.statusCode,result.body).toBe(200);
+    const tasks=result.json().items;
+    const open=tasks.filter((t:{state:string})=>t.state==="OPEN");
+    expect(open.map((t:{sourceAttentionId:string})=>t.sourceAttentionId)).toEqual([critical,other,same]);
+    expect(open[2].reviewPriority).toEqual({basis:"RECENT_LOW_USEFULNESS",reviewed:3,notUseful:3});
+    expect(open[0].reviewPriority).toBeUndefined();
+    expect(open[1].reviewPriority).toBeUndefined();
+    const foreign=await addAlert(a,"MEDIUM");
+    const foreignGen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(a),headers:a.headers});
+    expect(foreignGen.json().items[0]).toMatchObject({sourceAttentionId:foreign});
+    expect(foreignGen.json().items[0].reviewPriority).toBeUndefined();
+    const reopened=tasks.find((t:{sourceAttentionId:string})=>t.sourceAttentionId===oldIds[0]);
+    const change=await app.inject({method:"PATCH",url:"/v1/intelligence/actions/"+reopened.id+params(b),headers:b.headers,payload:{state:"OPEN",expectedState:"DONE",expectedUpdatedAt:reopened.updatedAt}});
+    expect(change.statusCode).toBe(200);
+    const read=await app.inject({method:"GET",url:"/v1/intelligence/actions"+params(b),headers:b.headers});
+    expect(read.json().items.find((t:{sourceAttentionId:string})=>t.sourceAttentionId===same).reviewPriority).toBeUndefined();
+  });
+
+  it("rejects a reviewed stale revision even if the task was reopened to its original state",async()=>{
+    const b=await owner("revision");await addAlert(b);
+    const gen=await app.inject({method:"POST",url:"/v1/intelligence/actions/generate"+params(b),headers:b.headers});
+    const t=gen.json().items[0];
+    const path="/v1/intelligence/actions/"+t.id+params(b);
+    const done=await app.inject({method:"PATCH",url:path,headers:b.headers,payload:{state:"DONE",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt}});
+    expect(done.statusCode).toBe(200);
+    const reopened=await app.inject({method:"PATCH",url:path,headers:b.headers,payload:{state:"OPEN",expectedState:"DONE",expectedUpdatedAt:done.json().updatedAt}});
+    expect(reopened.statusCode).toBe(200);
+    const stale=await app.inject({method:"PATCH",url:path,headers:b.headers,payload:{state:"SNOOZED",expectedState:"OPEN",expectedUpdatedAt:t.updatedAt}});
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toBe("BUSINESS_ACTION_STALE");
+  });
   it("blocks foreign tenants, branches, suspended businesses and unauthorized roles", async () => {
     const a = await owner("scope-a");
     const b = await owner("scope-b");

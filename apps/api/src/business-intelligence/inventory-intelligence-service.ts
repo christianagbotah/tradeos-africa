@@ -26,7 +26,7 @@ export class InventoryIntelligenceError extends Error {
  */
 export async function loadInventoryIntelligence(
   pool: DatabasePool, businessId: string, branchId: string,
-  planningHorizonDays: InventoryPlanningHorizon = 14, asOf = new Date(),
+  planningHorizonDays: InventoryPlanningHorizon = 14, asOf = new Date(), itemId:string|null=null,
 ): Promise<InventoryIntelligenceReport> {
   if (![7, 14, 30].includes(planningHorizonDays)) {
     throw new InventoryIntelligenceError("Planning horizon must be 7, 14 or 30 days");
@@ -68,11 +68,11 @@ export async function loadInventoryIntelligence(
         "  MAX(im.occurred_at) FILTER (WHERE im.reason='SALE' AND im.quantity_delta<0",
         "    AND im.occurred_at<=$3::timestamptz) AS last_sale_at",
         "  FROM inventory_movements im",
-        "  WHERE im.business_id=$1 AND im.branch_id=$2",
+        "  WHERE im.business_id=$1 AND im.branch_id=$2 AND ($5::uuid IS NULL OR im.item_id=$5)",
         "  GROUP BY im.item_id",
         "), valuations AS (",
         "  SELECT item_id,COALESCE(SUM(value_minor),0) AS inventory_value_minor",
-        "  FROM inventory_valuations WHERE business_id=$1 AND branch_id=$2 GROUP BY item_id",
+        "  FROM inventory_valuations WHERE business_id=$1 AND branch_id=$2 AND ($5::uuid IS NULL OR item_id=$5) GROUP BY item_id",
         ")",
         "SELECT ci.id,ci.sku,ci.name,ci.stock_unit_code,",
         "  COALESCE(m.available,0) AS available,",
@@ -87,11 +87,12 @@ export async function loadInventoryIntelligence(
         "LEFT JOIN movement m ON m.item_id=ci.id",
         "LEFT JOIN valuations v ON v.item_id=ci.id",
         "WHERE ci.business_id=$1 AND ci.kind='PRODUCT' AND ci.track_stock=true",
-        "  AND ci.is_active=true AND ci.stock_unit_code IS NOT NULL",
+        "  AND ci.is_active=true AND ci.stock_unit_code IS NOT NULL AND ($5::uuid IS NULL OR ci.id=$5)",
         "ORDER BY ci.name,ci.id LIMIT $4::integer",
       ].join(" "),
-      [businessId, branchId, asOf.toISOString(), MAX_ITEMS + 1],
+      [businessId, branchId, asOf.toISOString(), itemId?1:MAX_ITEMS + 1,itemId],
     );
+    if(itemId&&!rows.rows.length)throw new InventoryIntelligenceError("Tracked item unavailable",404,"INVENTORY_ITEM_NOT_FOUND");
     const items = rows.rows.slice(0, MAX_ITEMS).map((row) =>
       evaluateInventoryAdvisory(row, asOf, planningHorizonDays));
     return {

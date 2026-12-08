@@ -10,10 +10,10 @@
  *   - SIGNED OUT: renders an AccessState.
  *   - READY: loads customers from the API; on failure renders an AccessState.
  */
-import { useEffect, useMemo, useState } from "react";
+import {CustomerDirectory} from "./CustomerDirectory.js";
+import { useMemo, useState } from "react";
 import type { DesktopCustomerRow, ScreenId } from "../lib/types.js";
 import { SAMPLE_CUSTOMERS } from "../lib/sample-data.js";
-import type { DesktopCustomerListResponse } from "../lib/desktop-api-client.js";
 import type { DesktopRuntime, DesktopReadyState } from "../lib/desktop-runtime.js";
 import { fmtMoneyMinor, fmtDate } from "../lib/format.js";
 import { EmptyState } from "../components/EmptyState.js";
@@ -37,79 +37,16 @@ export interface CustomersProps {
   onNavigate: (id: ScreenId) => void;
 }
 
-export function Customers({ runtime, ready, online, demoMode, onSignIn }: CustomersProps) {
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<StatusFilter>("all");
-  const [rows, setRows] = useState<readonly DesktopCustomerRow[]>(demoMode ? SAMPLE_CUSTOMERS : []);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (demoMode || !runtime || !ready) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    runtime.api.getCustomers(ready.membership.businessId)
-      .then((res: DesktopCustomerListResponse) => {
-        if (cancelled) return;
-        setRows(res.items);
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [demoMode, runtime, ready, online]);
-
-  const filtered = useMemo(() => {
-    return rows.filter((c) => {
-      const matchesQuery =
-        !query ||
-        c.name.toLowerCase().includes(query.toLowerCase()) ||
-        (c.phone ?? "").includes(query);
-      const matchesStatus = status === "all" || (status === "active" && c.active) || (status === "inactive" && !c.active);
-      return matchesQuery && matchesStatus;
-    });
-  }, [rows, query, status]);
-
-  const totalBalanceMinor = rows.reduce((s, c) => s + c.balanceMinor, 0);
-  const totalLtvMinor = rows.reduce((s, c) => s + c.lifetimeValueMinor, 0);
-
-  if (demoMode) {
-    return <CustomersBody demoMode rows={filtered} query={query} onQueryChange={setQuery} status={status} onStatusChange={setStatus} totalBalanceMinor={totalBalanceMinor} totalLtvMinor={totalLtvMinor} count={rows.length} activeCount={rows.filter((c) => c.active).length} owingCount={rows.filter((c) => c.balanceMinor > 0).length} />;
-  }
-  if (!ready || !runtime) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="sign-in-required" onSignIn={onSignIn} />
-      </div>
-    );
-  }
-  if (loading && rows.length === 0) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <div className="dsk-empty" style={{ minHeight: "320px" }}>
-          <div className="dsk-empty__title">Loading customers\u2026</div>
-        </div>
-      </div>
-    );
-  }
-  if (error && rows.length === 0) {
-    return (
-      <div className="dsk-screen">
-        <ScreenHeader />
-        <AccessState kind="api-unavailable" detail={error} />
-      </div>
-    );
-  }
-  return <CustomersBody rows={filtered} query={query} onQueryChange={setQuery} status={status} onStatusChange={setStatus} totalBalanceMinor={totalBalanceMinor} totalLtvMinor={totalLtvMinor} count={rows.length} activeCount={rows.filter((c) => c.active).length} owingCount={rows.filter((c) => c.balanceMinor > 0).length} />;
+export function Customers({runtime,ready,online,demoMode,onSignIn}:CustomersProps){
+ if(demoMode)return <DemoCustomers/>;
+ if(!runtime||!ready)return <div className="dsk-screen"><ScreenHeader/><AccessState kind="sign-in-required" onSignIn={onSignIn}/></div>;
+ return <CustomerDirectory key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId,online])} runtime={runtime} ready={ready} online={online}/>;
+}
+function DemoCustomers(){
+ const [query,setQuery]=useState(""),[status,setStatus]=useState<StatusFilter>("all");
+ const rows=SAMPLE_CUSTOMERS;
+ const filtered=useMemo(()=>rows.filter(c=>(!query||c.name.toLowerCase().includes(query.toLowerCase())||(c.phone??"").includes(query))&&(status==="all"||(status==="active"&&c.active)||(status==="inactive"&&!c.active))),[query,status,rows]);
+ return <CustomersBody demoMode rows={filtered} query={query} onQueryChange={setQuery} status={status} onStatusChange={setStatus} totalBalanceMinor={rows.reduce((n,c)=>n+c.balanceMinor,0)} totalLtvMinor={rows.reduce((n,c)=>n+c.lifetimeValueMinor,0)} count={rows.length} activeCount={rows.filter(c=>c.active).length} owingCount={rows.filter(c=>c.balanceMinor>0).length}/>;
 }
 
 function ScreenHeader() {

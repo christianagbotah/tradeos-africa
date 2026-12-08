@@ -11,6 +11,7 @@ export type GatewayRequest={
   customerEmail:string;returnUrl:string;method:GatewayTender;
 };
 export type GatewayCheckout={reference:string;checkoutUrl:string};
+export type GatewayAdapterEnvironment="TEST"|"LIVE";
 export type GatewayVerification={
   status:"PAID"|"UNPAID";reference:string;currencyCode:string;
   amountMinor:number|null;method:GatewayTender|null;transactionId:string|null;
@@ -84,7 +85,7 @@ async function send(fetchImpl:typeof fetch,url:string,secret:string,
     method,headers:{authorization:"Bearer "+secret,accept:"application/json",
       ...(method==="POST"?{"content-type":"application/json"}:{})},
     ...(method==="POST"?{body:JSON.stringify(body)}:{}),
-    signal:AbortSignal.timeout(12000),
+    redirect:"error",signal:AbortSignal.timeout(12000),
   });}catch{throw new GatewayAdapterError(
     "Could not reach payment provider.","GATEWAY_UNAVAILABLE",503);}
   return getJson(response);
@@ -112,9 +113,17 @@ function safeId(value:unknown):string|null{
   if(typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(value))return value;
   return null;
 }
+/** Explicit environment validation for production callers. Legacy test fixtures
+ * and existing TEST-only orchestrators are unchanged until separately migrated. */
+function requireKeyEnvironment(provider:"PAYSTACK"|"FLUTTERWAVE",secret:string,environment:GatewayAdapterEnvironment|undefined){
+ if(!environment)return;
+ const correct=provider==="PAYSTACK"?secret.startsWith(environment==="LIVE"?"sk_live_":"sk_test_"):secret.startsWith(environment==="LIVE"?"FLWSECK-":"FLWSECK_TEST-");
+ if(!correct)throw new GatewayAdapterError("Provider key does not match the requested environment.","GATEWAY_KEY_ENVIRONMENT_MISMATCH",403);
+}
 export class PaystackHostedAdapter{
   constructor(private readonly secret:string,
-    private readonly fetchImpl:typeof fetch=fetch){
+    private readonly fetchImpl:typeof fetch=fetch,private readonly environment?:GatewayAdapterEnvironment){
+    requireKeyEnvironment("PAYSTACK",secret,environment);
     if(!secretValid(secret))throw new GatewayAdapterError(
       "Paystack credentials are not configured.","GATEWAY_CONFIG_INVALID",503);
   }
@@ -153,6 +162,8 @@ export class PaystackHostedAdapter{
     const data=result.data;
     if(data.reference!==input.reference)throw new GatewayAdapterError(
       "Paystack reference mismatch.","GATEWAY_VERIFICATION_MISMATCH",409);
+    if(this.environment&&data.domain!==this.environment.toLowerCase())throw new GatewayAdapterError(
+      "Paystack response belongs to another payment environment.","GATEWAY_VERIFICATION_ENVIRONMENT_MISMATCH",409);
     if(data.status!=="success")return {
       status:"UNPAID",reference:input.reference,
       currencyCode:input.currencyCode,amountMinor:null,method:null,transactionId:null};
@@ -173,7 +184,8 @@ const FLUTTERWAVE_MOMO:Readonly<Record<string,string>>={
 };
 export class FlutterwaveHostedAdapter{
   constructor(private readonly secret:string,
-    private readonly fetchImpl:typeof fetch=fetch){
+    private readonly fetchImpl:typeof fetch=fetch,private readonly environment?:GatewayAdapterEnvironment){
+    requireKeyEnvironment("FLUTTERWAVE",secret,environment);
     if(!secretValid(secret))throw new GatewayAdapterError(
       "Flutterwave credentials are not configured.","GATEWAY_CONFIG_INVALID",503);
   }
@@ -196,6 +208,26 @@ export class FlutterwaveHostedAdapter{
     }
     return {reference:input.reference,
       checkoutUrl:trustedCheckout(result.data.link,["checkout.flutterwave.com"])};
+  }
+  /** Verify by the original TradeOS reference, not an untrusted callback ID.
+   * Reference lookup is discovery only; the transaction-specific verification
+   * must independently confirm the same reference, amount, currency and tender. */
+  async verifyByReference(input:GatewayVerificationRequest):Promise<GatewayVerification>{
+    validateVerificationRequest(input);
+    const result=await send(this.fetchImpl,
+      "https://api.flutterwave.com/v3/transactions/verify_by_reference?"+new URLSearchParams({tx_ref:input.reference}),
+      this.secret,"GET");
+    if(result.status!=="success"||!isObject(result.data))throw new GatewayAdapterError(
+      "Flutterwave reference lookup was not conclusive.","GATEWAY_VERIFICATION_INVALID");
+    const data=result.data;
+    if(data.tx_ref!==input.reference)throw new GatewayAdapterError(
+      "Flutterwave reference mismatch.","GATEWAY_VERIFICATION_MISMATCH",409);
+    if(data.status!=="successful")return {status:"UNPAID",reference:input.reference,
+      currencyCode:input.currencyCode,amountMinor:null,method:null,transactionId:null};
+    const id=safeId(data.id);
+    if(!id||!/^([1-9][0-9]{0,15})$/.test(id))throw new GatewayAdapterError(
+      "Flutterwave did not return a safe transaction identifier.","GATEWAY_VERIFICATION_INVALID");
+    return this.verify(input,id);
   }
   async verify(input:GatewayVerificationRequest,providerTransactionId:string):Promise<GatewayVerification>{
     validateVerificationRequest(input);

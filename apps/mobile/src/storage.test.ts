@@ -169,3 +169,23 @@ describe("MobilePersistence commerce cache", () => {
     expect(await persistence.loadInventoryCache("business-a", "branch-a")).toBeNull();
   });
 });
+
+it("preserves empty strings, duplicate IDs and mismatched rejected receipts",async()=>{
+ const rejected={mutation,result:{clientMutationId:"other-id",status:"REJECTED",serverReceivedAt:mutation.occurredAt},failedAt:mutation.occurredAt};
+ for(const raw of ["",JSON.stringify({pending:[mutation,mutation],failed:[]}),JSON.stringify({pending:[],failed:[rejected]}),JSON.stringify({pending:[mutation],failed:[{...rejected,result:{...rejected.result,clientMutationId:mutation.clientMutationId}}]})]){
+  const plain=new MemoryStorage();plain.values.set("tradeos.mobile.queue.v1",raw);
+  const store=new AsyncQueueSnapshotStorage(plain);
+  await expect(store.load()).rejects.toBeInstanceOf(QueueStorageCorruptError);
+  await expect(store.save({pending:[],failed:[]})).rejects.toBeInstanceOf(QueueStorageCorruptError);
+  expect(plain.values.get("tradeos.mobile.queue.v1")).toBe(raw);expect(plain.removed).toEqual([]);
+ }
+});
+
+it("does not generate a new installation identity while original queued data exists",async()=>{
+ const plain=new MemoryStorage(),secure=new MemoryStorage();
+ const storage=new AsyncQueueSnapshotStorage(plain);
+ await storage.save({pending:[mutation],failed:[]});
+ const persistence=new MobilePersistence(plain,secure,()=>"replacement");
+ await expect(persistence.getOrCreateDeviceKey()).rejects.toThrow(/identity is missing/i);
+ expect(await storage.load()).toEqual({pending:[mutation],failed:[]});
+});

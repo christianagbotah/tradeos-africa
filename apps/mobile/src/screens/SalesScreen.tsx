@@ -5,6 +5,8 @@ import { Card } from "../components/Card";
 import type {SaleReversal} from "../sale-reversal";
 import type {ReceiptOutcome} from "../customer-payment";
 import type {MobileActionFeedback} from "../action-feedback";
+import {HeldReceiptEvidenceCard} from "./HeldReceiptEvidenceCard";
+import type {MobileRuntime} from "../runtime";
 import { PostedSalesHistory } from "./PostedSalesHistory";
 import type { MobileApiClient } from "../api-client";
 import { IconTile } from "../components/icons";
@@ -18,9 +20,10 @@ export type SalesScreenProps = {
   onGoToSell: () => void;
   onReversal:(input:SaleReversal)=>Promise<ReceiptOutcome>;
   onFeedback:(feedback:MobileActionFeedback)=>void;
+  onLookupHeldReceipts:()=>ReturnType<MobileRuntime["getHeldReceiptEvidence"]>;
 };
 
-export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFeedback }: SalesScreenProps) {
+export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFeedback,onLookupHeldReceipts }: SalesScreenProps) {
   if (snapshot.bootstrap?.status !== "READY") return null;
   const ready = snapshot.bootstrap;
   const queue = ready.queue;
@@ -43,17 +46,18 @@ export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFee
         </View>
         <View style={styles.statGrid}>
           <QueueMetric label="Pending sync" value={queue.pending} color={queue.pending>0?colors.warning:colors.textStrong}/>
-          <QueueMetric label="Other business" value={queue.blocked} color={queue.blocked>0?colors.info:colors.textStrong}/>
+          <QueueMetric label="Held for review" value={queue.blocked} color={queue.blocked>0?colors.info:colors.textStrong}/>
           <QueueMetric label="Needs review" value={queue.failed} color={queue.failed>0?colors.danger:colors.textStrong}/>
         </View>
-        {queue.blocked>0?<Text style={styles.helperText}>Other business records are held locally until that business is active.</Text>:null}
+        {queue.blocked>0?<Text style={styles.helperText}>Records from other branches or operators, and records without original operator attribution, remain on this device. Switch to the original workspace or contact your administrator. Do not enter replacement transactions.</Text>:null}
         {snapshot.online === false?<Banner tone="info" title="Working offline" message="Pending records will sync automatically when you reconnect."/>:null}
-        {queue.failed>0?<Banner tone="danger" title="Needs review" message="Rejected transactions are preserved on this device. Open the web workspace to inspect the reason and resubmit, or contact your business admin."/>:null}
+        {queue.failed>0?<Banner tone="danger" title="Needs review" message="Rejected transactions are preserved on this device. Contact your business administrator for supervised reconciliation. Do not create a replacement transaction."/>:null}
       </Card>
 
+      {["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)&&<HeldReceiptEvidenceCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} online={snapshot.online===true} disabled={snapshot.syncing||snapshot.checkoutBusy} load={onLookupHeldReceipts}/>}
       <PostedSalesHistory
         key={ready.user.id+":"+ready.membership.businessId+":"+ready.branch.id+":"+ready.membership.role}
-        api={api} businessId={ready.membership.businessId} branchId={ready.branch.id}
+        api={api} userId={ready.user.id} businessId={ready.membership.businessId} branchId={ready.branch.id}
         role={ready.membership.role} timezone={ready.branch.timezone}
         online={snapshot.online===true} syncing={snapshot.syncing} pendingCount={queue.pending} onReversal={onReversal} onFeedback={onFeedback}/>
     </ScrollView>

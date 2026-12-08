@@ -37,7 +37,24 @@ export interface SendResult {
   messageId:string;accepted:boolean;
 }
 export type DocumentEmailSender=(job:DeliveryJob)=>Promise<SendResult>;
-export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResult>{
+export interface VerifiedDocumentEmailJob {
+  id:string;sender_email:string;recipient_email:string;recipient_name:string;
+  subject:string;body_text:string;
+}
+/** SMTP acceptance must be an explicit exact recipient match. Accept the
+ * legacy structured address shape only when its address is a string.
+ * Reject malformed provider responses without claiming delivery. */
+export function smtpAcceptedRecipient(accepted: unknown, recipient: string): boolean {
+  if (!Array.isArray(accepted) || !EMAIL.test(recipient)) return false;
+  return accepted.some((entry: unknown) => {
+    const address = typeof entry === "string" ? entry :
+      entry !== null && typeof entry === "object" && "address" in entry
+        ? entry.address : null;
+    return typeof address === "string" && address.toLowerCase() === recipient.toLowerCase();
+  });
+}
+/** One verified TLS transport for supplier and customer PDF delivery. */
+export async function smtpSendVerifiedDocument(job:VerifiedDocumentEmailJob,attachment:{filename:string;content:Buffer}):Promise<SendResult>{
   const config=documentEmailConfig();
   if(!config.ready||!config.senderEmail||job.sender_email!==config.senderEmail)
     throw new Error("DOC_SMTP_NOT_READY");
@@ -53,22 +70,25 @@ export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResu
     pool:false,
   } as SMTPTransport.Options);
   try{
-    const pdf = await renderSupplierPurchaseOrderPdf(job.payload_snapshot);
-    const filename = supplierPurchaseOrderPdfFilename(job.document_number);
     const result=await transporter.sendMail({
       from:{name:config.senderName,address:config.senderEmail},
       to:{name:job.recipient_name,address:job.recipient_email},
       subject:job.subject,text:job.body_text,
-      attachments:[{filename,content:pdf,contentType:"application/pdf",
+      attachments:[{filename:attachment.filename,content:attachment.content,contentType:"application/pdf",
         contentDisposition:"attachment"}],
       headers:{"X-TradeOS-Delivery-Id":job.id},
       disableFileAccess:true,disableUrlAccess:true,
     });
     return {messageId:String(result.messageId??"").slice(0,255),
-      accepted:result.accepted.some(address=>
-        (typeof address==="string"?address:address.address).toLowerCase()===
-        job.recipient_email.toLowerCase())};
+      accepted:smtpAcceptedRecipient(result.accepted,job.recipient_email)};
   }finally{transporter.close();}
+}
+export async function smtpSendSupplierDocument(job:DeliveryJob):Promise<SendResult>{
+  const config=documentEmailConfig();
+  if(!config.ready||!config.senderEmail||job.sender_email!==config.senderEmail)
+    throw new Error("DOC_SMTP_NOT_READY");
+  const pdf=await renderSupplierPurchaseOrderPdf(job.payload_snapshot);
+  return smtpSendVerifiedDocument(job,{filename:supplierPurchaseOrderPdfFilename(job.document_number),content:pdf});
 }
 async function audit(tx:DatabaseClient,job:DeliveryJob,eventType:string) {
   await tx.query(`INSERT INTO audit_events(
@@ -147,24 +167,50 @@ export async function processSupplierDeliveryOnce(
     // SMTP failures after DATA are ambiguous. No raw server response,
     // credentials or recipient contents are logged or stored.
   }
+  // Only the worker owning this exact live attempt can finalize it.
+  // A stale recovery or a reviewed retry may have advanced the row while
+  // the original SMTP connection was still returning its acknowledgement.
+  if(accepted&&!providerId.trim()){
+    accepted=false;errorCode="SMTP_ACKNOWLEDGEMENT_MISSING";
+  }
   const state=accepted?"ACCEPTED":"REVIEW_REQUIRED";
-  await withTransaction(pool,async tx=>{
-    await tx.query(`UPDATE supplier_document_deliveries SET status=$3,
+  return withTransaction(pool,async tx=>{
+    const claimed=(await tx.query<{status:string;attempt_count:number}>(
+      `SELECT status,attempt_count FROM supplier_document_deliveries
+        WHERE business_id=$1 AND id=$2 FOR UPDATE`,
+      [job.business_id,job.id])).rows[0];
+    const attempt=(await tx.query<{status:string}>(
+      `SELECT status FROM supplier_document_delivery_attempts
+        WHERE business_id=$1 AND delivery_id=$2 AND attempt_number=$3 FOR UPDATE`,
+      [job.business_id,job.id,job.attempt_count])).rows[0];
+    if(claimed?.status!=="SENDING"||claimed.attempt_count!==job.attempt_count||
+      attempt?.status!=="STARTED"){
+      await tx.query(`INSERT INTO audit_events(
+        business_id,branch_id,event_type,entity_type,entity_id,payload)
+        VALUES($1,$2,'SUPPLIER_DOCUMENT_LATE_SMTP_OUTCOME','SUPPLIER_DOCUMENT_DELIVERY',$3,$4::jsonb)`,
+        [job.business_id,job.branch_id,job.id,JSON.stringify({
+          orderId:job.purchase_order_id,attempt:job.attempt_count,
+          observedAcceptance:accepted,providerMessageId:providerId||null,
+          currentStatus:claimed?.status??null,currentAttempt:claimed?.attempt_count??null,
+        })]);
+      return "REVIEW_REQUIRED" as const;
+    }
+    const updated=await tx.query(`UPDATE supplier_document_deliveries SET status=$3,
       provider_message_id=$4,last_error_code=$5,updated_at=now(),
       accepted_at=CASE WHEN $3='ACCEPTED' THEN now() ELSE accepted_at END
-      WHERE business_id=$1 AND id=$2 AND status='SENDING'`,
-      [job.business_id,job.id,state,providerId||null,
-        accepted?null:errorCode]);
-    await tx.query(`UPDATE supplier_document_delivery_attempts
+      WHERE business_id=$1 AND id=$2 AND status='SENDING' AND attempt_count=$6`,
+      [job.business_id,job.id,state,providerId||null,accepted?null:errorCode,job.attempt_count]);
+    if(updated.rowCount!==1)throw new Error("DELIVERY_FINALIZATION_CONFLICT");
+    const updatedAttempt=await tx.query(`UPDATE supplier_document_delivery_attempts
       SET status=$4,provider_message_id=$5,error_code=$6,finished_at=now()
       WHERE business_id=$1 AND delivery_id=$2 AND attempt_number=$3
         AND status='STARTED'`,
-      [job.business_id,job.id,job.attempt_count,state,providerId||null,
-        accepted?null:errorCode]);
+      [job.business_id,job.id,job.attempt_count,state,providerId||null,accepted?null:errorCode]);
+    if(updatedAttempt.rowCount!==1)throw new Error("DELIVERY_ATTEMPT_FINALIZATION_CONFLICT");
     await audit(tx,job,accepted?
       "SUPPLIER_DOCUMENT_EMAIL_ACCEPTED":"SUPPLIER_DOCUMENT_EMAIL_REVIEW_REQUIRED");
+    return state;
   });
-  return state;
 }
 export function startSupplierDeliveryScheduler(pool:DatabasePool){
   const config=documentEmailConfig();

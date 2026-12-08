@@ -14,8 +14,8 @@
  */
 
 import {
-  OfflineMutationQueue,
-  type FlushSummary,
+  OfflineMutationQueue,stampNativeMutation,matchesNativeCaptureActor,selectHeldDeviceReceiptIds,isMutationServerReady,
+  type QueuedMutation,type FlushSummary,
   type QueueSnapshotStorage,
   type QueueState,
   type SyncTransport,
@@ -30,10 +30,14 @@ import {
   type DesktopMembership,
   type DesktopUser,
 } from "./desktop-api-client.js";
+import {canRecordDesktopReceipt,eligibleReceivingAccounts,validCustomerRecord,type CustomerReceiptInput} from "./customer-directory.js";
+import {desktopCartStockError,desktopStockFactor,DesktopStockLimitError} from "./desktop-stock-guard.js";
+import {lastKnownSellableStock} from "./stock-evidence.js";
 import { buildSaleMutation } from "./sale-mutation.js";
 import type {
   DesktopCartLine,
   DesktopPaymentMethod,
+  DesktopCheckoutMethod,
   DesktopSellableItem,
 } from "./types.js";
 import type { DesktopPersistence } from "./desktop-persistence.js";
@@ -43,16 +47,46 @@ type RuntimeApi = Pick<
   | "login"
   | "getMe"
   | "getBusinessContext"
+  | "getWorkspaceOptions"
   | "getCatalog"
   | "getInventory"
   | "getCustomers"
+  | "getCustomerDirectory"
+  | "getCustomerDetails"
+  | "createCustomerContact"
+  | "updateCustomerContact"
+  | "updateCustomerCredit"
+  | "lookupDeviceReceiptEvidence"
+  | "getReceivingAccounts"
   | "getSales"
+  | "getPostedSales"
+  | "getPostedSale"
+  | "getSaleQuote"
+  | "saveSupplierContact"
+  | "getSupplierDirectory"
+  | "getSupplierDetail"
+  | "getPurchaseReceipts"
+  | "getPurchaseReceipt"
+  | "getPurchaseCatalog"
+  | "savePurchaseDraft"
+  | "changeReviewedPurchaseStatus"
+  | "getPurchaseOrders"
+  | "getPurchaseOrder"
+  | "getCommercialDocuments"
+  | "getCommercialDocument"
+  | "managedDocumentLogo"
+  | "downloadCommercialPdf"
+  | "downloadReceiptPdf"
   | "getDashboardKpis"
   | "getReportSummary"
+  | "getFinancialReport"
+  | "getCreditAging"
+  | "getCashForecast"
   | "getActivityFeed"
   | "push"
+  | "pushForWorkspace"
   | "logout"
-> & SyncTransport;
+> & SyncTransport & Partial<Pick<DesktopApiClient,"getPosElectronicReadiness"|"preparePosElectronicCheckout"|"verifyPosElectronicPayment">>;
 
 // ---------------------------------------------------------------------------
 // Bootstrap states
@@ -91,6 +125,8 @@ export type DesktopCommerceSnapshot = {
 export type DesktopSaleCaptureResult = {
   clientMutationId: string;
   outcome: "SYNCED" | "PENDING" | "NEEDS_REVIEW";
+  completedSale?:{saleId:string;totalMinor:number};
+  pendingElectronicSale?:{saleId:string;totalMinor:number};
   queue: QueueState;
   errorCode?: string;
   errorMessage?: string;
@@ -130,6 +166,21 @@ export class DesktopRuntime {
   /** The underlying API client — exposed so screens can call read-only endpoints directly. */
   readonly api: RuntimeApi;
   private current: DesktopReadyState | null = null;
+  private actor(ready:Pick<DesktopReadyState,"user"|"membership">){return {userId:ready.user.id,role:ready.membership.role,staffId:ready.membership.staffId};}
+  private enqueueForActor(ready:DesktopReadyState,mutation:QueuedMutation){return this.queue.enqueue(stampNativeMutation(mutation,this.actor(ready)));}
+  private saleBusy=false;
+  private syncBusy=false;
+  private transitionBusy=false;
+  private assertIdle(){
+    if(this.saleBusy||this.syncBusy||this.transitionBusy)throw new DesktopRuntimeError("Wait for the current transaction or synchronization to finish.");
+  }
+  private async sessionTransition<T>(action:()=>Promise<T>):Promise<T>{
+    this.assertIdle();this.transitionBusy=true;
+    try{return await action();}finally{this.transitionBusy=false;}
+  }
+  private sameScope(a:DesktopReadyState|null,b:DesktopReadyState){
+    return !!a&&a.user.id===b.user.id&&a.business.id===b.business.id&&a.branch.id===b.branch.id&&a.membership.staffId===b.membership.staffId&&a.membership.role===b.membership.role;
+  }
 
   constructor(private readonly options: DesktopRuntimeOptions) {
     this.api = options.api;
@@ -141,7 +192,9 @@ export class DesktopRuntime {
 
   // -- Bootstrap / session lifecycle --------------------------------------
 
-  async bootstrap(): Promise<DesktopBootstrapState> {
+  async bootstrap():Promise<DesktopBootstrapState>{return this.sessionTransition(()=>this.bootstrapCore());}
+  private async bootstrapCore(): Promise<DesktopBootstrapState> {
+    this.current=null;
     // No session-store check here — the API client throws NoSessionError if
     // there are no tokens, which we map to SIGNED_OUT.
     let me;
@@ -167,6 +220,7 @@ export class DesktopRuntime {
     const saved = await this.options.persistence.loadWorkspaceSelection();
     const membership = memberships.find((m) => m.businessId === saved?.businessId) ?? memberships[0]!;
     const context = await this.options.api.getBusinessContext(membership.businessId);
+    if(context.business.id!==membership.businessId||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId){this.current=null;throw new DesktopRuntimeError("Business membership could not be verified.");}
     const activeBranches = context.branches.filter((b) => b.active);
     const branch = (saved?.businessId === membership.businessId
       ? activeBranches.find((b) => b.id === saved.branchId)
@@ -190,29 +244,53 @@ export class DesktopRuntime {
       membership,
       business: context.business,
       branch,
-      queue: await this.queue.getState(membership.businessId),
+      queue: await this.queue.getState(membership.businessId,branch.id,this.actor({user:me.user,membership})),
     };
     this.current = ready;
     return ready;
   }
 
+  async inspectWorkspace(businessId:string){
+    const ready=this.requireReady();
+    const result=await this.api.getWorkspaceOptions(ready.user.id,businessId);
+    if(!this.sameScope(this.current,ready))throw new DesktopRuntimeError("The current workspace changed. Reopen the selector.");
+    return {
+      memberships:result.me.memberships.filter(m=>m.businessStatus==="ACTIVE").map(m=>({id:m.businessId,name:m.businessName,role:m.role})),
+      branches:result.context.branches.filter(b=>b.active).map(b=>({id:b.id,name:b.name,code:b.code}))
+    };
+  }
+
+  async switchWorkspace(businessId:string,branchId:string):Promise<DesktopReadyState>{
+    return this.sessionTransition(async()=>{
+      const previous=this.requireReady();
+      try{
+        const {me,context}=await this.api.getWorkspaceOptions(previous.user.id,businessId);
+        const membership=me.memberships.find(m=>m.businessId===businessId&&m.businessStatus==="ACTIVE");
+        const branch=context.branches.find(b=>b.id===branchId&&b.active);
+        if(me.user.id!==previous.user.id||!membership||!branch||context.business.id!==businessId||context.business.status!=="ACTIVE"||context.membership.role!==membership.role||context.membership.staffId!==membership.staffId)throw new DesktopRuntimeError("Select an authorized active business and branch.");
+        const queue=await this.queue.getState(businessId,branch.id,this.actor({user:me.user,membership}));
+        const next:DesktopReadyState={status:"READY",user:me.user,membership,business:context.business,branch,queue};
+        await this.options.persistence.saveWorkspaceSelection({businessId,branchId:branch.id});
+        this.current=next;
+        return next;
+      }catch(e){
+        if(e instanceof SessionExpiredError||e instanceof NoSessionError)this.current=null;
+        throw e;
+      }
+    });
+  }
+
   async login(identifier: string, password: string): Promise<DesktopBootstrapState> {
-    await this.options.api.login(identifier, password);
-    return this.bootstrap();
+    return this.sessionTransition(async()=>{this.current=null;await this.options.api.login(identifier,password);return this.bootstrapCore();});
   }
 
   async logout(): Promise<void> {
-    try {
-      await this.options.api.logout();
-    } finally {
-      this.current = null;
-    }
+    await this.sessionTransition(async()=>{this.current=null;await this.options.api.logout();});
   }
 
   /** Surface a session-expired signal from the UI layer. */
   async handleSessionExpired(): Promise<DesktopBootstrapState> {
-    this.current = null;
-    return { status: "SESSION_EXPIRED", queue: await this.queue.getState(null) };
+    return this.sessionTransition(async()=>{this.current=null;return {status:"SESSION_EXPIRED",queue:await this.queue.getState(null)};});
   }
 
   // -- Commerce -----------------------------------------------------------
@@ -248,15 +326,40 @@ export class DesktopRuntime {
 
   async captureSale(input: {
     cart: readonly DesktopCartLine[];
-    paymentMethod: DesktopPaymentMethod;
+    paymentMethod: DesktopPaymentMethod|DesktopCheckoutMethod;
     customerId?: string | undefined;
     online: boolean;
   }): Promise<DesktopSaleCaptureResult> {
+    this.assertIdle();
+    this.saleBusy=true;
+    try{
     const ready = this.requireReady();
     if (!SALE_ROLES.has(ready.membership.role)) {
       throw new DesktopRuntimeError("Your current role does not have permission to create sales.");
     }
 
+    if(input.paymentMethod==="ELECTRONIC"){
+      if(!input.online||!this.api.getPosElectronicReadiness||!this.api.preparePosElectronicCheckout||ready.business.currencyCode!=="GHS")throw new DesktopStockLimitError("Electronic collection requires an online supported provider.");
+      const provider=await this.api.getPosElectronicReadiness({...this.actor(ready),businessId:ready.business.id},ready.business.currencyCode);
+      if(!provider.enabled||provider.provider!=="HUBTEL"||!this.sameScope(this.current,ready))throw new DesktopStockLimitError("The selected electronic provider is not ready. Choose Cash or direct MoMo.");
+    }
+    // No mutation is allocated before stock validation. Online cannot
+    // silently fall back to stale stock when the fresh request fails.
+    const commerce=await this.loadCommerce(input.online);
+    if(input.online&&commerce.source!=="LIVE")throw new DesktopStockLimitError("Current branch stock could not be verified. Refresh before charging.");
+    if(!this.sameScope(this.current,ready))throw new DesktopStockLimitError("Workspace changed. Review the original cart.");
+    const stockError=desktopCartStockError(input.cart,commerce.items);
+    if(stockError)throw new DesktopStockLimitError(stockError);
+    const ids=new Set(input.cart.filter(l=>commerce.items.some(i=>i.itemId===l.itemId&&i.unitCode===l.saleUnitCode&&i.trackStock)).map(l=>l.itemId));
+    if(ids.size){
+     const previous=await this.queue.getSnapshot();
+     if([...previous.pending,...previous.failed.map(f=>f.mutation)].some(m=>{
+      if(m.businessId!==ready.business.id||m.branchId!==ready.branch.id||m.mutationType!=="SALE_CREATE")return false;
+      const lines=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;
+      return !Array.isArray(lines)||lines.some(l=>!!l.itemId&&ids.has(l.itemId));
+     }))throw new DesktopStockLimitError("An earlier sale of this product is awaiting sync or review. Resolve it before selling more.");
+    }
+    if(!this.sameScope(this.current,ready))throw new DesktopStockLimitError("Workspace changed. Review the original cart.");
     const clientMutationId = this.options.createMutationId();
     const mutation = buildSaleMutation({
       clientId: await this.options.persistence.getOrCreateDeviceKey(),
@@ -270,14 +373,14 @@ export class DesktopRuntime {
       ...(input.customerId ? { customerId: input.customerId } : {}),
     });
 
-    const enqueued = await this.queue.enqueue(mutation);
+    const enqueued = await this.enqueueForActor(ready,mutation);
     if (!enqueued) {
       throw new DesktopRuntimeError("This sale is already present in the offline queue.");
     }
 
     if (input.online) {
       try {
-        await this.flush(true);
+        await this.flushCurrent(ready,true);
       } catch {
         // The economic mutation is already durable. Network failure leaves it pending.
       }
@@ -285,8 +388,8 @@ export class DesktopRuntime {
 
     const snapshot = await this.queue.getSnapshot();
     const failed = snapshot.failed.find((entry) => entry.mutation.clientMutationId === clientMutationId);
-    const queue = await this.queue.getState(ready.membership.businessId);
-    this.current = { ...ready, queue };
+    const queue = await this.queue.getState(ready.membership.businessId,ready.branch.id,this.actor(ready));
+    if(this.sameScope(this.current,ready))this.current = { ...ready, queue };
 
     if (failed) {
       return {
@@ -300,25 +403,78 @@ export class DesktopRuntime {
     if (snapshot.pending.some((entry) => entry.clientMutationId === clientMutationId)) {
       return { clientMutationId, outcome: "PENDING", queue };
     }
-    return { clientMutationId, outcome: "SYNCED", queue };
+    const electronic=this.queue.getElectronicSale(clientMutationId,ready.membership.businessId,ready.branch.id);
+    if(input.paymentMethod==="ELECTRONIC"&&electronic?.status==="AWAITING_PAYMENT")return {clientMutationId,outcome:"SYNCED",queue,pendingElectronicSale:{saleId:electronic.saleId,totalMinor:electronic.totalMinor}};
+    const completedSale=this.queue.getCompletedSale(clientMutationId,ready.membership.businessId,ready.branch.id);
+    return completedSale
+      ?{clientMutationId,outcome:"SYNCED",queue,completedSale}
+      :{clientMutationId,outcome:"NEEDS_REVIEW",queue,errorCode:"COMPLETION_UNVERIFIED",errorMessage:"Completed sale and final amount could not be verified. Check sales history and sync evidence before recording another sale."};
+    }finally{this.saleBusy=false;}
+  }
+
+  async recordCustomerReceipt(input:CustomerReceiptInput,online:boolean){
+    this.assertIdle();this.saleBusy=true;
+    try{
+      const ready=this.requireReady();
+      if(!online||!canRecordDesktopReceipt(ready.membership.role))throw new DesktopRuntimeError("An authorized online workspace is required.");
+      if(!Number.isSafeInteger(input.amountMinor)||input.amountMinor<=0)throw new DesktopRuntimeError("Enter a positive receipt amount.");
+      const actor={userId:ready.user.id,businessId:ready.business.id,role:ready.membership.role,staffId:ready.membership.staffId};
+      const [detail,rawAccounts]=await Promise.all([this.api.getCustomerDetails(actor,input.customerId),this.api.getReceivingAccounts(actor,ready.branch.id)]);
+      if(!validCustomerRecord(detail.customer)||detail.customer.id!==input.customerId||!detail.customer.active)throw new DesktopRuntimeError("Select an active verified customer.");
+      if(!eligibleReceivingAccounts(rawAccounts,ready.business.id,ready.branch.id,ready.business.currencyCode).some(a=>a.id===input.moneyAccountId&&a.method===input.method))throw new DesktopRuntimeError("Select a current receiving account for this branch and payment method.");
+      const prior=await this.queue.getSnapshot();
+      const same=(m:{businessId:string;mutationType:string;payload:unknown})=>m.businessId===ready.business.id&&m.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!!m.payload&&typeof m.payload==="object"&&(m.payload as Record<string,unknown>).customerId===input.customerId;
+      if(prior.pending.some(same)||prior.failed.some(f=>same(f.mutation)))throw new DesktopRuntimeError("A receipt for this customer needs synchronization or review. Do not enter a replacement.");
+      const clientMutationId=this.options.createMutationId();
+      const mutation={clientId:await this.options.persistence.getOrCreateDeviceKey(),clientMutationId,businessId:ready.business.id,branchId:ready.branch.id,mutationType:"CUSTOMER_PAYMENT_CREATE" as const,occurredAt:this.options.now(),payload:{...input}};
+      try{
+        if(!await this.enqueueForActor(ready,mutation))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
+        try{await this.flushCurrent(ready,true);}catch{/* Durable pending receipt retains its original ID. */}
+        const snapshot=await this.queue.getSnapshot();
+        const queue=await this.queue.getState(ready.business.id,ready.branch.id,this.actor(ready));
+        if(this.sameScope(this.current,ready))this.current={...ready,queue};
+        if(snapshot.failed.some(f=>f.mutation.clientMutationId===clientMutationId))return {clientMutationId,outcome:"NEEDS_REVIEW" as const};
+        if(snapshot.pending.some(m=>m.clientMutationId===clientMutationId))return {clientMutationId,outcome:"PENDING" as const};
+        const payment=this.queue.getCompletedCustomerPayment(clientMutationId,ready.business.id,ready.branch.id);
+        return payment?{clientMutationId,outcome:"SYNCED" as const,payment}:{clientMutationId,outcome:"NEEDS_REVIEW" as const};
+      }catch{return {clientMutationId,outcome:"NEEDS_REVIEW" as const};}
+    }finally{this.saleBusy=false;}
   }
 
   // -- Sync flush ---------------------------------------------------------
 
   async flush(online: boolean): Promise<FlushSummary> {
-    const activeBusinessId = this.current?.membership.businessId ?? null;
-    const summary = await this.queue.flush({
-      activeBusinessId,
-      online,
-      transport: this.options.api,
-    });
-    if (this.current) {
-      this.current = {
-        ...this.current,
-        queue: { pending: summary.pending, blocked: summary.blocked, failed: summary.failed },
-      };
-    }
-    return summary;
+    this.assertIdle();
+    const ready=this.requireReady();
+    return this.flushCurrent(ready,online);
+  }
+  private async flushCurrent(ready:DesktopReadyState,online:boolean):Promise<FlushSummary>{
+    if(this.syncBusy||!this.sameScope(this.current,ready))throw new DesktopRuntimeError("Current synchronization scope is unavailable.");
+    this.syncBusy=true;
+    try{
+      const summary=await this.queue.flush({
+        activeBusinessId:ready.business.id,activeBranchId:ready.branch.id,activeActor:this.actor(ready),online,
+        transport:{push:request=>this.options.api.pushForWorkspace({userId:ready.user.id,businessId:ready.business.id,branchId:ready.branch.id,role:ready.membership.role,staffId:ready.membership.staffId},request)}
+      });
+      if(this.sameScope(this.current,ready))this.current={...this.current!,queue:{pending:summary.pending,blocked:summary.blocked,failed:summary.failed}};
+      return summary;
+    }finally{this.syncBusy=false;}
+  }
+  async getQueueReview(){
+    const ready=this.requireReady();
+    const snapshot=await this.queue.getSnapshot();
+    if(!this.sameScope(this.current,ready))throw new DesktopRuntimeError("Workspace changed during queue review.");
+    const inBranch=(m:QueuedMutation)=>m.businessId===ready.business.id&&m.branchId===ready.branch.id;
+    const scoped=(m:QueuedMutation)=>inBranch(m)&&matchesNativeCaptureActor(m,this.actor(ready));
+    const safe=(s:unknown)=>typeof s==="string"&&/^[A-Z0-9_]{1,80}$/.test(s)?s:"REVIEW_REQUIRED";
+    return {
+      pending:snapshot.pending.filter(scoped).map(m=>({id:m.clientMutationId,type:safe(m.mutationType),occurredAt:m.occurredAt,ready:isMutationServerReady(m)})),
+      failed:snapshot.failed.filter(f=>scoped(f.mutation)).map(f=>({id:f.mutation.clientMutationId,type:safe(f.mutation.mutationType),occurredAt:f.mutation.occurredAt,code:safe(f.result.errorCode)})),
+      unattributedPending:snapshot.pending.filter(m=>inBranch(m)&&!m.capturedBy).length,
+      unattributedFailed:snapshot.failed.filter(f=>inBranch(f.mutation)&&!f.mutation.capturedBy).length,
+      otherPending:snapshot.pending.filter(m=>!scoped(m)).length,
+      otherFailed:snapshot.failed.filter(f=>!scoped(f.mutation)).length
+    };
   }
 
   // -- Accessors ----------------------------------------------------------
@@ -327,8 +483,21 @@ export class DesktopRuntime {
     return this.current;
   }
 
+  async getHeldReceiptEvidence(){
+    const ready=this.requireReady();
+    if(!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role))throw Error("An authorized supervisor is required.");
+    const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
+    const snapshot=await this.queue.getSnapshot();
+    const scope={businessId:ready.business.id,branchId:ready.branch.id,deviceKey,actor:this.actor(ready)};
+    const selected=selectHeldDeviceReceiptIds(snapshot,scope);
+    if(!this.sameScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    const evidence=selected.ids.length?await this.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids):null;
+    if(!this.sameScope(this.current,ready))throw Error("Workspace changed during receipt review.");
+    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[]};
+  }
+
   async getQueueState(): Promise<QueueState> {
-    return this.queue.getState(this.current?.membership.businessId ?? null);
+    return this.queue.getState(this.current?.membership.businessId ?? null,this.current?.branch.id,this.current?this.actor(this.current):undefined);
   }
 
   // -- Internals ----------------------------------------------------------
@@ -389,7 +558,9 @@ export function projectSellableItems(
       unitLabel: unit.label,
       displayPriceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
-      availableStock: item.trackStock ? inventoryByItem.get(item.id)?.available ?? null : null,
+      stockUnitCode:item.stockUnitCode,
+      stockPerSaleUnit:item.trackStock?desktopStockFactor(item,unit.code):null,
+      availableStock: item.trackStock ? lastKnownSellableStock(inventoryByItem.get(item.id),item.stockUnitCode) : null,
     })));
 }
 

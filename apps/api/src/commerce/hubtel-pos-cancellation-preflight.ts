@@ -1,4 +1,5 @@
-import type { DatabasePool } from "../db.js";
+import type { DatabasePool, DatabaseClient } from "../db.js";
+import { withTransaction } from "../db.js";
 import { posFail } from "./hubtel-pos-config.js";
 import { readHubtelCancellationInvestigation } from "./hubtel-cancellation-investigation.js";
 
@@ -63,6 +64,12 @@ export async function getHubtelCancellationPreflight(
   if (!UUID.test(input.businessId) || !UUID.test(input.saleId)) {
     posFail("A valid business and sale are required.", "HUBTEL_CANCEL_ID_INVALID", 400);
   }
+  return withTransaction(pool, async tx=>{
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    return assessCancellationSnapshot(tx,input);
+  });
+}
+async function assessCancellationSnapshot(pool:DatabaseClient,input:{businessId:string;saleId:string}){
   const checkout = (await pool.query<CheckoutRow>(
     `SELECT s.id AS sale_id,s.branch_id,s.status AS sale_status,
             p.status AS payment_status,a.state AS attempt_state,
@@ -196,9 +203,11 @@ export async function getHubtelCancellationPreflight(
     currencyCode: checkout.currency_code,
     checkoutAmountMinor: safeMinor(checkout.amount_minor, "amount"),
     recordedCostBasisMinor,
-    costEvidenceComplete: !blockers.has("HISTORICAL_STOCK_COST_ALLOCATION_MISSING") &&
-      !blockers.has("SOURCE_COST_BASIS_MISMATCH") &&
-      !blockers.has("SOURCE_STOCK_JOURNAL_MISMATCH"),
+    costEvidenceComplete: ![
+      "SALE_LINES_MISSING","HISTORICAL_STOCK_COST_ALLOCATION_MISSING",
+      "SOURCE_COST_BASIS_MISMATCH","SOURCE_STOCK_JOURNAL_MISMATCH",
+      "UNSUPPORTED_SALE_ITEM_KIND","COMPONENT_VALUATION_ALLOCATION_REVIEW",
+    ].some(code=>blockers.has(code)),
     saleStatus: checkout.sale_status,
     paymentStatus: checkout.payment_status,
     checkoutState: checkout.attempt_state,

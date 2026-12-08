@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
 import { MobileRuntime } from "./runtime";
 import type { MobileBusinessContext, MobileCatalogResponse, MobileInventoryResponse, MobileMe, MobileUser } from "./api-client";
+import {verifyTabList,tabSelection} from "./native-bar-tab-model";
 import { addCartItem, projectSellableItems } from "./pos-model";
 import { AsyncQueueSnapshotStorage, MobilePersistence, type SecureStringStorage, type StringStorage } from "./storage";
 
@@ -65,6 +66,7 @@ class FakeApi {
   commerceError: Error | null = null;
   pushError: Error | null = null;
   rejectNextPush: { code: string; message: string } | null = null;
+  omitReceiptEvidence=false;
   catalogCalls = 0;
   inventoryCalls = 0;
   loginCalls = 0;
@@ -87,6 +89,11 @@ class FakeApi {
     if (this.commerceError) throw this.commerceError;
     return this.inventory;
   }
+  async lookupDeviceReceiptEvidence():Promise<never>{throw Error("No receipt lookup configured in this fixture");}
+  async pushForWorkspace(actor:{userId:string;businessId:string;branchId:string},request:SyncPushRequest):Promise<SyncResponse>{
+    if(actor.userId!==this.me.user.id||request.mutations.some(m=>m.businessId!==actor.businessId||m.branchId!==actor.branchId))throw Error("Wrong workspace");
+    return this.push(request);
+  }
   async push(request: SyncPushRequest): Promise<SyncResponse> {
     this.pushes.push(request);
     if (this.pushError) throw this.pushError;
@@ -103,6 +110,10 @@ class FakeApi {
         clientMutationId: mutation.clientMutationId,
         status: "APPLIED" as const,
         serverReceivedAt: "2026-10-10T22:10:00.000Z",
+        ...(mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!this.omitReceiptEvidence?{result:{
+          status:"SUCCEEDED",paymentId:"88888888-8888-4888-8888-888888888888",customerId:(mutation.payload as {customerId:string}).customerId,
+          amountMinor:(mutation.payload as {amountMinor:number}).amountMinor,balanceMinor:0,
+        }}:{}),
       })),
       events: [],
     };
@@ -114,6 +125,7 @@ function createHarness(api = new FakeApi()) {
   const plain = new MemoryStorage();
   const secure = new MemoryStorage();
   const persistence = new MobilePersistence(plain, secure, () => "77777777-7777-4777-8777-777777777777");
+  plain.values.set("tradeos.mobile.device.v1","mobile-77777777-7777-4777-8777-777777777777");
   const queueStorage = new AsyncQueueSnapshotStorage(plain);
   let mutationCounter = 0;
   const runtime = new MobileRuntime({
@@ -129,6 +141,7 @@ function createHarness(api = new FakeApi()) {
 function saleMutation(id: string, businessId: string, branchId: string) {
   return {
     clientId: "mobile-device",
+    capturedBy:{userId:user.id,role:"OWNER",staffId:"staff-1"},
     clientMutationId: id,
     businessId,
     branchId,
@@ -288,7 +301,7 @@ describe("MobileRuntime commerce", () => {
     await expect(second.runtime.loadCommerce(false)).rejects.toThrow(/connect.*once|online.*catalog/i);
   });
 
-  it("durably captures an offline immediate-payment sale with no price fields", async () => {
+  it("durably captures an offline sale with a reviewed price expectation but no price override", async () => {
     const { runtime, api } = await readyHarness();
     const commerce = await runtime.loadCommerce(true);
     const cart = addCartItem([], commerce.items[0]!);
@@ -301,7 +314,8 @@ describe("MobileRuntime commerce", () => {
     const snapshot = await runtime.queue.getSnapshot();
     expect(snapshot.pending).toHaveLength(1);
     expect(snapshot.pending[0]).toMatchObject({ businessId: business1, branchId: branch1, mutationType: "SALE_CREATE" });
-    expect(JSON.stringify(snapshot.pending[0])).not.toContain("priceMinor");
+    expect(JSON.stringify(snapshot.pending[0])).not.toContain('"priceMinor"');
+    expect(snapshot.pending[0]?.payload).toMatchObject({lines:[{expectedUnitPriceMinor:12000}]});
     expect(JSON.stringify(snapshot.pending[0])).not.toContain("totalMinor");
   });
 
@@ -314,25 +328,25 @@ describe("MobileRuntime commerce", () => {
     expect(result).toMatchObject({ outcome: "SYNCED", queue: { pending: 0, failed: 0 } });
     expect(api.pushes).toHaveLength(1);
     expect(api.pushes[0]!.mutations[0]!.payload).toEqual({
-      currencyCode: "GHS", paymentMethod: "MOMO", lines: [{ itemId: "item-1", saleUnitCode: "bag", quantity: 1 }],
+      currencyCode: "GHS", paymentMethod: "MOMO", lines: [{ itemId: "item-1", saleUnitCode: "bag", quantity: 1,expectedUnitPriceMinor:12000 }],
     });
   });
 
   it("returns the exact completed sale ID only when the matching server acknowledgement identifies a completed sale", async () => {
     const saleId="12345678-1234-4123-8123-123456789012";
-    for(const status of ["COMPLETED","AWAITING_PAYMENT",null] as const){
+    for(const [status,totalMinor] of [["COMPLETED",12000],["COMPLETED",undefined],["COMPLETED",-1],["AWAITING_PAYMENT",12000],[null,undefined]] as const){
       const api=new FakeApi();
       const original=api.push.bind(api);
       api.push=async request=>{
         const response=await original(request);
-        return {...response,mutationResults:response.mutationResults.map(result=>({...result,...(status?{result:{saleId,status}}:{})}))};
+        return {...response,mutationResults:response.mutationResults.map(result=>({...result,...(status?{result:{saleId,status,...(totalMinor===undefined?{}:{totalMinor})}}:{})}))};
       };
       const {runtime}=await readyHarness(api);
       const cart=addCartItem([],projectSellableItems(api.catalog.items,api.inventory.items)[0]!);
       const result=await runtime.createSale(cart,"CASH",true);
       expect(result.outcome).toBe("SYNCED");
-      if(status==="COMPLETED")expect(result.completedSaleId).toBe(saleId);
-      else expect(Object.hasOwn(result,"completedSaleId")).toBe(false);
+      if(status==="COMPLETED"&&totalMinor===12000)expect(result).toMatchObject({completedSaleId:saleId,completedSaleTotalMinor:12000});
+      else{expect(Object.hasOwn(result,"completedSaleId")).toBe(false);expect(Object.hasOwn(result,"completedSaleTotalMinor")).toBe(false);}
     }
   });
 
@@ -360,9 +374,39 @@ describe("MobileRuntime commerce", () => {
     expect((await runtime.queue.getSnapshot()).pending).toHaveLength(1);
   });
 
+  it("requires live tab and customer price evidence, preserves exact queued credit sale through a lost response",async()=>{
+    const tabId="88888888-8888-4888-8888-888888888888",customerId="99999999-9999-4999-8999-999999999999",saleId="12345678-1234-4123-8123-123456789012";
+    const tab={businessId:business1,branchId:branch1,tabId,customerId,label:"Table 7",currencyCode:"GHS",openedBy:tabId,openedAt:"2026-10-10T00:00:00.000Z",closedBy:null,closedAt:null,closeCommandId:null,closeNote:null,state:"OPEN",originalMinor:0,openMinor:0,sales:[]};
+    const response={businessId:business1,branchId:branch1,tabs:[tab],hasMore:false},selection=tabSelection(verifyTabList(response,{businessId:business1,branchId:branch1},"GHS").tabs[0]!);
+    class TabApi extends FakeApi{
+      async getPosBarTabs(){return response;}
+      async getPosPriceQuote(){return {branchId:branch1,customerId,lines:[{itemId:"item-1",unitCode:"bag",quantity:1,unitPriceMinor:12000,lineTotalMinor:12000}],totalMinor:12000};}
+      override async push(request:SyncPushRequest):Promise<SyncResponse>{
+        this.pushes.push(request);if(this.pushes.length===1)throw Error("Committed response lost");
+        return {events:[],mutationResults:request.mutations.map(m=>({clientMutationId:m.clientMutationId,status:"APPLIED" as const,serverReceivedAt:"2026-10-10T22:30:00Z",result:{saleId,barTabId:tabId,status:"COMPLETED",totalMinor:12000}}))};
+      }
+    }
+    const api=new TabApi(),context=api.contexts.get(business1)!;
+    api.contexts.set(business1,{...context,business:{...context.business,businessType:"DRINKING_SPOT"}});
+    const {runtime}=await readyHarness(api),cart=addCartItem([],projectSellableItems(api.catalog.items,api.inventory.items)[0]!);
+    await expect(runtime.createSale(cart,"CASH",false,selection)).rejects.toThrow(/authorized/);
+    await expect(runtime.createSale(cart,"CASH",true,{...selection,customerId:tabId})).rejects.toThrow(/no longer available/);
+    expect(api.pushes).toHaveLength(0);
+    const result=await runtime.createSale(cart,"CASH",true,selection);expect(result.outcome).toBe("PENDING");
+    const original=(await runtime.queue.getSnapshot()).pending[0]!;
+    expect(original.payload).toMatchObject({barTabId:tabId,customerId,paymentMethod:"CUSTOMER_CREDIT"});
+    await expect(runtime.createSale(cart,"CASH",true,selection)).rejects.toThrow(/earlier tab sale/);
+    await expect(runtime.createSale(cart,"CASH",false)).rejects.toThrow(/earlier tab sale/);
+    await runtime.flush(true);expect(api.pushes[1]!.mutations[0]).toEqual(api.pushes[0]!.mutations[0]);
+    expect((await runtime.queue.getSnapshot()).pending).toHaveLength(0);
+    expect(runtime.queue.getCompletedSale(result.clientMutationId,business1,branch1)).toEqual({saleId,totalMinor:12000});
+  });
+
   it("blocks checkout for roles that are not sale-capable before queueing", async () => {
     const api = new FakeApi();
     api.me = { ...me, memberships: [{ ...membership("viewer-membership", business1, "Ama Shop"), role: "VIEWER" }] };
+    const current=api.contexts.get(business1)!;
+    api.contexts.set(business1,{...current,membership:{role:"VIEWER",staffId:"staff-1"}});
     const { runtime } = await readyHarness(api);
     const cart = addCartItem([], projectSellableItems(api.catalog.items, api.inventory.items)[0]!);
 
@@ -382,6 +426,8 @@ describe("native POS attendant owned cash shift",()=>{
     const api=new FakeApi();
     api.me={...me,memberships:[{...membership("attendant",business1,"Ama Shop"),
       role:"POS_ATTENDANT",staffId:"own-staff"}]};
+    const current=api.contexts.get(business1)!;
+    api.contexts.set(business1,{...current,membership:{role:"POS_ATTENDANT",staffId:"own-staff"}});
     return api;
   }
   it("persists opening cash in the native queue and requires server APPLIED acknowledgement",async()=>{
@@ -466,12 +512,22 @@ describe("native POS attendant owned cash shift",()=>{
 });
 
 describe("native customer receipts",()=>{
-  const receipt={customerId:"customer-1",moneyAccountId:"account-1",method:"CASH" as const,amountMinor:1230};
+  const receipt={customerId:"99999999-9999-4999-8999-999999999999",moneyAccountId:"account-1",method:"CASH" as const,amountMinor:1230};
   it("submits canonical customer payment with selected branch and account",async()=>{
     const {runtime,persistence,api}=createHarness();
     await persistence.saveSession(session);await runtime.bootstrap();
     expect(await runtime.recordCustomerReceipt(receipt,true)).toBe("SYNCED");
     expect(api.pushes[0]?.mutations[0]).toMatchObject({businessId:business1,branchId:branch1,mutationType:"CUSTOMER_PAYMENT_CREATE",payload:receipt});
+  });
+  it("keeps the original receipt when an applied response lacks financial evidence",async()=>{
+    const {runtime,persistence,api}=createHarness();
+    await persistence.saveSession(session);await runtime.bootstrap();api.omitReceiptEvidence=true;
+    expect(await runtime.recordCustomerReceipt(receipt,true)).toBe("PENDING");
+    const first=(await runtime.queue.getSnapshot()).pending[0]!;
+    await expect(runtime.recordCustomerReceipt(receipt,true)).rejects.toThrow("pending or rejected");
+    api.omitReceiptEvidence=false;await runtime.flush(true);
+    expect(api.pushes.at(-1)?.mutations[0]?.clientMutationId).toBe(first.clientMutationId);
+    expect((await runtime.queue.getSnapshot()).pending).toHaveLength(0);
   });
   it("retains original mutation and blocks duplicate after connection loss",async()=>{
     const {runtime,persistence,api}=createHarness();
@@ -514,4 +570,45 @@ describe("workspace switching",()=>{
     expect(await persistence.loadWorkspaceSelection()).toEqual({businessId:business1,branchId:branch1});
     expect((await runtime.queue.getSnapshot()).pending[0]?.clientMutationId).toBe("current-business");
   });
+});
+
+it("flushes only the current branch and blocks identity transitions during synchronization",async()=>{
+ const {runtime,persistence,api}=createHarness();
+ api.contexts.set(business1,context(business1,"Ama Shop",[{id:branch1,name:"Main",code:"MAIN",timezone:"Africa/Accra",active:true},{id:staleBranch,name:"Second",code:"SECOND",timezone:"Africa/Accra",active:true}]));
+ await persistence.saveSession(session);await runtime.bootstrap();
+ await runtime.queue.enqueue(saleMutation("first",business1,branch1));
+ await runtime.queue.enqueue(saleMutation("second",business1,staleBranch));
+ let release!:()=>void,entered!:()=>void;
+ const started=new Promise<void>(resolve=>{entered=resolve;});
+ const blocked=new Promise<void>(resolve=>{release=resolve;});
+ const original=api.push.bind(api);api.push=async req=>{entered();await blocked;return original(req);};
+ const flush=runtime.flush(true);await started;
+ await expect(runtime.bootstrap()).rejects.toThrow(/wait/i);
+ await expect(runtime.login("test","test")).rejects.toThrow(/wait/i);
+ await expect(runtime.logout()).rejects.toThrow(/wait/i);
+ release();await expect(flush).resolves.toMatchObject({applied:1,pending:1,blocked:1});
+ expect(api.pushes[0]?.mutations.map(m=>m.clientMutationId)).toEqual(["first"]);
+ expect(await runtime.getCurrentBranchPendingCount()).toBe(0);
+ await runtime.switchWorkspace(business1,staleBranch);
+ expect((await runtime.queue.getSnapshot()).pending.map(m=>m.clientMutationId)).toEqual(["second"]);
+});
+
+it("fails closed if a business context no longer matches the verified membership",async()=>{
+ const {runtime,persistence,api}=createHarness();
+ await persistence.saveSession(session);await runtime.bootstrap();
+ const current=api.contexts.get(business1)!;
+ api.contexts.set(business1,{...current,membership:{role:"CASHIER",staffId:"another-staff"}});
+ await expect(runtime.bootstrap()).rejects.toThrow(/membership or session changed/i);
+ expect(runtime.getCurrentReadyState()).toBeNull();
+ expect(api.pushes).toHaveLength(0);
+});
+
+it("rejects refreshed insufficient stock before writing an offline mutation",async()=>{
+ const {runtime,api,persistence}=createHarness();
+ await persistence.saveSession(session);await runtime.bootstrap();
+ const cart=addCartItem([],projectSellableItems(api.catalog.items,api.inventory.items)[0]!);
+ api.inventory.items[0]!.available=0;
+ await expect(runtime.createSale(cart,"CASH",true)).rejects.toThrow(/only 0/);
+ expect((await runtime.queue.getSnapshot()).pending).toHaveLength(0);
+ expect(api.pushes).toHaveLength(0);
 });

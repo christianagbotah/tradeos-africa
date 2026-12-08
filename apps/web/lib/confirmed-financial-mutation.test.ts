@@ -47,7 +47,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
     vi.stubGlobal("fetch",vi.fn(async(_url:string,init?:RequestInit)=>{
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string;mutationType:string}>};
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
-        clientMutationId:m.clientMutationId,status:"APPLIED"}))}),{status:200});
+        clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"APPLIED"}))}),{status:200});
     }));
     await expect(enqueueAndConfirmMutation(queue,mutation(),target,true)).resolves.toBeUndefined();
     expect((await queue.getSnapshot(businessId)).pending).toHaveLength(0);
@@ -59,7 +59,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
       ++requests;
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string;mutationType:string}>};
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
-        clientMutationId:m.clientMutationId,status:"RECEIVED"}))}),{status:200});
+        clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"RECEIVED"}))}),{status:200});
     }));
     await expect(enqueueAndConfirmMutation(queue,mutation(),target,true))
       .rejects.toBeInstanceOf(PendingMutationConfirmationError);
@@ -80,7 +80,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
     vi.stubGlobal("fetch",vi.fn(async(_url:string,init?:RequestInit)=>{
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string;mutationType:string}>};
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
-        clientMutationId:m.clientMutationId,status:"REJECTED",
+        clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"REJECTED",
         errorCode:"RETURNABLE_QUANTITY_EXCEEDED",errorMessage:"Quantity already returned.",
       }))}),{status:200});
     }));
@@ -95,7 +95,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string;mutationType:string}>};
       ++responses;
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
-        clientMutationId:m.clientMutationId,status:responses===1?"RECEIVED":"APPLIED",
+        clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:responses===1?"RECEIVED":"APPLIED",
       }))}),{status:200});
     }));
     const first=mutation();
@@ -116,7 +116,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
       ++requests;
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string;mutationType:string}>};
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
-        clientMutationId:m.clientMutationId,status,
+        clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status,
       }))}),{status:200});
     }));
     const original=mutation();
@@ -144,7 +144,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
       await releasePromise;
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string}>};
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
-        clientMutationId:m.clientMutationId,status:"APPLIED",
+        clientMutationId:m.clientMutationId,serverReceivedAt: "2026-12-01T00:00:00Z",status:"APPLIED",
       }))}),{status:200});
     }));
     const first=enqueueAndConfirmMutation(queue,mutation(),target,true);
@@ -184,6 +184,7 @@ describe("transaction confirmation protects refunds, returns and exchanges",()=>
       const {mutations}=JSON.parse(String(init?.body)) as {mutations:Array<{clientMutationId:string;mutationType:string}>};
       return new Response(JSON.stringify({mutationResults:mutations.map(m=>({
         clientMutationId:m.clientMutationId,
+        serverReceivedAt: "2026-12-01T00:00:00Z",
         status:m.mutationType==="CUSTOMER_CREATE"?"REJECTED":"APPLIED",
         ...(m.mutationType==="CUSTOMER_CREATE"?{errorMessage:"Unrelated customer error"}:{}),
       }))}),{status:200});

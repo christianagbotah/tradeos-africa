@@ -7,6 +7,7 @@ import type {
 } from "@tradeos/contracts";
 import type { DatabasePool } from "../db.js";
 import { withTransaction } from "../db.js";
+import {loadTenantBillingSummary} from "./tenant-billing-summary.js";
 import { deviceHealth, getAdminTenant } from "./read-service.js";
 import { PlatformAdminError, type PlatformAdminContext } from "./security.js";
 
@@ -16,12 +17,12 @@ const TENANT_STATUSES = new Set(["ACTIVE", "SUSPENDED"]);
 
 export async function getTenant360(
   pool: DatabasePool,
-  _actor: PlatformAdminContext,
+  actor: PlatformAdminContext,
   businessId: string,
 ): Promise<AdminTenant360> {
   requireBusinessId(businessId);
   const base = await getAdminTenant(pool, businessId);
-  const [staffRoles, membershipRoles, membershipStatuses, contacts, devices, recentActivity] = await Promise.all([
+  const [staffRoles, membershipRoles, membershipStatuses, contacts, devices, recentActivity,billing] = await Promise.all([
     pool.query<{ role: string; total: string; active: string }>(
       `SELECT role,count(*)::text AS total,count(*) FILTER (WHERE is_active)::text AS active
        FROM staff WHERE business_id=$1 GROUP BY role ORDER BY role`,
@@ -70,7 +71,7 @@ export async function getTenant360(
       `SELECT d.id,d.branch_id,br.name AS branch_name,d.device_key,d.platform,d.app_version,
               d.release_channel,d.status,d.last_seen_at,d.last_sync_at
        FROM registered_devices d
-       LEFT JOIN branches br ON br.id=d.branch_id
+       LEFT JOIN branches br ON br.id=d.branch_id AND br.business_id=d.business_id
        WHERE d.business_id=$1
        ORDER BY d.last_seen_at DESC NULLS LAST,d.created_at DESC`,
       [businessId],
@@ -83,17 +84,17 @@ export async function getTenant360(
       entity_type: string;
       entity_id: string | null;
       reason: string | null;
-      payload: Record<string, unknown>;
       occurred_at: Date;
     }>(
       `SELECT e.id,e.platform_user_id,u.display_name AS platform_user_display_name,
-              e.event_type,e.entity_type,e.entity_id,e.reason,e.payload,e.occurred_at
+              e.event_type,e.entity_type,e.entity_id,e.reason,e.occurred_at
        FROM platform_audit_events e
        LEFT JOIN platform_users u ON u.id=e.platform_user_id
        WHERE e.business_id=$1
        ORDER BY e.occurred_at DESC,e.id DESC LIMIT 25`,
       [businessId],
     ),
+    loadTenantBillingSummary(pool,actor,businessId,base.currencyCode),
   ]);
 
   const roleMap = new Map<string, AdminTenantAccessRoleSummary>();
@@ -145,7 +146,7 @@ export async function getTenant360(
     entityType: row.entity_type,
     entityId: row.entity_id,
     reason: row.reason,
-    payload: row.payload ?? {},
+    payload: {},
     occurredAt: row.occurred_at.toISOString(),
   }));
 
@@ -169,13 +170,7 @@ export async function getTenant360(
       membershipStatus: row.membership_status,
     })),
     devices: mappedDevices,
-    billing: {
-      available: false,
-      openInvoiceCount: null,
-      overdueInvoiceCount: null,
-      openBalanceMinor: null,
-      overdueBalanceMinor: null,
-    },
+    billing,
     recentActivity: mappedActivity,
   };
 }

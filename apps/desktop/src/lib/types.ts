@@ -28,7 +28,12 @@ export type ScreenId =
   | "sales"
   | "inventory"
   | "customers"
-  | "reports";
+  | "reports"
+  | "sync"
+  | "documents"
+  | "procurement"
+  | "suppliers"
+  | "purchases";
 
 // ---------------------------------------------------------------------------
 // POS cart + browser
@@ -68,8 +73,8 @@ export interface DesktopCartLine {
  *
  * The desktop POS browser shows one tile per (item, sellable-unit) pair. The
  * server-authoritative identity is `(itemId, saleUnitCode)`; everything else
- * here is presentation. `availableStock` is a display hint, not an order
- * constraint — the server re-validates stock at apply time.
+ * here is presentation. Last-known sellable stock bounds the local cart;
+ * the server re-validates stock at apply time.
  */
 export interface DesktopSellableItem {
   key: string;
@@ -81,7 +86,9 @@ export interface DesktopSellableItem {
   unitLabel: string;
   displayPriceMinor: number;
   trackStock: boolean;
+  stockUnitCode?:string|null;
   availableStock: number | null;
+  stockPerSaleUnit?:number|null;
 }
 
 /**
@@ -93,6 +100,7 @@ export interface DesktopSellableItem {
  * validates it.
  */
 export type DesktopPaymentMethod = "CASH" | "MOMO" | "CARD" | "BANK" | "OTHER";
+export type DesktopCheckoutMethod="CASH"|"MOMO"|"ELECTRONIC";
 
 // ---------------------------------------------------------------------------
 // Customers / Sales / Inventory (read-only list views)
@@ -152,6 +160,9 @@ export interface DesktopInventoryRow {
   stockUnitCode: string;
   category: string | null;
   onHand: number;
+  sellableStock?:number|null;
+  reservedForPickup?:number;
+  recordedValueMinor?:number|null;
   reorderLevel: number | null;
   unitCostMinor: number | null;
   unitPriceMinor: number | null;

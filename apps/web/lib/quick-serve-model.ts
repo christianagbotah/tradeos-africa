@@ -64,3 +64,11 @@ export function quickServeGroups(
   }
   return [...groups.values()];
 }
+
+export const QUICK_SERVE_GROUP_PAGE=24;
+/** All exact matches remain reachable; expand in bounded groups without
+ * splitting a product's distinct priced units across pages. */
+export function visibleQuickServeGroups(groups:readonly QuickServeGroup[],requested:number){
+ const limit=Number.isSafeInteger(requested)&&requested>0?requested:QUICK_SERVE_GROUP_PAGE;
+ return {groups:groups.slice(0,limit),total:groups.length,hasMore:groups.length>limit};
+}

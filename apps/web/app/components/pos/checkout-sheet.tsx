@@ -11,9 +11,13 @@ import { receiptUrl } from "../../../lib/receipt-document";
 import { loadReceiptPaper,shareVerifiedReceiptPdf } from "../../../lib/receipt-pdf";
 import { notifyAction } from "../ui/action-feedback";
 import { buildSaleCreatePayload, type PaymentMethod } from "../../../lib/mutation-builders";
+import {cartStockError} from "../../../lib/pos-stock-guard";
+import {projectSellableItems,indexInventory,mapCatalogItem,mapInventoryItem,type SellableItem} from "../../../lib/catalog-read-model";
 import type { CartLine } from "./cart-panel";
 import type { VoicePayment,VoiceCheckoutSuggestion } from "../../../lib/voice-transaction-draft";
 import {evaluateVoicePaymentSuggestion} from "../../../lib/voice-payment-review";
+import {saveTabCheckout,clearTabCheckout,confirmTabCheckout} from "../../../lib/pos-tab-recovery";
+import {verifyTabList,type Tab} from "../../../lib/bar-tab-model";
 import { CustomerPicker } from "./customer-picker";
 import { MoneyValue } from "../business/money-value";
 import { MoneyInput } from "../ui/money-input";
@@ -34,6 +38,7 @@ import type { Customer } from "../workspace/workspace-provider";
 interface CheckoutSheetProps {
   open: boolean;
   lines: readonly CartLine[];
+  sellable:readonly SellableItem[];
   currencyCode: string;
   businessId: string;
   branchId: string;
@@ -47,6 +52,7 @@ interface CheckoutSheetProps {
   /** Fast walk-in cash collection without hiding normal payment verification. */
   quickServe?: boolean;
   cashOnly?: boolean;
+  barTabsEnabled?: boolean;
 }
 
 interface ServerQuoteLine{
@@ -76,6 +82,7 @@ interface SaleResult {
 export function CheckoutSheet({
   open,
   lines,
+  sellable,
   currencyCode,
   businessId,
   branchId,
@@ -88,9 +95,11 @@ export function CheckoutSheet({
   initialVoicePaymentSuggestion,
   quickServe = false,
   cashOnly = false,
+  barTabsEnabled = false,
 }: CheckoutSheetProps) {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [hubtelSelected,setHubtelSelected] = useState(false);
+  const [momoReceiptKey,setMomoReceiptKey]=useState<string|null>(null);
   const [hubtelAvailable,setHubtelAvailable] = useState(false);
   const [preferredGateway,setPreferredGateway]=useState("HUBTEL");
   const gatewayLabel:Record<string,string>={
@@ -102,6 +111,13 @@ export function CheckoutSheet({
   const [splitWithCredit,setSplitWithCredit]=useState(false);
   const [paidNowMinor,setPaidNowMinor]=useState<number|null>(null);
   const [customer, setCustomer] = useState<Customer | null>(null);
+  const [tabId,setTabId]=useState("");
+  const [tabList,setTabList]=useState<{key:string;tabs:Tab[]}|null>(null);
+  const [tabError,setTabError]=useState<string|null>(null);
+  const tabScopeKey=JSON.stringify([businessId,branchId,currencyCode]);
+  const tabs=online&&barTabsEnabled&&tabList?.key===tabScopeKey?tabList.tabs:[];
+  const selectedTab=tabs.find(t=>t.tabId===tabId&&t.state==="OPEN");
+  const tabReady=!tabId||Boolean(selectedTab&&selectedTab.customerId===customer?.id&&barTabsEnabled&&online&&!cashOnly);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SaleResult | null>(null);
@@ -178,11 +194,15 @@ export function CheckoutSheet({
     activeCustomer:Boolean(customer?.active),
     availableCreditMinor,
   });
-  const canQuickCash=quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
+  const directMomo=paymentMethod==="MOMO"&&!hubtelSelected;
+  const reviewedMomoKey=JSON.stringify([businessId,branchId,currencyCode,quoteKey,totalMinor,amountToCollect,creditMinor,selectedApprovals,online,reviewVersion]);
+  const momoConfirmed=directMomo&&momoReceiptKey===reviewedMomoKey;
+  const stockError=cartStockError(lines,sellable);
+  const canQuickCash=!stockError&&quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
     !hubtelSelected&&paymentMethod==="CASH"&&!splitWithCredit&&!customer&&
     Number.isSafeInteger(totalMinor)&&totalMinor>=0;
-  const canCharge = quoteReady&&approvalValid&&lines.length>0&&
-    (!hubtelSelected||(online&&hubtelAvailable))&&
+  const canCharge = tabReady&&(!tabId||(paymentMethod==="CUSTOMER_CREDIT"&&!splitWithCredit&&!hubtelSelected&&totalMinor>0))&&!stockError&&quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
+    (!hubtelSelected||(online&&hubtelAvailable))&&(!directMomo||momoConfirmed)&&
     splitValid&&creditReady&&(paymentMethod!=="CUSTOMER_CREDIT"||online)&&
     (paymentMethod!=="CASH" || (cashReceivedMinor!==null &&
       cashReceivedMinor>=amountToCollect));
@@ -201,12 +221,14 @@ export function CheckoutSheet({
       setPaymentMethod(electronicVoice?
         (voiceMethod==="CARD"?"CARD":"MOMO"):voiceMethod);
       setHubtelSelected(electronicVoice);
+      setMomoReceiptKey(null);
       setCashReceivedMinor(null);
       setQuickManual(false);
       submittingRef.current=false;
       attemptedSaleRef.current=null;
       setSplitWithCredit(false);
       setPaidNowMinor(null);
+      setTabId("");
       setCustomer(cashOnly ? null : customers.find(c=>c.id===initialCustomerId&&c.active)??null);
       setVoiceSuggestion(initialVoicePaymentSuggestion??null);
       setVoiceAmountCopied(false);
@@ -278,12 +300,27 @@ export function CheckoutSheet({
     }).catch(()=>{if(active)setHubtelAvailable(false);});
     return ()=>{active=false;};
   },[open,online,businessId,cashOnly]);
+  useEffect(()=>{
+    setTabList(null);setTabError(null);
+    if(!open||!online||!barTabsEnabled||cashOnly)return;
+    let active=true;
+    const queue=getOfflineQueue(),original=queue.sessions.load();
+    const current=()=>{const s=queue.sessions.load();return active&&!!original&&!!s&&s.businessId===businessId&&s.branchId===branchId&&s.staffId===original.staffId&&s.clientId===original.clientId&&s.role===original.role;};
+    void queue.authenticatedFetch("/v1/bar/tabs?"+new URLSearchParams({businessId,branchId}),{cache:"no-store"}).then(async r=>{
+      if(!r.ok)throw Error("Open tabs unavailable.");
+      const data=verifyTabList(await r.json(),{businessId,branchId},currencyCode);
+      if(current())setTabList({key:tabScopeKey,tabs:data.tabs.filter(t=>t.state==="OPEN")});
+    }).catch(()=>{if(current())setTabError("Open tabs unavailable; refresh checkout before selecting a tab.");});
+    return ()=>{active=false;};
+  },[open,online,barTabsEnabled,cashOnly,businessId,branchId,currencyCode,tabScopeKey,reviewVersion]);
   if (!open) return null;
 
-  function chooseTender(next:"CASH"|"MOMO"|"CARD"|"CUSTOMER_CREDIT"){
+  function chooseTender(next:"CASH"|"MOMO"|"CARD"|"CUSTOMER_CREDIT",electronic=false){
     if (cashOnly && next !== "CASH") return;
+    if(next!=="CUSTOMER_CREDIT")setTabId("");
     setPaymentMethod(next);
-    setHubtelSelected(next==="MOMO"||next==="CARD");
+    setHubtelSelected(electronic&&(next==="MOMO"||next==="CARD"));
+    setMomoReceiptKey(null);
     setCashReceivedMinor(null);setPaidNowMinor(null);
     setSplitWithCredit(false);setVoiceSuggestion(null);
     setVoiceAmountCopied(false);
@@ -313,6 +350,7 @@ export function CheckoutSheet({
       if (!canCharge || busy) return;
     } else if (!exactMode || busy) return;
     if (submittingRef.current) return;
+    if(directMomo&&!momoConfirmed){setError("Confirm the exact direct MoMo amount was received before recording the sale.");return;}
     submittingRef.current=true;
     if(online&&!quoteReady){
       submittingRef.current=false;
@@ -321,8 +359,35 @@ export function CheckoutSheet({
     }
     setBusy(true);
     setError(null);
+    let savedTab=false;
     try {
       const queue = getOfflineQueue();
+      const localError=cartStockError(lines,sellable);if(localError)throw Error(localError);
+      const original=queue.sessions.load();
+      const current=()=>{const active=queue.sessions.load();return !!original&&!!active&&active.businessId===businessId&&active.branchId===branchId&&active.clientId===original.clientId&&active.role===original.role&&active.staffId===original.staffId;};
+      if(!current()||!original)throw Error("Workspace changed. Review the original cart.");
+      if(lines.some(l=>l.sellable.trackStock)){
+       if(online){
+        const query=new URLSearchParams({businessId,branchId});
+        const [catalogResponse,stockResponse]=await Promise.all([
+          queue.authenticatedFetch("/v1/catalog/items?"+new URLSearchParams({businessId}),{cache:"no-store",redirect:"error"}),
+          queue.authenticatedFetch("/v1/inventory?"+query,{cache:"no-store",redirect:"error"})
+        ]);
+        if(!current()||!catalogResponse.ok||!stockResponse.ok)throw Error("Current stock cannot be verified. Refresh before selling.");
+        const catalogData=await catalogResponse.json(),stockData=await stockResponse.json();
+        if(!Array.isArray(catalogData?.items)||!Array.isArray(stockData?.items))throw Error("Current stock evidence is incomplete.");
+        const fresh=projectSellableItems(catalogData.items.map(mapCatalogItem),indexInventory(stockData.items.map(mapInventoryItem)));
+        const error=cartStockError(lines,fresh);if(error)throw Error(error);
+       }
+       const ids=new Set(lines.filter(l=>l.sellable.trackStock).map(l=>l.sellable.itemId));
+       const snapshot=await queue.getSnapshot(businessId);
+       if([...snapshot.pending,...snapshot.failed.map(f=>f.mutation)].some(m=>{
+        if(m.businessId!==businessId||m.branchId!==branchId||m.mutationType!=="SALE_CREATE")return false;
+        const prior=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;
+        return !Array.isArray(prior)||prior.some(l=>!!l.itemId&&ids.has(l.itemId));
+       }))throw Error("An earlier sale of this product is awaiting sync or review. Resolve it before selling more.");
+      }
+      if(!current())throw Error("Workspace changed. Review the original cart.");
       // Canonical SALE_CREATE contract: identifiers + unit choice + quantity
       // only. The server resolves the current price, tax, stock and posting.
       const payload = buildSaleCreatePayload({
@@ -332,12 +397,13 @@ export function CheckoutSheet({
           itemId: l.sellable.itemId,
           saleUnitCode: l.sellable.unitCode,
           quantity: l.quantity,
-          ...(online||(paymentMethod==="CASH"&&!splitWithCredit)?{expectedUnitPriceMinor:lineNetMinor(l,i)}:{}),
+          ...(online||((paymentMethod==="CASH"||directMomo)&&!splitWithCredit)?{expectedUnitPriceMinor:lineNetMinor(l,i)}:{}),
           ...(selectedApprovals[l.sellable.key]?{
             priceApprovalId:selectedApprovals[l.sellable.key],
           }:{}),
         })),
         ...(customer ? { customerId: customer.id } : {}),
+        ...(tabId?{barTabId:tabId}:{}),
         ...(splitWithCredit?{payments:[
           {method:paymentMethod,amountMinor:amountToCollect},
           {method:"CUSTOMER_CREDIT" as const,amountMinor:creditMinor},
@@ -357,6 +423,10 @@ export function CheckoutSheet({
           payload,
         });
       attemptedSaleRef.current={signature,mutation};
+      if(tabId){
+        if(!online||!current()||!original)throw Error("Tab checkout requires the active online workspace.");
+        saveTabCheckout(window.sessionStorage,original,mutation);savedTab=true;
+      }
 
       // A cash charge must survive a browser restart or a lost server reply.
       // Do not use this queue-first path for electronic or credit payments.
@@ -404,6 +474,12 @@ export function CheckoutSheet({
           throw new Error(await readApiErrorMessage(res, "Sale failed"));
         }
         const json = (await res.json()) as SyncResponse;
+        if(tabId){
+          const confirmed=confirmTabCheckout(json,mutation);
+          if(!current())throw Error("Workspace changed; recover the original tab sale.");
+          clearTabCheckout(window.sessionStorage,original,mutation);savedTab=false;
+          if(confirmed.status==="REJECTED")throw Error(confirmed.message);
+        }
         const mr = json.mutationResults[0];
         if (!mr) throw new Error("Server did not return a sale result.");
         if (mr.status === "REJECTED") {
@@ -511,6 +587,7 @@ export function CheckoutSheet({
         });
       }
     } catch (err) {
+      if(savedTab){onComplete();return;}
       setError(err instanceof Error ? err.message : "Sale could not be completed.");
     } finally {
       submittingRef.current=false;
@@ -629,7 +706,7 @@ export function CheckoutSheet({
                     Offline: save this sale on this device first. The server will verify pricing,
                     stock and accounting on sync. Keep the device until it has synced.</p>:null}
                   {error?<div className="tos-banner tos-banner--danger" role="alert">
-                    {error}</div>:null}
+                    {error??stockError}</div>:null}
                   <button type="button" disabled={!canQuickCash||busy}
                     onClick={()=>void handleCharge(true)}
                     style={{minHeight:62,fontSize:19,fontWeight:900,border:0,
@@ -656,11 +733,30 @@ export function CheckoutSheet({
               ) : <>
               {!cashOnly ? <CustomerPicker customers={customers} selected={customer}
                 onSelect={c=>{
-                  setCustomer(c);setSelectedApprovals({});
+                  setTabId("");setCustomer(c);setSelectedApprovals({});
                   setCashReceivedMinor(null);setPaidNowMinor(null);
                   setSplitWithCredit(false);setVoiceSuggestion(null);
                   setVoiceAmountCopied(false);
                 }}/> : null}
+              {barTabsEnabled&&!cashOnly?<section className="tos-section">
+                <label className="tos-field"><span className="tos-field__label">Open bar tab (optional)</span>
+                  <select className="tos-input" aria-label="Open bar tab" value={tabId} disabled={!online||busy||Boolean(tabError)||!tabList}
+                    onChange={e=>{
+                      const id=e.target.value;
+                      if(!id){setTabId("");return;}
+                      const tab=tabs.find(t=>t.tabId===id),next=customers.find(c=>c.id===tab?.customerId&&c.active);
+                      if(!tab||!next){setError("Tab customer unavailable; refresh customers.");return;}
+                      chooseTender("CUSTOMER_CREDIT");setTabId(id);setCustomer(next);setSelectedApprovals({});
+                    }}>
+                    <option value="">No tab</option>
+                    {tabId&&!selectedTab?<option value={tabId}>Selected tab unavailable</option>:null}
+                    {tabs.filter(t=>customers.some(c=>c.id===t.customerId&&c.active)).map(t=><option key={t.tabId} value={t.tabId}>{t.label} · {customers.find(c=>c.id===t.customerId)?.name}</option>)}
+                  </select>
+                </label>
+                {tabError?<p role="alert">{tabError}</p>:null}
+                {tabId?<p role="status">Full customer credit will be linked to this tab. No cash receipt is created.</p>:null}
+                {tabId&&!tabReady?<p role="alert">Selected tab cannot be verified. Reconnect and refresh before charging.</p>:null}
+              </section>:null}
               {online&&quotePending?<p className="tos-callout" role="status">
                 Verifying current customer prices with the server…</p>:null}
               {online&&quoteError?<p className="tos-callout" role="alert">
@@ -723,8 +819,14 @@ export function CheckoutSheet({
                     </span>
                   </button>
                   {!cashOnly ? <button type="button" className="tos-pay-card"
-                    aria-pressed={hubtelSelected}
+                    aria-pressed={directMomo}
                     onClick={()=>chooseTender("MOMO")}>
+                    <span className="tos-pay-card__icon-wrap" aria-hidden="true"><IconSmartphone className="tos-pay-card__icon"/></span>
+                    <span className="tos-pay-card__text"><span className="tos-pay-card__label">MoMo</span></span>
+                  </button>:null}
+                  {!cashOnly ? <button type="button" className="tos-pay-card"
+                    aria-pressed={hubtelSelected}
+                    onClick={()=>chooseTender("MOMO",true)}>
                     <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                       <IconSmartphone className="tos-pay-card__icon"/>
                     </span>
@@ -732,7 +834,8 @@ export function CheckoutSheet({
                       <span className="tos-pay-card__label">Electronic</span>
                     </span>
                   </button> : null}
-                  {!cashOnly ?
+                </div>
+                  {!cashOnly ? <div className="tos-pay-cards" role="group" aria-label="Customer credit">
                   <button type="button" className="tos-pay-card"
                     aria-pressed={!hubtelSelected&&paymentMethod==="CUSTOMER_CREDIT"}
                     onClick={()=>chooseTender("CUSTOMER_CREDIT")}>
@@ -742,8 +845,7 @@ export function CheckoutSheet({
                     <span className="tos-pay-card__text">
                       <span className="tos-pay-card__label">Pay later</span>
                     </span>
-                  </button> : null}
-                </div>
+                  </button></div> : null}
                 {hubtelSelected && !cashOnly?<section className="tos-section"
                   aria-label="Electronic payment type">
                   <div className="tos-section__head">
@@ -754,7 +856,7 @@ export function CheckoutSheet({
                       aria-label="Electronic payment type">
                       <button type="button" className="tos-pay-card"
                         aria-pressed={paymentMethod==="MOMO"}
-                        onClick={()=>chooseTender("MOMO")}>
+                        onClick={()=>chooseTender("MOMO",true)}>
                         <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                           <IconSmartphone className="tos-pay-card__icon"/>
                         </span>
@@ -765,7 +867,7 @@ export function CheckoutSheet({
                       </button>
                       <button type="button" className="tos-pay-card"
                         aria-pressed={paymentMethod==="CARD"}
-                        onClick={()=>chooseTender("CARD")}>
+                        onClick={()=>chooseTender("CARD",true)}>
                         <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                           <IconCreditCard className="tos-pay-card__icon"/>
                         </span>
@@ -867,6 +969,14 @@ export function CheckoutSheet({
                 verification. Use Sales to resume; never create duplicate payments.
               </p>:null}
 
+              {directMomo?<section className="tos-section" aria-label="Direct mobile money receipt">
+                <p style={{lineHeight:1.5}}>The customer transfers money directly to your business MoMo wallet. TradeOS does not send a payment request in this mode.</p>
+                <label style={{display:"flex",gap:10,alignItems:"flex-start",fontWeight:650}}>
+                  <input type="checkbox" disabled={busy||!quoteReady||!approvalValid||!Number.isSafeInteger(amountToCollect)||amountToCollect<=0}
+                    checked={momoConfirmed} onChange={e=>setMomoReceiptKey(e.target.checked?reviewedMomoKey:null)}/>
+                  <span>I confirm that <strong>{formatMoney(amountToCollect,currencyCode)}</strong> has arrived in the business MoMo wallet.</span>
+                </label>
+              </section>:null}
               {paymentMethod === "CASH" ? (
                 <>
                   <MoneyInput
@@ -904,9 +1014,9 @@ export function CheckoutSheet({
                 </>
               ) : null}
 
-              {error ? (
+              {(error??stockError) ? (
                 <div className="tos-banner tos-banner--danger" role="alert">
-                  <span className="tos-banner__title">{error}</span>
+                  <span className="tos-banner__title">{error??stockError}</span>
                 </div>
               ) : null}
               </>}
@@ -924,7 +1034,7 @@ export function CheckoutSheet({
               loading={busy}
               disabled={!canCharge}
             >
-              {hubtelSelected?`Request Hubtel payment ${formatMoney(totalMinor,currencyCode)}`:`Charge ${formatMoney(totalMinor,currencyCode)}`}
+              {hubtelSelected?`Request ${gatewayName} payment ${formatMoney(totalMinor,currencyCode)}`:directMomo?`Record MoMo ${formatMoney(amountToCollect,currencyCode)}`:`Charge ${formatMoney(totalMinor,currencyCode)}`}
             </Button>
           </div>
         ) : null}

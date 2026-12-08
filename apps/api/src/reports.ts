@@ -97,6 +97,8 @@ export async function loadFinancialSummary(
         cashBalanceMinor: previousPoint.cashBalanceMinor,
         receivablesMinor: previousPoint.receivablesMinor,
         customerCreditBalanceMinor: previousPoint.customerCreditBalanceMinor,
+        customerAdvanceLiabilityMinor: previousPoint.customerAdvanceLiabilityMinor,
+        staffTipLiabilityMinor: previousPoint.staffTipLiabilityMinor,
         payablesMinor: previousPoint.payablesMinor,
         supplierCreditBalanceMinor: previousPoint.supplierCreditBalanceMinor,
       },
@@ -211,7 +213,7 @@ async function loadFlow(client: DatabaseClient, businessId: string, branchId: st
       WHERE p.business_id=$1 AND ($2::uuid IS NULL OR p.branch_id=$2)
         AND p.occurred_at >= $3 AND p.occurred_at < $4
     ), expense_scope AS (
-      SELECT e.amount_minor FROM expenses e
+      SELECT e.amount_minor FROM financial_operating_expenses e
       WHERE e.business_id=$1 AND ($2::uuid IS NULL OR e.branch_id=$2)
         AND e.status='POSTED' AND e.occurred_at >= $3 AND e.occurred_at < $4
     ), cash_scope AS (
@@ -293,6 +295,8 @@ async function loadPosition(client: DatabaseClient, businessId: string, branchId
       COALESCE((SELECT SUM(amount_delta_minor) FROM cashbook_entries WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at < $3),0) AS cash_balance,
       COALESCE((SELECT SUM(GREATEST(balance,0)) FROM customer_balances),0) AS receivables,
       COALESCE((SELECT SUM(GREATEST(-balance,0)) FROM customer_balances),0) AS customer_credit,
+      COALESCE((SELECT SUM(CASE WHEN kind='RECEIVE' THEN amount_minor ELSE -amount_minor END) FROM customer_advance_movements WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at < $3),0) AS customer_advance_liability,
+      COALESCE((SELECT SUM(CASE WHEN kind='RECEIVE' THEN amount_minor ELSE -amount_minor END) FROM salon_tip_movements WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at < $3),0) AS staff_tip_liability,
       COALESCE((SELECT SUM(GREATEST(balance,0)) FROM supplier_balances),0) AS payables,
       COALESCE((SELECT SUM(GREATEST(-balance,0)) FROM supplier_balances),0) AS supplier_credit,
       COALESCE((SELECT SUM(value_minor) FROM inventory_valuations WHERE $4::boolean AND business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2)),0) AS inventory_value,
@@ -305,6 +309,8 @@ async function loadPosition(client: DatabaseClient, businessId: string, branchId
     cashBalanceMinor: minor(row.cash_balance),
     receivablesMinor: minor(row.receivables),
     customerCreditBalanceMinor: minor(row.customer_credit),
+    customerAdvanceLiabilityMinor: minor(row.customer_advance_liability),
+    staffTipLiabilityMinor: minor(row.staff_tip_liability),
     payablesMinor: minor(row.payables),
     supplierCreditBalanceMinor: minor(row.supplier_credit),
     inventoryValueMinor: minor(row.inventory_value),
@@ -330,7 +336,7 @@ async function loadDaily(client: DatabaseClient, businessId: string, branchId: s
       SELECT (COALESCE(r.completed_at,r.created_at) AT TIME ZONE $5)::date,-r.net_revenue_reversal_minor,-r.cogs_reversal_minor,0,0,0,0,1
       FROM return_cases r WHERE r.business_id=$1 AND ($2::uuid IS NULL OR r.branch_id=$2) AND r.status IN ('PROCESSING','COMPLETED') AND COALESCE(r.completed_at,r.created_at) >= $3 AND COALESCE(r.completed_at,r.created_at) < $4
       UNION ALL
-      SELECT (e.occurred_at AT TIME ZONE $5)::date,0,0,e.amount_minor,0,0,0,0 FROM expenses e
+      SELECT (e.occurred_at AT TIME ZONE $5)::date,0,0,e.amount_minor,0,0,0,0 FROM financial_operating_expenses e
       WHERE e.business_id=$1 AND ($2::uuid IS NULL OR e.branch_id=$2) AND e.status='POSTED' AND e.occurred_at >= $3 AND e.occurred_at < $4
       UNION ALL
       SELECT (p.occurred_at AT TIME ZONE $5)::date,0,0,0,p.purchase_price_variance_minor,0,0,0 FROM purchase_return_cases p
@@ -378,7 +384,7 @@ async function loadBranches(client: DatabaseClient, businessId: string, branchId
       SELECT branch_id,SUM(purchase_price_variance_minor) AS purchase_variance FROM purchase_return_cases
       WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at >= $3 AND occurred_at < $4 GROUP BY branch_id
     ), expenses_by_branch AS (
-      SELECT branch_id,SUM(amount_minor) AS expense FROM expenses WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND status='POSTED' AND occurred_at >= $3 AND occurred_at < $4 GROUP BY branch_id
+      SELECT branch_id,SUM(amount_minor) AS expense FROM financial_operating_expenses WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND status='POSTED' AND occurred_at >= $3 AND occurred_at < $4 GROUP BY branch_id
     ), cash_by_branch AS (
       SELECT branch_id,SUM(amount_delta_minor) AS cash_net FROM cashbook_entries WHERE business_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) AND occurred_at >= $3 AND occurred_at < $4 GROUP BY branch_id
     ), customer_group AS (

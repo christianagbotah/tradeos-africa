@@ -524,6 +524,7 @@ export interface SaleCreateInput {
   paymentMethod: PaymentMethod;
   lines: ReadonlyArray<SaleLineInput>;
   customerId?: string | null;
+  barTabId?: string;
   payments?: ReadonlyArray<{method: PaymentMethod; amountMinor:number}>;
 }
 
@@ -549,6 +550,7 @@ export function buildSaleCreatePayload(input: SaleCreateInput): Record<string, u
     })),
   };
   if (input.customerId) payload.customerId = input.customerId;
+  if (input.barTabId) payload.barTabId = input.barTabId;
   if (input.payments) payload.payments = input.payments.map(payment=>({
     method:payment.method,amountMinor:payment.amountMinor,
   }));

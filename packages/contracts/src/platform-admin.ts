@@ -126,12 +126,25 @@ export interface AdminTenantContact {
   membershipStatus: string;
 }
 
+export interface AdminTenantBillingCurrency {
+  currencyCode:string;
+  openInvoiceCount:number;
+  overdueInvoiceCount:number;
+  openBalanceMinor:number;
+  overdueBalanceMinor:number;
+}
+
 export interface AdminTenantBillingSummary {
   available: boolean;
   openInvoiceCount: number | null;
   overdueInvoiceCount: number | null;
   openBalanceMinor: number | null;
   overdueBalanceMinor: number | null;
+  /** Legacy scalar balances are populated only if all balances use tenant currency. */
+  balanceCurrencyCode?:string|null;
+  balancesByCurrency?:AdminTenantBillingCurrency[];
+  unavailableReason?:"ROLE_RESTRICTED"|"INTEGRITY_REVIEW";
+  checkedAt?:string;
 }
 
 export interface AdminTenant360 extends AdminTenantDetail {
@@ -302,7 +315,11 @@ export interface AdminFeatureFlag {
   businessId: string | null;
   businessName: string | null;
   enabled: boolean;
+  /** Legacy field intentionally empty: arbitrary registry configuration is not safe display data. */
   configuration: Record<string, unknown>;
+  configurationRedacted?:true;
+  configurationShape?:"EMPTY_OBJECT"|"OBJECT"|"NON_OBJECT";
+  configurationFieldCount?:number|null;
   updatedByPlatformUserId: string | null;
   updatedAt: string;
 }

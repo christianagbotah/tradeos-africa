@@ -19,23 +19,25 @@ const STATUS: Record<string, string> = {
 };
 
 export function InventoryIntelligencePanel() {
-  const { session, role, queue } = useWorkspace();
+  const { session, role, queue,catalog } = useWorkspace();
+  const [itemId,setItemId]=useState("");
+  const selected=catalog.find(i=>i.id===itemId&&i.active&&i.kind==="PRODUCT"&&i.trackStock);
   const [horizonDays, setHorizonDays] = useState<7 | 14 | 30>(14);
   const [showMore, setShowMore] = useState(false);
   const allowed = ROLES.has(role);
   const path = allowed && session && queue.online
     ? "/v1/intelligence/inventory?businessId=" + encodeURIComponent(session.businessId) +
-      "&branchId=" + encodeURIComponent(session.branchId) + "&horizonDays=" + horizonDays
+      "&branchId=" + encodeURIComponent(session.branchId) + "&horizonDays=" + horizonDays+(selected?"&itemId="+encodeURIComponent(selected.id):"")
     : null;
   const { data, loading, error, refetch } = useApiFetch<InventoryIntelligenceReport>(path);
   const report = data && session && queue.online && !error && !loading &&
     data.businessId === session.businessId && data.branchId === session.branchId &&
-    data.planningHorizonDays === horizonDays ? data : null;
+    data.planningHorizonDays === horizonDays && (!selected||(data.items.length===1&&data.items[0]?.itemId===selected.id)) ? data : null;
   const attention = useMemo(() => report?.items
-    .filter((item) => IMPORTANT.has(item.status))
+    .filter((item) => selected||IMPORTANT.has(item.status))
     .sort((a,b) => (PRIORITY[a.status] ?? 99) - (PRIORITY[b.status] ?? 99) ||
       a.name.localeCompare(b.name))
-    .slice(0, 30) ?? [], [report]);
+    .slice(0, 30) ?? [], [report,selected]);
 
   if (!allowed || !session) return null;
   return (
@@ -49,6 +51,7 @@ export function InventoryIntelligencePanel() {
           </p>
         </div>
         <div className={styles.controls}>
+          <label>Product to review<select value={selected?.id??""} disabled={!queue.online} onChange={e=>setItemId(e.target.value)}><option value="">All tracked products</option>{catalog.filter(i=>i.active&&i.kind==="PRODUCT"&&i.trackStock).map(i=><option key={i.id} value={i.id}>{i.name}{i.sku?" · "+i.sku:""}</option>)}</select></label>
           <label>
             Planning scenario
             <select value={horizonDays} disabled={!queue.online}
@@ -103,7 +106,7 @@ export function InventoryIntelligencePanel() {
                     </div>
                     <p>{item.explanation}</p>
                     <div className={styles.facts}>
-                      <span>Available: <strong>{formatQty(item.available)} {item.stockUnitCode}</strong></span>
+                      <span>Physical stock: <strong>{formatQty(item.available)} {item.stockUnitCode}</strong></span>
                       <span>Net sold in 30 days: <strong>{formatQty(item.netSold30Days)} {item.stockUnitCode}</strong></span>
                       {item.estimatedCoverDays !== null ? (
                         <span>Estimated cover: <strong>{formatQty(item.estimatedCoverDays)} days</strong></span>

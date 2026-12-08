@@ -1,4 +1,5 @@
 "use client";
+import {formatAdminMoney as minorMoney} from "../../../components/admin-money";
 import { useActionFeedbackMessages } from "../../../components/action-feedback";
 
 import Link from "next/link";
@@ -73,6 +74,10 @@ interface Tenant360 {
     overdueInvoiceCount: number | null;
     openBalanceMinor: number | null;
     overdueBalanceMinor: number | null;
+    balanceCurrencyCode?:string|null;
+    balancesByCurrency?:Array<{currencyCode:string;openInvoiceCount:number;overdueInvoiceCount:number;openBalanceMinor:number;overdueBalanceMinor:number}>;
+    unavailableReason?:"ROLE_RESTRICTED"|"INTEGRITY_REVIEW";
+    checkedAt?:string;
   };
   recentActivity: Array<{
     id: string;
@@ -256,17 +261,26 @@ export default function Tenant360Page() {
 
               <section id="tenant-billing">
                 <Section title="Billing" sub="TradeOS SaaS billing is intentionally separate from tenant POS and cashbook payments." padded>
-                  {tenant.billing.available ? (
-                    <div className="admin-tenant-facts">
-                      <Fact label="Open invoices" value={String(tenant.billing.openInvoiceCount ?? 0)} />
-                      <Fact label="Overdue invoices" value={String(tenant.billing.overdueInvoiceCount ?? 0)} />
-                      <Fact label="Open balance" value={minorMoney(tenant.billing.openBalanceMinor, tenant.currencyCode)} />
-                      <Fact label="Overdue balance" value={minorMoney(tenant.billing.overdueBalanceMinor, tenant.currencyCode)} />
-                    </div>
+                  {tenant.billing.available&&Array.isArray(tenant.billing.balancesByCurrency)&&tenant.billing.openInvoiceCount!==null&&tenant.billing.overdueInvoiceCount!==null ? (
+                    <>
+                      <div className="admin-tenant-facts">
+                        <Fact label="Collectible open invoices" value={String(tenant.billing.openInvoiceCount)} />
+                        <Fact label="Overdue invoices" value={String(tenant.billing.overdueInvoiceCount)} />
+                      </div>
+                      <div className="admin-billing-grid">{tenant.billing.balancesByCurrency.map(row=><article className="admin-billing-card" key={row.currencyCode}>
+                        <strong>{row.currencyCode} billing</strong>
+                        <Fact label="Collectible balance" value={minorMoney(row.openBalanceMinor,row.currencyCode)}/>
+                        <Fact label="Overdue balance" value={minorMoney(row.overdueBalanceMinor,row.currencyCode)}/>
+                        <small>{row.openInvoiceCount} open · {row.overdueInvoiceCount} overdue</small>
+                      </article>)}</div>
+                      {tenant.billing.balancesByCurrency.length===0&&<p className="admin-section__sub">No collectible invoice balances recorded.</p>}
+                      <p className="admin-section__sub">Recorded subscription balances only, separated by currency. Draft, void, refunded and uncollectible invoices are excluded. {tenant.billing.checkedAt?"Checked "+formatDate(tenant.billing.checkedAt)+".":""}</p>
+                      <Link href="/console/billing/invoices">Open invoice workspace</Link>
+                    </>
                   ) : (
                     <div className="admin-tenant-pending">
-                      <strong>Platform billing ledger not connected yet</strong>
-                      <p>No zero balances are fabricated. Authoritative SaaS invoices and payment standing will appear here when the platform billing ledger is enabled.</p>
+                      <strong>{tenant.billing.unavailableReason==="ROLE_RESTRICTED"?"Billing details restricted":"Billing evidence unavailable"}</strong>
+                      <p>{tenant.billing.unavailableReason==="ROLE_RESTRICTED"?"Only authorized platform billing roles can view tenant invoice balances.":"Recorded balances could not be verified. No zero balances are fabricated."}</p>
                     </div>
                   )}
                 </Section>
@@ -288,6 +302,7 @@ export default function Tenant360Page() {
                     {tenant.devices.length === 0 ? <p className="admin-section__sub">No registered devices.</p> : null}
                   </div>
                 </Section>
+                {adminUser&&["SUPER_ADMIN","PLATFORM_ADMIN","OPERATIONS","SUPPORT"].includes(adminUser.role)&&<TenantSyncDiagnostics key={tenant.id} businessId={tenant.id}/>}
               </section>
 
               <section id="tenant-activity">
@@ -358,6 +373,27 @@ function humanize(value: string): string {
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "Not available";
 }
-function minorMoney(value: number | null, currency: string): string {
-  return value === null ? "Not available" : `${currency} ${(value / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+type ReceiptCounts={receivedAwaitingReview:number;oldestReceivedAt:string|null;appliedReceiptsLast24h:number;rejectedReceiptsLast24h:number;futureTimestampReceipts:number};
+type TenantSyncEvidence={businessId:string;checkedAt:string;receipts:ReceiptCounts;devices:{active:number;seenLast15m:number;syncedLast24h:number;neverSynced:number};branchGroups:(ReceiptCounts&{scope:string;branchId:string|null;branchName:string|null})[];branchGroupsLimited:boolean;canReplay:false;notice:string};
+function TenantSyncDiagnostics({businessId}:{businessId:string}){
+ const {data,loading,error,reload}=useAdminResource<TenantSyncEvidence>("/api/admin/tenants/"+encodeURIComponent(businessId)+"/sync-diagnostics");
+ const review=!loading&&!error&&data?.businessId===businessId&&data.canReplay===false?data:null;
+ return <Section title="Server sync diagnostics" sub="Operational counts only — no transaction details or replay access." padded>
+  <button type="button" className="admin-secondary-button" onClick={()=>void reload()}>Refresh diagnostics</button>
+  {loading?<p role="status">Checking recorded receipt status…</p>:!review?<Banner tone="warning" title="Diagnostics unavailable">{error??"No verified diagnostic evidence."}</Banner>:<>
+   <div className="admin-billing-grid">
+    <article className="admin-billing-card"><strong>{review.receipts.receivedAwaitingReview}</strong><small>Server receipts awaiting review (all time)</small>{review.receipts.oldestReceivedAt&&<p>Oldest {formatDate(review.receipts.oldestReceivedAt)}</p>}</article>
+    <article className="admin-billing-card"><strong>{review.receipts.appliedReceiptsLast24h}</strong><small>Receipts from last 24h, currently applied</small></article>
+    <article className="admin-billing-card"><strong>{review.receipts.rejectedReceiptsLast24h}</strong><small>Receipts from last 24h, currently rejected</small></article>
+    <article className="admin-billing-card"><strong>{review.devices.syncedLast24h} / {review.devices.active}</strong><small>Active registered devices with sync timestamp in last 24h</small><p>{review.devices.neverSynced} never synced · {review.devices.seenLast15m} seen in last 15m</p></article>
+   </div>
+   {review.receipts.futureTimestampReceipts>0&&<Banner tone="warning" title="Timestamp review">{review.receipts.futureTimestampReceipts} receipts have future server timestamps; investigate before relying on time-window counts.</Banner>}
+   <div className="admin-tenant-stack">{review.branchGroups.map(g=><article className="admin-tenant-row" key={g.scope+":"+(g.branchId??"none")}>
+    <div><strong>{g.branchName??(g.scope==="SCOPE_REVIEW"?"Branch scope requires review":"Unassigned branch")}</strong><span>{g.receivedAwaitingReview} awaiting review · {g.appliedReceiptsLast24h} applied · {g.rejectedReceiptsLast24h} rejected (24h)</span>{g.oldestReceivedAt&&<small>Oldest awaiting review {formatDate(g.oldestReceivedAt)}</small>}</div>
+   </article>)}</div>
+   {review.branchGroupsLimited&&<p>Showing 50 branch groups, prioritizing receipts awaiting review. Tenant totals include all groups.</p>}
+   <p className="admin-section__sub">{review.notice} Checked {formatDate(review.checkedAt)}.</p>
+  </>}
+ </Section>;
 }

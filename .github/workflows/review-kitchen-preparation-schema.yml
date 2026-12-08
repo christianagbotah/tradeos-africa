@@ -1,0 +1,95 @@
+name: Review restaurant preparation schema (synthetic only)
+on:
+  pull_request:
+    paths:
+      - 'packages/db/migrations/0084_kitchen_preparation_tickets.sql'
+      - 'apps/api/src/operations/kitchen-tickets.ts'
+      - 'apps/api/test/kitchen-preparation.integration.test.ts'
+      - 'packages/domain/src/kitchen-tickets.ts'
+      - 'packages/contracts/src/kitchen-tickets.ts'
+      - '.github/workflows/review-kitchen-preparation-schema.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kitchen-schema-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: tradeos_ci
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+      PGPASSWORD: tradeos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install frozen dependencies
+        run: corepack enable && pnpm install --frozen-lockfile
+      - name: Verify isolated review inventory and apply synthetic baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=5ccba53a65e3584f4184bf442e82a0cb6d736d3a
+          proposal=0084_kitchen_preparation_tickets.sql
+          test "$(git diff --name-status "$baseline" HEAD -- packages/db/migrations/ ':(exclude)packages/db/migrations/0085_salon_bookings.sql' ':(exclude)packages/db/migrations/0086_salon_service_attributions.sql' ':(exclude)packages/db/migrations/0087_customer_advance_receipts.sql' ':(exclude)packages/db/migrations/0088_customer_advance_allocations.sql' ':(exclude)packages/db/migrations/0089_customer_advance_cash_refunds.sql' ':(exclude)packages/db/migrations/0090_parking_occupancy.sql' ':(exclude)packages/db/migrations/0091_inventory_measured_recovery.sql' ':(exclude)packages/db/migrations/0092_bar_tabs.sql' ':(exclude)packages/db/migrations/0093_returnable_container_custody.sql' ':(exclude)packages/db/migrations/0094_customer_stock_reservations.sql' ':(exclude)packages/db/migrations/0095_salon_commission_settlements.sql' ':(exclude)packages/db/migrations/0096_salon_tip_custody.sql' ':(exclude)packages/db/migrations/0097_returnable_container_handovers.sql')" = "$(printf 'A\tpackages/db/migrations/%s' "$proposal")"
+          baseline_dir="$(mktemp -d)"
+          trap 'rm -r "$baseline_dir"' EXIT
+          for migration in packages/db/migrations/*.sql; do
+            test "$(basename "$migration")" = "$proposal" && continue
+            test "$(basename "$migration")" = "0085_salon_bookings.sql" && continue
+            test "$(basename "$migration")" = "0086_salon_service_attributions.sql" && continue
+            test "$(basename "$migration")" = "0087_customer_advance_receipts.sql" && continue
+            test "$(basename "$migration")" = "0088_customer_advance_allocations.sql" && continue
+            test "$(basename "$migration")" = "0089_customer_advance_cash_refunds.sql" && continue
+            test "$(basename "$migration")" = "0090_parking_occupancy.sql" && continue
+            test "$(basename "$migration")" = "0091_inventory_measured_recovery.sql" && continue
+            test "$(basename "$migration")" = "0092_bar_tabs.sql" && continue
+            test "$(basename "$migration")" = "0093_returnable_container_custody.sql" && continue
+            test "$(basename "$migration")" = "0094_customer_stock_reservations.sql" && continue
+            test "$(basename "$migration")" = "0095_salon_commission_settlements.sql" && continue
+            test "$(basename "$migration")" = "0096_salon_tip_custody.sql" && continue
+            test "$(basename "$migration")" = "0097_returnable_container_handovers.sql" && continue
+            cp "$migration" "$baseline_dir/"
+          done
+          test "$(find "$baseline_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 82
+          pnpm --filter @tradeos/api apply-migrations "$baseline_dir"
+          test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" = 82
+          test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT to_regclass('public.kitchen_preparation_tickets') IS NULL")" = t
+      - name: Apply new preparation migration and confirm idempotent rerun
+        shell: bash
+        run: |
+          set -euo pipefail
+          kitchen_dir=$(mktemp -d)
+          trap 'rm -r "$kitchen_dir"' EXIT
+          find packages/db/migrations -maxdepth 1 -type f -name '*.sql' ! -name '0085_salon_bookings.sql' ! -name '0086_salon_service_attributions.sql' ! -name '0087_customer_advance_receipts.sql' ! -name '0088_customer_advance_allocations.sql' ! -name '0089_customer_advance_cash_refunds.sql' ! -name '0090_parking_occupancy.sql' ! -name '0091_inventory_measured_recovery.sql' ! -name '0092_bar_tabs.sql' ! -name '0093_returnable_container_custody.sql' ! -name '0094_customer_stock_reservations.sql' ! -name '0095_salon_commission_settlements.sql' ! -name '0096_salon_tip_custody.sql' ! -name '0097_returnable_container_handovers.sql' -exec cp {} "$kitchen_dir"/ \;
+          test "$(find "$kitchen_dir" -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 83
+          pnpm --filter @tradeos/api apply-migrations "$kitchen_dir"
+          test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT count(*) FROM lightworld_schema_migrations WHERE state='APPLIED'")" = 83
+          test "$(psql -h 127.0.0.1 -U tradeos -d tradeos_ci -tAc "SELECT count(*) FROM lightworld_schema_migrations WHERE migration_name='0084_kitchen_preparation_tickets.sql' AND state='APPLIED'")" = 1
+          pnpm --filter @tradeos/api apply-migrations "$kitchen_dir" | tee /tmp/kitchen-review-repeat.txt
+          grep -F 'Migrations complete: 0 applied, 83 already applied.' /tmp/kitchen-review-repeat.txt
+      - name: Build shared contracts and domain
+        run: pnpm --filter @tradeos/contracts build && pnpm --filter @tradeos/domain build
+      - name: Run preparation acceptance tests
+        run: |
+          pnpm --filter @tradeos/domain exec vitest run test/kitchen-tickets.test.ts
+          pnpm --filter @tradeos/api exec vitest run --no-file-parallelism test/kitchen-preparation.integration.test.ts
+          pnpm --filter @tradeos/web exec vitest run lib/kitchen-workspace-model.test.ts
+      - name: Record review-only scope
+        run: echo 'Synthetic migration and preparation tests only. No release artifact, deployment authorization, production connection or change to signed release admission.'

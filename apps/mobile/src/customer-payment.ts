@@ -1,15 +1,15 @@
+import {getCurrencyMeta,parseMoneyInput} from "@tradeos/contracts";
 import type {CustomerPaymentMethod,MobileMoneyAccount,MobileMoneyDefault} from "./api-client";
 export const paymentMethods:readonly CustomerPaymentMethod[]=["CASH","MOMO","CARD","BANK","OTHER"];
 export const canCollectCustomerPayment=(role:string)=>["OWNER","ADMIN","MANAGER","CASHIER","ACCOUNTANT"].includes(role);
 export const canControlCustomerCredit=(role:string)=>["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(role);
 export type CustomerReceiptInput={customerId:string;amountMinor:number;method:CustomerPaymentMethod;moneyAccountId:string};
 export type ReceiptOutcome="SYNCED"|"PENDING"|"NEEDS_REVIEW";
-export function parseMinorAmount(text:string,allowZero=false):number{
-  const value=text.trim();
-  if(!/^\d+(?:\.\d{1,2})?$/.test(value))throw new Error("Enter an amount with up to two decimal places.");
-  const [whole,fraction=""]=value.split(".");
-  const minor=Number(whole)*100+Number(fraction.padEnd(2,"0"));
-  if(!Number.isSafeInteger(minor)||minor<(allowZero?0:1))throw new Error("Enter a valid amount.");
+export function parseMinorAmount(text:string,allowZero=false,currencyCode="GHS"):number{
+  const value=text.trim(),meta=getCurrencyMeta(currencyCode);
+  if(!meta)throw new Error("Unsupported business currency.");
+  const minor=/^\d+(?:\.\d+)?$/.test(value)&&value.length<=40?parseMoneyInput(value,currencyCode):null;
+  if(minor===null||minor<(allowZero?0:1))throw new Error("Enter a valid amount with up to "+meta.exponent+" decimal places.");
   return minor;
 }
 export function eligibleCustomerAccounts(accounts:readonly MobileMoneyAccount[],businessId:string,branchId:string,method:string,currencyCode:string){

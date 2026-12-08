@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { BUSINESS_REVIEW_OUTCOMES,type BusinessReviewOutcome } from "@tradeos/contracts";
 import type { BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessActionHistoryResponse, BusinessActionExplanation } from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { useApiFetch } from "../../../lib/use-api-fetch";
@@ -12,6 +13,7 @@ import styles from "./business-action-queue.module.css";
 const ROLES = new Set(["OWNER", "ADMIN", "MANAGER", "ACCOUNTANT"]);
 export function BusinessActionQueue() {
   const { session, role, queue, account } = useWorkspace();
+  const [review,setReview]=useState<{id:string;revision:string;scope:string;outcome?:BusinessReviewOutcome}|null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -31,6 +33,7 @@ export function BusinessActionQueue() {
     ++explanationSequence.current;
     setExplanation(null);
     setExplanationLoading(null);
+    setReview(null);
     return () => { ++explanationSequence.current; };
   }, [explanationScope]);
 
@@ -74,7 +77,7 @@ export function BusinessActionQueue() {
     }
   }
 
-  async function changeState(item: BusinessActionItem, next: BusinessActionState) {
+  async function changeState(item: BusinessActionItem, next: BusinessActionState, reviewOutcome?:BusinessReviewOutcome) {
     if (busy || !params || !queue.online) return;
     const priorContext = context;
     setBusy(item.id);
@@ -86,11 +89,12 @@ export function BusinessActionQueue() {
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ state: next, expectedState: item.state }),
+          body: JSON.stringify({ state: next, expectedState: item.state, expectedUpdatedAt: item.updatedAt, ...(reviewOutcome===undefined?{}:{reviewOutcome}) }),
         },
       );
       if (!response.ok) throw new Error(await readApiErrorMessage(response));
       if (contextRef.current === priorContext) {
+        setReview(null);
         setMessage("Task status updated and recorded in the audit history.");
         refetch();
       }
@@ -202,12 +206,13 @@ export function BusinessActionQueue() {
                       <strong>{task.title}</strong>
                     </div>
                     <p>{task.reason}</p>
+                    {task.reviewPriority?.basis==="RECENT_LOW_USEFULNESS"?<small>Review order adjusted: {task.reviewPriority.notUseful} of {task.reviewPriority.reviewed} recent similar reviewed alerts rated not useful. Still requires review.</small>:null}
                     <small>Updated {new Date(task.updatedAt).toLocaleString("en-GH", { dateStyle: "medium", timeStyle: "short" })}</small>
                   </div>
                   <div className={styles.controls}>
                     {task.state === "OPEN" || task.state === "SNOOZED" ? (
                       <button className={styles.taskButton} type="button" disabled={busy !== null}
-                        onClick={() => { void changeState(task, "DONE"); }}>Mark done</button>
+                        onClick={() => setReview({id:task.id,revision:task.updatedAt,scope:explanationScope})}>Mark done</button>
                     ) : null}
                     {task.state === "OPEN" ? (
                       <button className={styles.taskButton} type="button" disabled={busy !== null}
@@ -230,6 +235,11 @@ export function BusinessActionQueue() {
                       {historyLoading === task.id ? "Loading…" : history?.actionId === task.id ? "Hide history" : "History"}
                     </button>
                   </div>
+                  {review?.id===task.id&&review.revision===task.updatedAt&&review.scope===explanationScope&&(task.state==="OPEN"||task.state==="SNOOZED")?<div className={styles.history}>
+                    <h4>Was this follow-up useful?</h4><p>Optional feedback on the task, not financial benefit.</p>
+                    <div className={styles.controls}>{BUSINESS_REVIEW_OUTCOMES.map(outcome=><button className={styles.taskButton} key={outcome} type="button" aria-pressed={review.outcome===outcome} disabled={busy!==null} onClick={()=>setReview({...review,outcome})}>{outcome==="USEFUL"?"Useful":outcome==="NOT_USEFUL"?"Not useful":"Unsure"}</button>)}</div>
+                    <div className={styles.controls}><button className={styles.taskButton} type="button" disabled={busy!==null||!queue.online} onClick={()=>void changeState(task,"DONE",review.outcome)}>Confirm completion</button><button className={styles.taskButton} type="button" disabled={busy!==null} onClick={()=>setReview(null)}>Cancel</button></div>
+                  </div>:null}
                   {explanation?.scope === explanationScope && explanation.data.actionId === task.id ? (
                     <div className={styles.history}>
                       <h4>Why this task?</h4>
@@ -256,6 +266,7 @@ export function BusinessActionQueue() {
                                 ? "created this task"
                                 : `changed ${event.fromState} to ${event.toState}`}
                               {" · "}
+                              {event.reviewOutcome?("Feedback: "+event.reviewOutcome.toLowerCase().replaceAll("_"," ")+" · "):""}
                               {new Date(event.occurredAt).toLocaleString("en-GH", { dateStyle: "medium", timeStyle: "short" })}
                             </li>
                           ))}

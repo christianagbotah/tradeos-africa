@@ -8,6 +8,7 @@ import { requireBusinessRole, type BusinessAccess, type BusinessRole } from "./a
 import { AuthError, normalizeEmail, normalizePhone, type AuthContext } from "./auth/security.js";
 import type { DatabaseClient, DatabasePool } from "./db.js";
 import { withTransaction } from "./db.js";
+import {requireActiveBranchCapacity} from "./auth/entitlements.js";
 
 export const BUSINESS_TYPES = [
   "RETAIL_HARDWARE",
@@ -287,7 +288,9 @@ export async function createBranch(
 
   try {
     return await withTransaction(pool, async (client) => {
-      const business = await loadBusinessRow(client, businessId);
+      const business = await loadBusinessRow(client, businessId,true);
+      if(business.status!=="ACTIVE")throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
+      await requireActiveBranchCapacity(client,businessId);
       const name = validateBranchName(request.name);
       const timezone = request.timezone === undefined ? business.timezone : validateTimezone(request.timezone);
       const code = request.code ? validateBranchCode(request.code) : await generateBranchCode(client, businessId, name);
@@ -382,8 +385,11 @@ export async function setBranchActive(
   requireStaffActor(access);
 
   return withTransaction(pool, async (client) => {
+    const business=await loadBusinessRow(client,businessId,true);
+    if(business.status!=="ACTIVE")throw new AuthError("Business access is unavailable",403,"BUSINESS_ACCESS_DENIED");
     const current = await loadBranchRow(client, businessId, branchId, true);
     if (current.is_active === active) return mapBranch(current);
+    if(active)await requireActiveBranchCapacity(client,businessId);
     if (!active) {
       const activeRows = await client.query<{ id: string }>(
         "SELECT id FROM branches WHERE business_id=$1 AND is_active=true FOR UPDATE",

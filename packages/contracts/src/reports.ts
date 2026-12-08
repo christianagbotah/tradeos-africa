@@ -33,6 +33,10 @@ export interface FinancialFlowSummary {
 }
 
 export interface FinancialPositionSummary {
+  /** Separate advance liability; absent on older compatible clients. */
+  customerAdvanceLiabilityMinor?: number | undefined;
+  /** Cash tips entrusted to the business and not yet paid to staff. */
+  staffTipLiabilityMinor?: number | undefined;
   cashBalanceMinor: number;
   receivablesMinor: number;
   customerCreditBalanceMinor: number;

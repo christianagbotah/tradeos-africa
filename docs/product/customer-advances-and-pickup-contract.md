@@ -1,0 +1,7 @@
+# Customer advances and reservation pickup — proposed domain contract
+
+Separate receipt of customer money from sales, receivables, order reservations, delivery and stock. An advance is a customer liability in its own branch/customer/currency scope. The model tracks received, allocated and refunded minor units, exact command replay, immutable event history and source evidence consumption within the account. Receipt, allocation and refund evidence must be independently verified by the transactional server. This is not yet a ledger posting implementation.
+
+A pickup price quote supports fixed, floating and explicitly consented shared price increases for whole sale units (e.g. cement bags). Shared policy passes decreases through to the customer; customer share rounds per unit to avoid split-pickup drift. This is a proposed policy, not assumed customer consent. Expired terms require a new agreement. Prices are net of tax, and quotes do not modify receipts, inventory or money.
+
+Before production: add globally unique scoped evidence constraints, authoritative receipt/provider finality and refund approvals, transactional locks and durable idempotency, order and reservation stock records, pickup and canonical sale linkage, tax/COGS allocation, receipt printing, cashbook/report liability integration, reversal/cancellation rules, UI and synthetic upgrade/real-business acceptance. Do not repurpose ordinary customer credit balances or post a deposit as sales revenue. No default commercial terms, provider action or deployment authority is implied.

@@ -9,6 +9,21 @@ on:
       - feat/programme-equipment-20261127
       - feat/programme-literacy-20261127
       - feat/programme-business-link-20261127
+      - feat/kitchen-ticket-persistence-20261203
+      - feat/document-delivery-20261116
+      - review/pilot-combined-20261206
+      - feat/salon-attribution-20261207
+      - feat/customer-advance-cash-receipts-20261207
+      - feat/customer-advance-web-20261207
+      - feat/customer-advance-refunds-20261207
+      - feat/parking-occupancy-20261207
+      - feat/inventory-measured-recovery-20261207
+      - feat/bar-tabs-20261207
+      - feat/returnable-container-custody-20261207
+      - feat/customer-stock-reservations-20261207
+      - feat/salon-commission-settlements-20261207
+      - feat/salon-tip-custody-20261207
+      - feat/container-shift-handover-20261208
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -958,6 +973,707 @@ jobs:
             console.log("Session refresh regression guard completed");
           }
 
+          await loginPage.addInitScript(()=>{
+            const localVoice={name:"QA local English",lang:"en-GH",localService:true,default:true,voiceURI:"qa-local"};
+            window.__qaPickupSpeech=[];
+            const synth=new EventTarget();
+            Object.assign(synth,{getVoices:()=>[localVoice],speaking:false,pending:false,cancel:()=>{},speak:utterance=>{
+              window.__qaPickupSpeech.push({text:utterance.text,lang:utterance.lang,local:utterance.voice?.localService===true});
+              utterance.onend?.();
+            }});
+            Object.defineProperty(window,"speechSynthesis",{value:synth,configurable:true});
+            Object.defineProperty(window,"SpeechSynthesisUtterance",{value:class {constructor(text){this.text=text;}},configurable:true});
+          });
+          // Exercise the real preparation UI and persisted API at desktop and phone sizes.
+          for (const width of [390,1280]) {
+            await loginPage.setViewportSize({width,height:900});
+            await loginPage.goto(`${WEB}/kitchen`,{waitUntil:"domcontentloaded"});
+            await loginPage.getByRole("heading",{name:"Kitchen & bar",exact:true}).waitFor();
+            await loginPage.getByRole("button",{name:"New ticket",exact:true}).click();
+            const pickup="QA-KDS-"+width;
+            await loginPage.getByLabel("Order reference",{exact:true}).fill("visual-preparation-"+width);
+            await loginPage.getByLabel("Pickup number",{exact:true}).fill(pickup);
+            await loginPage.getByLabel("Item name",{exact:true}).fill("Grilled chicken");
+            await loginPage.getByLabel("Allergy note",{exact:true}).fill("No peanuts");
+            await loginPage.getByRole("button",{name:"Add item",exact:true}).click();
+            await loginPage.getByLabel("Item name",{exact:true}).nth(1).fill("Fresh juice");
+            await loginPage.getByLabel("Preparation station",{exact:true}).nth(1).selectOption("BAR");
+            const created=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets?")&&r.request().method()==="POST");
+            await loginPage.getByRole("button",{name:"Create ticket",exact:true}).click();
+            const creation=await created;
+            if(creation.status()!==201)throw Error("Preparation creation failed: "+creation.status());
+            const card=loginPage.locator("article").filter({has:loginPage.getByRole("heading",{name:pickup,exact:true})});
+            await card.getByText("Allergy: No peanuts",{exact:true}).waitFor();
+            const header=card.locator("header").first();
+            const filter=loginPage.getByLabel("Station",{exact:true});
+            await filter.selectOption("KITCHEN");
+            if(await card.getByText("1 × Fresh juice",{exact:true}).count())throw Error("Station filter leaked other station");
+            async function advance(label,station,expectedState,expectedRevision){
+              await filter.selectOption(station);
+              const changed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
+              await card.getByRole("button",{name:label,exact:true}).click();
+              const response=await changed;
+              if(!response.ok())throw Error("Preparation transition failed: "+response.status());
+              const result=await response.json();
+              if(result.ticket?.state!==expectedState||result.ticket?.revision!==expectedRevision)throw Error("Incorrect preparation state or revision");
+              await header.getByText(expectedState,{exact:true}).waitFor();
+            }
+            // Commit a real command, lose only its response, then reload the tab.
+            const commandMatcher=/\/v1\/kitchen\/tickets\/[^?]+\?/;
+            let originalCommand=null,committedRevision=null;
+            const loseConfirmation=async route=>{
+              if(route.request().method()!=="PATCH"){await route.continue();return;}
+              originalCommand=route.request().postData();
+              const committed=await route.fetch();
+              if(committed.ok())committedRevision=(await committed.json()).ticket?.revision;
+              await route.abort("failed");
+            };
+            await loginPage.route(commandMatcher,loseConfirmation,{times:1});
+            await card.getByRole("button",{name:"Accept",exact:true}).click();
+            await loginPage.getByText("Unconfirmed request",{exact:true}).waitFor();
+            await loginPage.getByRole("button",{name:"Retry same request",exact:true}).waitFor();
+            await loginPage.waitForFunction(()=>!document.querySelector('button:disabled') || [...document.querySelectorAll('button')].some(b=>b.textContent.trim()==="Retry same request"&&!b.disabled));
+            if(committedRevision!==1||!originalCommand)throw Error("Original preparation command was not committed");
+            await loginPage.reload({waitUntil:"domcontentloaded"});
+            const retry=loginPage.getByRole("button",{name:"Retry same request",exact:true});
+            await retry.waitFor();
+            const confirmation=loginPage.waitForResponse(r=>commandMatcher.test(r.url())&&r.request().method()==="PATCH");
+            await retry.click();
+            const replay=await confirmation;
+            const replayBody=await replay.json();
+            if(!replay.ok()||replay.request().postData()!==originalCommand||replayBody.replayed!==true||replayBody.ticket?.revision!==1)throw Error("Reload recovery did not replay exact original command");
+            await loginPage.getByText("Previous preparation change confirmed.",{exact:true}).waitFor();
+            console.log("Lost-response kitchen recovery verified at "+width);
+            await advance("Start preparing","KITCHEN","NEW",2);
+            await advance("Mark ready","KITCHEN","NEW",3);
+            await advance("Accept","BAR","ACCEPTED",4);
+            await advance("Start preparing","BAR","PREPARING",5);
+            await advance("Mark ready","BAR","READY",6);
+            await filter.selectOption("ALL");
+            await loginPage.getByText("All stations ready for pickup.",{exact:true}).waitFor();
+            const announce=card.getByRole("button",{name:"Announce pickup",exact:true});
+            await announce.waitFor();
+            if(await loginPage.evaluate(()=>window.__qaPickupSpeech.length)!==0)throw Error("Pickup speech ran without staff action");
+            await announce.click();
+            await loginPage.waitForFunction(()=>window.__qaPickupSpeech.length===1);
+            const spoken=await loginPage.evaluate(()=>window.__qaPickupSpeech[0]);
+            const expectedSpeech="Pickup "+pickup.split("").filter(c=>c!=="-").join(" ")+". Your order is ready.";
+            if(spoken.text!==expectedSpeech||!spoken.local||spoken.lang!=="en-GH")throw Error("Unsafe or incorrect pickup announcement");
+            console.log("Explicit local pickup announcement verified at "+width);
+            if(await loginPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Kitchen workspace horizontal overflow at "+width);
+            await loginPage.screenshot({path:EVIDENCE+"/kitchen-ready-"+width+".png",fullPage:true});screenshotCount++;
+            await loginPage.reload({waitUntil:"domcontentloaded"});
+            await header.getByText("READY",{exact:true}).waitFor();
+            await advance("Mark served","KITCHEN","READY",7);
+            await advance("Mark served","BAR","SERVED",8);
+            if(await card.getByRole("button",{name:"Announce pickup",exact:true}).count())throw Error("Served pickup still announces");
+            await filter.selectOption("ALL");
+            const closed=loginPage.waitForResponse(r=>r.url().includes("/v1/kitchen/tickets/")&&r.request().method()==="PATCH");
+            await card.getByRole("button",{name:"Close ticket",exact:true}).click();
+            const closure=await closed;
+            if(!closure.ok()||(await closure.json()).ticket?.state!=="CLOSED")throw Error("Preparation closure failed");
+            await card.waitFor({state:"hidden"});
+            await loginPage.getByLabel("Include closed tickets",{exact:true}).check();
+            await header.getByText("CLOSED",{exact:true}).waitFor();
+            console.log("Kitchen preparation persisted lifecycle verified at "+width);
+          }
+          await loginPage.setViewportSize({width:1280,height:900});
+
+          // Salon appointments: register a separate synthetic business at each size.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}});
+            const page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Salon QA "+width);
+              await page.locator("#pe-id").fill("salon-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Salon "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("SALON_BARBER");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              await page.getByRole("region",{name:"Quick actions"}).getByRole("link",{name:/Appointments/}).click();
+              await page.getByRole("heading",{name:"Appointments",exact:true}).waitFor();
+              await page.getByRole("button",{name:"New appointment",exact:true}).click();
+              const staff=page.getByLabel("Assigned staff",{exact:true});
+              const owner=await staff.locator("option").nth(1).getAttribute("value");
+              if(!owner)throw Error("Salon staff options unavailable");
+              await staff.selectOption(owner);
+              await page.getByLabel("Chair code",{exact:true}).fill("CHAIR-1");
+              await page.getByLabel("Service",{exact:true}).fill("Haircut");
+              const post=page.waitForResponse(r=>r.url().includes("/v1/salon/bookings?")&&r.request().method()==="POST");
+              await page.getByRole("button",{name:"Book appointment",exact:true}).click();
+              if((await post).status()!==201)throw Error("Salon creation failed");
+              const card=page.locator("article").filter({has:page.getByRole("heading",{name:"Haircut",exact:true})});
+              await card.getByText("Booked",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-booked-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-booked-"+width+".png",fullPage:true});screenshotCount++;
+              await card.getByRole("button",{name:"Start service",exact:true}).click();
+              await card.getByText("In service",{exact:true}).waitFor();
+              await card.getByRole("button",{name:"Complete service",exact:true}).click();
+              await card.getByText("Completed",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await card.getByText("Completed",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-completed-"+width);
+              console.log("Salon persisted appointment lifecycle verified at "+width);
+              // Seed a synthetic service through the same authorized catalog API.
+              const seeded=await page.evaluate(async()=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const response=await fetch("/v1/catalog/items",{method:"POST",headers:{"Authorization":"Bearer "+session.accessToken,"Content-Type":"application/json"},
+                  body:JSON.stringify({businessId:session.businessId,name:"QA Salon Haircut",kind:"SERVICE",units:[{code:"service",label:"service",canSell:true,defaultSalePriceMinor:10000}]})});
+                return {status:response.status,created:Boolean((await response.json()).item?.id)};
+              });
+              if(seeded.status!==201||!seeded.created)throw Error("Salon service catalog fixture failed");
+              await page.goto(WEB+"/sell",{waitUntil:"domcontentloaded"});
+              await page.getByRole("button",{name:"Add QA Salon Haircut (service) to cart",exact:true}).click();
+              await (width<=768?page.locator(".tos-charge-bar__charge"):page.locator("aside button:has-text('Charge')")).click();
+              const checkout=page.getByRole("dialog",{name:"Checkout",exact:true});
+              await checkout.getByRole("group",{name:"Payment method",exact:true}).getByRole("button",{name:"Cash",exact:true}).click();
+              await checkout.getByRole("group",{name:"Quick cash amounts",exact:true}).getByRole("button").first().click();
+              const submitted=page.waitForResponse(r=>r.url().endsWith("/v1/sync")&&r.request().method()==="POST"&&r.request().postDataJSON()?.mutations?.some(m=>m.mutationType==="SALE_CREATE"));
+              await checkout.getByRole("button",{name:/^Charge /}).click();
+              const saleResponse=await submitted,result=(await saleResponse.json()).mutationResults?.[0];
+              if(!saleResponse.ok()||result?.status!=="APPLIED"||result.result.totalMinor!==10000)throw Error("Salon service sale was not posted");
+              await checkout.locator(".tos-success__title").filter({hasText:/^Sale complete$/}).waitFor();
+              await page.goto(WEB+"/salon",{waitUntil:"domcontentloaded"});
+              await page.getByRole("link",{name:"Staff earnings",exact:true}).click();
+              await page.getByRole("heading",{name:"Staff earnings review",exact:true}).waitFor();
+              const line=page.getByLabel("Posted service",{exact:true});
+              const lineValue=await line.locator("option").nth(1).getAttribute("value");
+              if(!lineValue)throw Error("Posted service option missing");
+              await line.selectOption(lineValue);
+              const booking=page.getByLabel("Completed appointment",{exact:true});
+              const bookingValue=await booking.locator("option").nth(1).getAttribute("value");
+              if(!bookingValue)throw Error("Completed appointment option missing");
+              await booking.selectOption(bookingValue);
+              await page.getByLabel("Commission rate (%)",{exact:true}).fill("25");
+              await page.getByLabel("Assignment reason",{exact:true}).fill("Agreed synthetic rate");
+              const assigned=page.waitForResponse(r=>r.url().includes("/v1/salon/service-attributions?")&&r.request().method()==="POST");
+              await page.getByRole("button",{name:"Save service assignment",exact:true}).click();
+              if((await assigned).status()!==201)throw Error("Service attribution was not saved");
+              await page.getByText("1 of 1 posted service lines attributed",{exact:true}).waitFor();
+              await page.getByText("GHS 25.00",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("GHS 25.00",{exact:true}).waitFor();
+              await line.selectOption(lineValue);
+              await booking.selectOption(bookingValue);
+              await page.getByLabel("Commission rate (%)",{exact:true}).fill("30");
+              await page.getByLabel("Assignment reason",{exact:true}).fill("Synthetic correction");
+              await page.getByRole("button",{name:"Save correction",exact:true}).click();
+              await page.getByText("GHS 30.00",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-earnings-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-earnings-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Posted service attribution and earnings correction verified at "+width);
+              // The existing service is attributed to the owner. An independent
+              // authorized administrator approves it; the owner records cash payout.
+              const reviewerEmail="salon-settlement-review-"+width+"@tradeos.test";
+              const reviewAccount=await page.evaluate(async(email)=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const call=async(path,body,token)=>{
+                  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(body)});
+                  const data=await r.json();if(!r.ok)throw Error("Salon settlement fixture "+path+" status "+r.status);return data;
+                };
+                const staff=await call("/v1/staff",{businessId:session.businessId,displayName:"QA Independent Approver",email,role:"ADMIN"},session.accessToken);
+                const invite=await call("/v1/staff/"+staff.staff.id+"/invitations",{businessId:session.businessId},session.accessToken);
+                const registered=await call("/v1/staff/invitations/accept/register",{acceptanceToken:invite.acceptanceToken,displayName:"QA Independent Approver",password:"QaSynthetic-"+crypto.randomUUID()+"A1!",platform:"WEB",deviceKey:crypto.randomUUID(),appVersion:"qa"},null);
+                return {accessToken:registered.session.accessToken,businessId:session.businessId,branchId:session.branchId};
+              },reviewerEmail);
+              await page.getByRole("link",{name:"Commission settlements",exact:true}).click();
+              await page.getByRole("heading",{name:"Staff commission settlements",exact:true}).waitFor();
+              await page.getByRole("button",{name:"Review commission",exact:true}).click();
+              await page.getByLabel("Commission approval reason",{exact:true}).fill("Synthetic independent review");
+              if(await page.getByRole("button",{name:"Approve commission",exact:true}).isEnabled())throw Error("Self approval was enabled");
+              const approval=await page.evaluate(async({account,lineId})=>{
+                const scope="?businessId="+account.businessId+"&branchId="+account.branchId;
+                const r=await fetch("/v1/salon/commission-settlements"+scope,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+account.accessToken},body:JSON.stringify({settlementId:crypto.randomUUID(),saleLineId:lineId,attributionRevision:2,expectedAmountMinor:3000,expectedRetainedMinor:10000,note:"Synthetic independent approval"})});
+                const data=await r.json();return {status:r.status,state:data.settlement?.state,amount:data.settlement?.amountMinor};
+              },{account:reviewAccount,lineId:lineValue});
+              if(approval.status!==201||approval.state!=="APPROVED"||approval.amount!==3000)throw Error("Independent commission approval failed "+JSON.stringify(approval));
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByText(/Approved: GHS 30.00 by/).waitFor();
+              const cash=page.getByLabel("Commission cash account",{exact:true});
+              await cash.selectOption({index:1});
+              await page.getByLabel("Commission decision reason",{exact:true}).fill("Synthetic cash handed to service worker");
+              const pay=page.getByRole("button",{name:"Record commission payout",exact:true});
+              if(await pay.isEnabled())throw Error("Payout allowed without physical confirmation");
+              await page.getByLabel("I confirm the approved cash was physically handed over to the worker.",{exact:true}).check();
+              const payout=page.waitForResponse(r=>r.url().includes("/v1/salon/commission-settlements/")&&r.url().includes("/decision?")&&r.request().method()==="POST");
+              await pay.click();
+              const payoutResponse=await payout,payoutData=await payoutResponse.json();
+              if(payoutResponse.status()!==201||payoutData.settlement?.state!=="PAY"||!payoutData.settlement.expenseId||payoutData.settlement.amountMinor!==3000)throw Error("Canonical commission payout did not post: "+payoutResponse.status());
+              await page.getByText("Commission cash payout recorded.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Estimate: GHS 30.00 · Paid: GHS 30.00",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-commission-paid-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-commission-paid-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Independent commission approval and canonical cash payout verified at "+width);
+              // A separate tip held for the worker must not change sales or expense.
+              const finance=async()=>page.evaluate(async()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const q=new URLSearchParams({businessId:s.businessId,branchId:s.branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+                const r=await fetch("/v1/reports/financial-summary?"+q,{headers:{Authorization:"Bearer "+s.accessToken},cache:"no-store"});
+                if(!r.ok)throw Error("Tip report status "+r.status);
+                const d=await r.json();return {revenue:d.flow.netRevenueMinor,expense:d.flow.expenseMinor,liability:d.position.staffTipLiabilityMinor,cash:d.position.cashBalanceMinor};
+              });
+              const beforeTip=await finance();
+              await page.getByRole("link",{name:"Staff tips",exact:true}).click();
+              await page.getByRole("heading",{name:"Staff tips",exact:true}).waitFor();
+              await page.getByLabel("Tip appointment",{exact:true}).selectOption(bookingValue);
+              await page.getByLabel("Tip cash account",{exact:true}).selectOption({index:1});
+              await page.getByLabel("Tip amount",{exact:true}).fill("15.00");
+              await page.getByLabel("Tip receipt note",{exact:true}).fill("Synthetic separate cash tip");
+              const receiveTip=page.getByRole("button",{name:"Record cash tip",exact:true});
+              if(await receiveTip.isEnabled())throw Error("Tip receipt permitted without physical confirmation");
+              await page.getByLabel("I confirm this separate cash tip was received for the worker, not included in a sale.",{exact:true}).check();
+              const tipPost=page.waitForResponse(r=>r.url().includes("/v1/salon/tips?")&&r.request().method()==="POST");
+              await receiveTip.click();
+              const tipResponse=await tipPost,tip=(await tipResponse.json()).receipt;
+              if(tipResponse.status()!==201||tip?.amountMinor!==1500||tip.payoutId!==null)throw Error("Tip receipt did not post");
+              await page.getByText("Cash tip received for worker.",{exact:true}).waitFor();
+              await page.getByText("Owed to worker: GHS 15.00",{exact:true}).waitFor();
+              const heldTip=await finance();
+              if(heldTip.revenue!==beforeTip.revenue||heldTip.expense!==beforeTip.expense||heldTip.liability!==1500||heldTip.cash!==beforeTip.cash+1500)throw Error("Staff tip custody report did not reconcile");
+              await page.getByRole("button",{name:"Review tip",exact:true}).click();
+              await page.getByLabel("Tip payout note",{exact:true}).fill("Synthetic cash handover");
+              await page.getByLabel("I confirm the full tip was physically handed to the worker.",{exact:true}).check();
+              if(await page.getByRole("button",{name:"Record tip payout",exact:true}).isEnabled())throw Error("Worker self-payout allowed");
+              const paidTip=await page.evaluate(async({account,receiptId})=>{
+                const scope="?businessId="+account.businessId+"&branchId="+account.branchId;
+                const r=await fetch("/v1/salon/tips/"+receiptId+"/pay"+scope,{method:"POST",headers:{Authorization:"Bearer "+account.accessToken,"Content-Type":"application/json"},body:JSON.stringify({commandId:crypto.randomUUID(),expectedAmountMinor:1500,note:"Synthetic independent cash handover",physicalConfirmed:true})});
+                const d=await r.json();return {status:r.status,paid:Boolean(d.receipt?.payoutId)};
+              },{account:reviewAccount,receiptId:tip.receiptId});
+              if(paidTip.status!==201||!paidTip.paid)throw Error("Independent tip payout failed "+JSON.stringify(paidTip));
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Owed to worker: GHS 0.00",{exact:true}).waitFor();
+              const afterTip=await finance();
+              if(afterTip.revenue!==beforeTip.revenue||afterTip.expense!==beforeTip.expense||afterTip.liability!==0||afterTip.cash!==beforeTip.cash)throw Error("Tip payout duplicated business income or expense");
+              await assertCleanBody(page,"salon-tip-custody-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-tip-custody-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Staff cash tip liability, independent payout and financial reconciliation verified at "+width);
+              // Same synthetic business, independent customer advance; never invoke a provider.
+              const customerSeed=await page.evaluate(async()=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch("/v1/customers",{method:"POST",headers:{Authorization:"Bearer "+session.accessToken,"Content-Type":"application/json"},body:JSON.stringify({businessId:session.businessId,name:"QA Advance Customer",creditLimitMinor:50000,creditTermsDays:7})});
+                const data=await r.json();return {status:r.status,id:data.customer?.id};
+              });
+              if(customerSeed.status!==201||!customerSeed.id)throw Error("Advance customer fixture failed");
+              await page.goto(WEB+"/customers",{waitUntil:"domcontentloaded"});
+              await page.getByRole("link",{name:"Customer advances",exact:true}).click();
+              await page.getByRole("heading",{name:"Customer advances",exact:true}).waitFor();
+              await page.getByLabel("Customer",{exact:true}).selectOption(customerSeed.id);
+              await page.getByRole("heading",{name:"Unallocated advance liability",exact:true}).waitFor();
+              const cashAccount=page.getByLabel("Cash account",{exact:true});
+              const cashId=await cashAccount.locator("option").nth(1).getAttribute("value");
+              if(!cashId)throw Error("Cash account missing");
+              await cashAccount.selectOption(cashId);
+              await page.getByLabel("Advance amount",{exact:true}).fill("100");
+              await page.getByLabel("Receipt note",{exact:true}).fill("Synthetic cash for later pickup");
+              const record=page.getByRole("button",{name:"Record cash advance",exact:true});
+              if(await record.isEnabled())throw Error("Advance requires physical cash attestation");
+              await page.getByLabel("I confirm physical cash has been received.",{exact:true}).check();
+              const posted=page.waitForResponse(r=>r.url().includes("/v1/customers/advances?")&&r.request().method()==="POST");
+              await record.click();
+              const advanceResponse=await posted,advance=(await advanceResponse.json()).receipt;
+              if(advanceResponse.status()!==201||advance.amountMinor!==10000||advance.salesRevenueMinor!==0||advance.balanceAfterMinor!==10000)throw Error("Cash advance did not post as liability");
+              await page.getByText("Cash advance recorded.",{exact:true}).waitFor();
+              await page.getByText("Synthetic cash for later pickup",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByLabel("Customer",{exact:true}).selectOption(customerSeed.id);
+              await page.getByText("Synthetic cash for later pickup",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Print receipt",exact:true}).waitFor();
+              await assertCleanBody(page,"customer-advance-"+width);
+              await page.screenshot({path:EVIDENCE+"/customer-advance-"+width+".png",fullPage:true});screenshotCount++;
+              const financial=await page.evaluate(async()=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const params=new URLSearchParams({businessId:session.businessId,branchId:session.branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+                const r=await fetch("/v1/reports/financial-summary?"+params,{headers:{Authorization:"Bearer "+session.accessToken}});
+                return {status:r.status,data:await r.json()};
+              });
+              if(financial.status!==200||financial.data.position.customerAdvanceLiabilityMinor!==10000||financial.data.flow.netRevenueMinor!==10000||financial.data.flow.salesCount!==1)throw Error("Advance polluted sales revenue or failed liability reporting");
+              console.log("Cash advance receipt and liability separation verified at "+width);
+              // Synthetic posted sale on credit; applying the advance must not
+              // create another cashbook receipt or a second sale.
+              const credit=await page.evaluate(async(customerId)=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const headers={Authorization:"Bearer "+session.accessToken,"Content-Type":"application/json"};
+                const item=await fetch("/v1/catalog/items",{method:"POST",headers,body:JSON.stringify({businessId:session.businessId,name:"QA Advance Credit Service",kind:"SERVICE",units:[{code:"service",label:"Service",canSell:true,defaultSalePriceMinor:6000}]})});
+                const itemId=(await item.json()).item?.id;
+                if(item.status!==201||!itemId)return {status:item.status,applied:false};
+                const r=await fetch("/v1/sync",{method:"POST",headers,body:JSON.stringify({mutations:[{clientId:session.clientId,clientMutationId:crypto.randomUUID(),businessId:session.businessId,branchId:session.branchId,mutationType:"SALE_CREATE",occurredAt:new Date().toISOString(),payload:{customerId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId,saleUnitCode:"service",quantity:1}]}}]})});
+                const data=(await r.json()).mutationResults?.[0];
+                return {status:r.status,applied:data?.status==="APPLIED",saleId:data?.result?.saleId};
+              },customerSeed.id);
+              if(credit.status!==200||!credit.applied)throw Error("Advance allocation credit sale fixture failed");
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              const saleOption=page.getByLabel("Outstanding sale",{exact:true});
+              const saleValue=await saleOption.locator("option").nth(1).getAttribute("value");
+              if(!saleValue)throw Error("Outstanding sale option missing");
+              await saleOption.selectOption(saleValue);
+              await page.getByLabel("Allocation amount",{exact:true}).fill("40");
+              await page.getByLabel("Allocation reason",{exact:true}).fill("Apply synthetic deposit");
+              const appliedResponse=page.waitForResponse(r=>r.url().includes("/v1/customers/advances/allocate?")&&r.request().method()==="POST");
+              await page.getByRole("button",{name:"Apply advance",exact:true}).click();
+              const allocationResponse=await appliedResponse,allocation=(await allocationResponse.json()).allocation;
+              if(allocationResponse.status()!==201||allocation.amountMinor!==4000||allocation.balanceAfterMinor!==6000||allocation.cashMovementMinor!==0||allocation.salesRevenueMinor!==0)throw Error("Advance allocation was not a non-cash reduction");
+              await page.getByText("Advance applied to sale.",{exact:true}).waitFor();
+              await page.getByText("Apply synthetic deposit",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByLabel("Customer",{exact:true}).selectOption(customerSeed.id);
+              await page.getByText("Apply synthetic deposit",{exact:true}).waitFor();
+              const allocatedFinancial=await page.evaluate(async()=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const params=new URLSearchParams({businessId:session.businessId,branchId:session.branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+                const r=await fetch("/v1/reports/financial-summary?"+params,{headers:{Authorization:"Bearer "+session.accessToken}});
+                return {status:r.status,data:await r.json()};
+              });
+              if(allocatedFinancial.status!==200||allocatedFinancial.data.position.customerAdvanceLiabilityMinor!==6000||allocatedFinancial.data.position.receivablesMinor!==2000||allocatedFinancial.data.flow.netRevenueMinor!==16000||allocatedFinancial.data.flow.salesCount!==2||allocatedFinancial.data.position.cashBalanceMinor!==financial.data.position.cashBalanceMinor)throw Error("Allocation did not reconcile liability, receivable, revenue and cash");
+              await assertCleanBody(page,"customer-advance-allocation-"+width);
+              await page.screenshot({path:EVIDENCE+"/customer-advance-allocation-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Customer advance to posted sale allocation verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Independently registered synthetic car parks at both viewport sizes.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Parking QA "+width);
+              await page.locator("#pe-id").fill("parking-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Parking "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("CAR_PARK");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              await page.getByRole("region",{name:"Quick actions"}).getByRole("link",{name:/Parking/}).click();
+              await page.getByRole("heading",{name:"Parking occupancy",exact:true}).waitFor();
+              await page.getByLabel("Bay code",{exact:true}).fill("A-01");
+              await page.getByRole("button",{name:"Add bay",exact:true}).click();
+              await page.getByText("Bay added.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Record entry",exact:true}).click();
+              await page.getByText("Vehicle entry recorded.",{exact:true}).waitFor();
+              await page.getByRole("img",{name:"Parking ticket QR code",exact:true}).waitFor();
+              const token=await page.getByText(/^TRADEOS:PARKING:V1:[0-9a-f-]+$/).textContent();
+              if(!token)throw Error("Parking QR payload missing");
+              await assertCleanBody(page,"parking-entry-"+width);
+              await page.screenshot({path:EVIDENCE+"/parking-entry-"+width+".png",fullPage:true});screenshotCount++;
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByLabel("Scan or enter ticket",{exact:true}).fill(token);
+              await page.getByRole("button",{name:"Find ticket",exact:true}).click();
+              await page.getByLabel("Exit note",{exact:true}).fill("Vehicle left");
+              await page.getByRole("button",{name:"Record exit",exact:true}).click();
+              await page.getByText("Vehicle exit recorded.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Record entry",exact:true}).waitFor();
+              await assertCleanBody(page,"parking-exit-"+width);
+              console.log("Parking bay entry, local QR and scanner-input exit verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Actual measured cement recovery on a fresh authenticated hardware business.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Recovery QA "+width);
+              await page.locator("#pe-id").fill("recovery-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Cement "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("RETAIL_HARDWARE");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              const itemId=await page.evaluate(async()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const headers={Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"};
+                async function post(path,body){const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error("Recovery fixture failed "+path+" "+r.status);return d;}
+                const item=(await post("/v1/catalog/items",{businessId:s.businessId,name:"QA Cement kg",kind:"PRODUCT",trackStock:true,stockUnitCode:"kg",units:[{code:"kg",label:"Kilogram",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:250}]})).item.id;
+                const supplier=(await post("/v1/suppliers",{businessId:s.businessId,name:"QA Cement Supplier"})).supplier.id;
+                const sync=async(mutationType,payload)=>{const r=await post("/v1/sync",{mutations:[{clientId:s.clientId,clientMutationId:crypto.randomUUID(),businessId:s.businessId,branchId:s.branchId,mutationType,occurredAt:new Date().toISOString(),payload}]});if(r.mutationResults?.[0]?.status!=="APPLIED")throw Error("Recovery fixture mutation failed "+mutationType);};
+                await sync("PURCHASE_RECEIVE_CREATE",{supplierId:supplier,settlementMethod:"SUPPLIER_CREDIT",lines:[{itemId:item,purchaseUnitCode:"kg",quantity:100,unitCostMinor:200}]});
+                await sync("INVENTORY_ADJUSTMENT_CREATE",{itemId:item,sourceLocation:"AVAILABLE",destinationLocation:"QUARANTINE",quantity:50,reasonCode:"QUARANTINE",note:"Damaged synthetic bag"});
+                return item;
+              });
+              await page.goto(WEB+"/inventory",{waitUntil:"domcontentloaded"});
+              await page.getByRole("link",{name:"Measured recovery",exact:true}).click();
+              await page.getByRole("heading",{name:"Measured stock recovery",exact:true}).waitFor();
+              await page.getByLabel("Recovery product",{exact:true}).selectOption(itemId);
+              await page.getByLabel("Input weight",{exact:true}).fill("50");
+              await page.getByLabel("Recovered weight",{exact:true}).fill("45");
+              await page.getByLabel("Recovery note",{exact:true}).fill("Measured and checked synthetic material");
+              const approve=page.getByRole("button",{name:"Approve recovery",exact:true});
+              if(await approve.isEnabled())throw Error("Recovery approval must require attestation");
+              await page.getByLabel("I approve the measured weights and confirm recovered material is suitable for sale.",{exact:true}).check();
+              const posted=page.waitForResponse(r=>r.url().includes("/v1/inventory/recoveries?")&&r.request().method()==="POST");
+              await approve.click();
+              const response=await posted,record=(await response.json()).recovery;
+              if(response.status()!==201||record.inputKg!==50||record.recoveredKg!==45||record.wasteKg!==5||record.inputValueMinor!==10000||record.recoveredValueMinor!==9000||record.lossMinor!==1000)throw Error("Recovery did not reconcile mass and value");
+              await page.getByText("Measured and checked synthetic material",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Measured and checked synthetic material",{exact:true}).waitFor();
+              const financial=await page.evaluate(async()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const params=new URLSearchParams({businessId:s.businessId,branchId:s.branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+                const r=await fetch("/v1/reports/financial-summary?"+params,{headers:{Authorization:"Bearer "+s.accessToken}});
+                return {status:r.status,data:await r.json()};
+              });
+              if(financial.status!==200||financial.data.flow.expenseMinor!==1000||financial.data.flow.netRevenueMinor!==0||financial.data.position.inventoryValueMinor!==19000)throw Error("Measured recovery financial report mismatch");
+              await assertCleanBody(page,"measured-recovery-"+width);
+              await page.screenshot({path:EVIDENCE+"/measured-recovery-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Measured cement mass, cost and loss verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Canonical tab flow: actual posted credit sale, partial and final payment.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Bar Tab QA "+width);
+              await page.locator("#pe-id").fill("bar-tab-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Bar "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("DRINKING_SPOT");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              const request=async(path,body)=>page.evaluate(async({path,body})=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch(path,{method:body===null?"GET":"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},...(body===null?{}:{body:JSON.stringify(body)}),cache:"no-store"});const data=await r.json();
+                if(!r.ok)throw Error("Bar fixture API failed "+path+" "+r.status);return data;
+              },{path,body});
+              const session=await page.evaluate(()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                if(!s?.businessId||!s?.branchId)throw Error("Bar workspace scope missing");
+                return {businessId:s.businessId,branchId:s.branchId};
+              });
+              const customer=(await request("/v1/customers",{businessId:session.businessId,name:"QA Tab Customer",creditLimitMinor:50000,creditTermsDays:7})).customer.id;
+              const item=(await request("/v1/catalog/items",{businessId:session.businessId,name:"QA Tab Beverage",kind:"PRODUCT",trackStock:true,stockUnitCode:"bottle",units:[{code:"bottle",label:"Bottle",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:500}],openingStock:{branchId:session.branchId,quantity:10}})).item.id;
+              await page.goto(WEB+"/bar-tabs",{waitUntil:"domcontentloaded"});
+              await page.getByRole("heading",{name:"Bar tabs",exact:true}).waitFor();
+              await page.getByLabel("Tab customer",{exact:true}).selectOption(customer);
+              await page.getByLabel("Tab label",{exact:true}).fill("Table A");
+              await page.getByRole("button",{name:"Open tab",exact:true}).click();
+              await page.getByText("Tab opened.",{exact:true}).waitFor();
+              const sync=async(mutationType,payload)=>page.evaluate(async({mutationType,payload})=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch("/v1/sync",{method:"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},body:JSON.stringify({mutations:[{clientId:s.clientId,clientMutationId:crypto.randomUUID(),businessId:s.businessId,branchId:s.branchId,mutationType,occurredAt:new Date().toISOString(),payload}]})});
+                const m=(await r.json()).mutationResults?.[0];if(!r.ok||m?.status!=="APPLIED")throw Error("Bar fixture mutation failed "+mutationType);return m.result;
+              },{mutationType,payload});
+              const sale=await sync("SALE_CREATE",{customerId:customer,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId:item,saleUnitCode:"bottle",quantity:2}]});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByLabel("Unlinked posted credit sale",{exact:true}).selectOption(sale.saleId);
+              await page.getByRole("button",{name:"Link posted sale",exact:true}).click();
+              await page.getByText("Posted sale linked.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Close tab",exact:true}).waitFor();
+              if(await page.getByRole("button",{name:"Close tab",exact:true}).isEnabled())throw Error("Unpaid tab could close");
+              await sync("CUSTOMER_PAYMENT_CREATE",{customerId:customer,amountMinor:400,method:"CASH"});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByText("Outstanding: GHS 6.00",{exact:true}).waitFor();
+              await assertCleanBody(page,"bar-tab-partial-"+width);
+              await page.screenshot({path:EVIDENCE+"/bar-tab-partial-"+width+".png",fullPage:true});screenshotCount++;
+              await sync("CUSTOMER_PAYMENT_CREATE",{customerId:customer,amountMinor:600,method:"CASH"});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByText("Outstanding: GHS 0.00",{exact:true}).waitFor();
+              await page.getByLabel("Closing note",{exact:true}).fill("Settled synthetic tab");
+              await page.getByRole("button",{name:"Close tab",exact:true}).click();
+              await page.getByText("Tab closed.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Table A · Closed",{exact:true}).waitFor();
+              const stock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
+              if(stock?.available!==8)throw Error("Bar stock moved more than once");
+              console.log("Canonical bar tab credit sale, partial payment and settled closure verified at "+width);
+              await page.getByLabel("Tab customer",{exact:true}).selectOption(customer);
+              await page.getByLabel("Tab label",{exact:true}).fill("Direct POS tab");
+              await page.getByRole("button",{name:"Open tab",exact:true}).click();
+              await page.getByText("Tab opened.",{exact:true}).waitFor();
+              await page.goto(WEB+"/sell",{waitUntil:"domcontentloaded"});
+              await page.getByRole("button",{name:"Add QA Tab Beverage (Bottle) to cart",exact:true}).click();
+              await (width<=768?page.locator(".tos-charge-bar__charge"):page.locator("aside button:has-text('Charge')")).click();
+              const checkout=page.getByRole("dialog",{name:"Checkout",exact:true});
+              await checkout.getByLabel("Open bar tab",{exact:true}).selectOption({label:"Direct POS tab · QA Tab Customer"});
+              await checkout.getByRole("button",{name:"Pay later",exact:true}).waitFor();
+              if(await checkout.getByRole("button",{name:"Pay later",exact:true}).getAttribute("aria-pressed")!=="true")throw Error("Tab selection did not choose customer credit");
+              let originalMutation,directResult;
+              const loseTabResponse=async route=>{
+                const body=route.request().postDataJSON();
+                if(!body?.mutations?.some(m=>m.mutationType==="SALE_CREATE"&&m.payload?.barTabId))return route.continue();
+                originalMutation=body.mutations[0];
+                const committed=await route.fetch();directResult=(await committed.json()).mutationResults?.[0];
+                if(!committed.ok()||directResult?.status!=="APPLIED"||directResult.result.totalMinor!==500)throw Error("Direct tab credit sale not posted");
+                await route.abort("failed");
+              };
+              await page.route("**/v1/sync",loseTabResponse);
+              await checkout.getByRole("button",{name:/^Charge /}).click();
+              await page.getByRole("heading",{name:"Unconfirmed tab sale",exact:true}).waitFor();
+              await page.unroute("**/v1/sync",loseTabResponse);
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByRole("heading",{name:"Unconfirmed tab sale",exact:true}).waitFor();
+              const replay=page.waitForResponse(r=>r.url().endsWith("/v1/sync")&&r.request().method()==="POST"&&r.request().postDataJSON()?.mutations?.some(m=>m.payload?.barTabId));
+              await page.getByRole("button",{name:"Retry original tab sale",exact:true}).click();
+              const response=await replay,replayed=(await response.json()).mutationResults?.[0];
+              if(JSON.stringify(response.request().postDataJSON().mutations[0])!==JSON.stringify(originalMutation)||replayed?.result?.saleId!==directResult.result.saleId||replayed.status!=="APPLIED")throw Error("Tab checkout replay changed original sale");
+              await page.getByText(/Original tab sale confirmed/).waitFor();
+              await page.goto(WEB+"/bar-tabs",{waitUntil:"domcontentloaded"});
+              await page.getByText("Direct POS tab · Open",{exact:true}).waitFor();
+              const directTabs=(await request("/v1/bar/tabs?businessId="+session.businessId+"&branchId="+session.branchId,null)).tabs;
+              const directTab=directTabs.find(t=>t.label==="Direct POS tab");
+              if(directTab?.openMinor!==500||directTab.sales.length!==1||directTab.sales[0].saleId!==directResult.result.saleId)throw Error("Direct checkout did not link canonical sale");
+              await sync("CUSTOMER_PAYMENT_CREATE",{customerId:customer,amountMinor:500,method:"CASH"});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await assertCleanBody(page,"bar-tab-direct-"+width);
+              await page.screenshot({path:EVIDENCE+"/bar-tab-direct-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Direct POS tab sale and canonical credit settlement verified at "+width);
+              await page.getByRole("link",{name:"Bottles & crates",exact:true}).click();
+              await page.getByRole("heading",{name:"Returnable bottles & crates",exact:true}).waitFor();
+              await page.getByLabel("Container code",{exact:true}).fill("CRATE-01");
+              await page.getByLabel("Container name",{exact:true}).fill("QA Reusable Crates");
+              await page.getByLabel("Initial usable count",{exact:true}).fill("24");
+              await page.getByRole("button",{name:"Add container pool",exact:true}).click();
+              await page.getByText("Container pool added.",{exact:true}).waitFor();
+              await page.getByRole("button",{name:"Select CRATE-01",exact:true}).click();
+              await page.getByLabel("Container customer",{exact:true}).selectOption(customer);
+              const move=async(kind,quantity,note)=>{
+                await page.getByLabel("Container movement",{exact:true}).selectOption(kind);
+                await page.getByLabel("Container customer",{exact:true}).selectOption(customer);
+                await page.getByLabel("Container quantity",{exact:true}).fill(String(quantity));
+                await page.getByLabel("Container note",{exact:true}).fill(note);
+                const button=page.getByRole("button",{name:"Record container movement",exact:true});
+                if(await button.isEnabled())throw Error("Container movement lacks physical attestation");
+                await page.getByLabel("I confirm the actual physical container movement.",{exact:true}).check();
+                const posted=page.waitForResponse(r=>r.url().includes("/v1/bar/containers/events?")&&r.request().method()==="POST");
+                await button.click();
+                const response=await posted,result=await response.json();
+                if(response.status()!==201||result.event.quantity!==quantity||result.event.kind!==kind)throw Error("Container movement not recorded");
+                await page.getByText("Physical movement recorded.",{exact:true}).waitFor();
+                await page.getByText(note,{exact:true}).waitFor();
+                return result.pool;
+              };
+              const issued=await move("ISSUE",10,"Synthetic physical crate issue");
+              if(issued.usable!==14||issued.outstanding!==10||issued.damaged!==0)throw Error("Container issue failed conservation");
+              const good=await move("RETURN_USABLE",6,"Synthetic usable crates returned");
+              if(good.usable!==20||good.outstanding!==4||good.damaged!==0)throw Error("Container return failed conservation");
+              const damaged=await move("RETURN_DAMAGED",4,"Synthetic damaged crates returned");
+              if(damaged.total!==24||damaged.usable!==20||damaged.outstanding!==0||damaged.damaged!==4)throw Error("Damaged return failed conservation");
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("With customers: 0 · Damaged: 4",{exact:true}).waitFor();
+              await page.getByText("No containers held by customers.",{exact:true}).waitFor();
+              await assertCleanBody(page,"container-custody-"+width);
+              await page.screenshot({path:EVIDENCE+"/container-custody-"+width+".png",fullPage:true});screenshotCount++;
+              const afterStock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
+              if(afterStock?.available!==7)throw Error("Container custody incorrectly changed sellable product stock");
+              console.log("Returnable container custody and damaged returns verified at "+width);
+              const dayId=crypto.randomUUID(),shiftId=crypto.randomUUID();
+              await sync("OPERATING_DAY_OPEN_CREATE",{dayId,businessDate:new Date().toISOString().slice(0,10),openingBalances:[]});
+              await sync("SHIFT_OPEN_CREATE",{dayId,shiftId,openingBalances:[]});
+              await page.getByRole("link",{name:"Shift handover",exact:true}).click();
+              await page.getByRole("heading",{name:"Container shift handover",exact:true}).waitFor();
+              await page.getByText(/0 of 1 pools counted/).waitFor();
+              await page.getByLabel("Handover pool",{exact:true}).selectOption(damaged.poolId);
+              await page.getByLabel("Counted usable",{exact:true}).fill("19");
+              await page.getByLabel("Counted damaged",{exact:true}).fill("5");
+              await page.getByLabel("Handover note",{exact:true}).fill("Synthetic physical count variance");
+              const handoverButton=page.getByRole("button",{name:"Record handover",exact:true});
+              if(await handoverButton.isEnabled())throw Error("Handover did not require actual count confirmation");
+              await page.getByLabel("I confirm these are the actual physically counted containers.",{exact:true}).check();
+              const handoverPosted=page.waitForResponse(r=>r.url().includes("/v1/bar/containers/handovers?")&&r.request().method()==="POST");
+              await handoverButton.click();
+              const handoverResponse=await handoverPosted,handover=(await handoverResponse.json()).handover;
+              if(handoverResponse.status()!==201||handover.staffShiftId!==shiftId||handover.usableVariance!==-1||handover.damagedVariance!==1||handover.totalVariance!==0||handover.matched!==false)throw Error("Handover variance not retained");
+              await page.getByText("Physical handover recorded.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText(/1 of 1 pools counted/).waitFor();
+              await page.getByText("Synthetic physical count variance",{exact:true}).waitFor();
+              const custody=(await request("/v1/bar/containers?businessId="+session.businessId+"&branchId="+session.branchId,null)).pools.find(p=>p.poolId===damaged.poolId);
+              if(custody?.usable!==20||custody?.damaged!==4)throw Error("Handover unexpectedly altered custody");
+              await assertCleanBody(page,"container-shift-handover-"+width);
+              await page.screenshot({path:EVIDENCE+"/container-shift-handover-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Physical container shift handover and independent count variances verified at "+width);
+            }finally{await ctx.close();}
+          }
+
+          // Actual partial customer pickup from reserved physical stock.
+          for(const width of [390,1280]){
+            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            try{
+              await page.goto(WEB,{waitUntil:"domcontentloaded"});
+              await page.getByRole("tab",{name:"Register",exact:true}).click();
+              await page.locator("#pe-name").fill("Reservation QA "+width);
+              await page.locator("#pe-id").fill("reservation-ui-"+width+"@tradeos.test");
+              await page.locator("#pe-pw").fill("QaSynthetic-"+Math.random().toString(36)+"A1!");
+              await page.getByRole("button",{name:"Create account",exact:true}).click();
+              await page.getByRole("heading",{name:"Tell us about your business",exact:true}).waitFor({timeout:20000});
+              await page.locator("#ob-name").fill("QA Pickup "+width);
+              await page.locator("#ob-branch").fill("Main");
+              await page.locator("#ob-type").selectOption("RETAIL_HARDWARE");
+              await page.getByRole("button",{name:"Create business & open workspace",exact:true}).click();
+              await page.waitForURL("**/dashboard",{timeout:20000});
+              const session=await page.evaluate(()=>{const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));return {businessId:s.businessId,branchId:s.branchId};});
+              const scope="?businessId="+session.businessId+"&branchId="+session.branchId;
+              const request=async(path,body)=>page.evaluate(async({path,body})=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const r=await fetch(path,{method:body===null?"GET":"POST",headers:{Authorization:"Bearer "+s.accessToken,"Content-Type":"application/json"},...(body===null?{}:{body:JSON.stringify(body)}),cache:"no-store"});const data=await r.json();
+                if(!r.ok)throw Error("Reservation fixture API failed "+path+" "+r.status);return data;
+              },{path,body});
+              const customer=(await request("/v1/customers",{businessId:session.businessId,name:"QA Pickup Customer",creditLimitMinor:50000,creditTermsDays:7})).customer.id;
+              const item=(await request("/v1/catalog/items",{businessId:session.businessId,name:"QA Pickup Cement",kind:"PRODUCT",trackStock:true,stockUnitCode:"kg",units:[{code:"kg",label:"Kilogram",canStock:true,canPurchase:true,canSell:true,defaultSalePriceMinor:500}],openingStock:{branchId:session.branchId,quantity:10}})).item.id;
+              const accounts=(await request("/v1/money-accounts"+scope,null)).accounts;
+              const cash=accounts.find(a=>a.active&&a.method==="CASH"&&a.currencyCode==="GHS"&&(a.branchId===session.branchId||a.branchId===null));
+              if(!cash)throw Error("Synthetic cash account unavailable");
+              await request("/v1/customers/advances"+scope,{customerId:customer,moneyAccountId:cash.id,commandId:crypto.randomUUID(),expectedRevision:0,amountMinor:1500,note:"Synthetic cash deposited before pickup",cashReceived:true});
+              await page.goto(WEB+"/customers",{waitUntil:"domcontentloaded"});
+              await page.getByRole("link",{name:"Stock reservations",exact:true}).click();
+              await page.getByRole("heading",{name:"Stock reservations & pickups",exact:true}).waitFor();
+              await page.getByLabel("Reservation customer",{exact:true}).selectOption(customer);
+              await page.getByLabel("Reservation product",{exact:true}).selectOption(item);
+              await page.getByLabel("Reservation quantity",{exact:true}).fill("8");
+              await page.getByLabel("Reservation note",{exact:true}).fill("Reserve synthetic cement");
+              await page.getByRole("button",{name:"Check price and stock",exact:true}).click();
+              await page.getByText(/10 kg unreserved/).waitFor();
+              await page.getByRole("button",{name:"Reserve stock",exact:true}).click();
+              await page.getByText("Stock reserved.",{exact:true}).waitFor();
+              await page.getByText("8 kg held · 0 collected · 0 cancelled",{exact:true}).waitFor();
+              let inventory=(await request("/v1/inventory"+scope,null)).items.find(i=>i.id===item);
+              if(inventory?.available!==10||inventory?.reservedForPickup!==8||inventory?.sellableAvailable!==2)throw Error("Customer reservation did not protect stock");
+              await page.getByRole("button",{name:"Review current pickup price",exact:true}).click();
+              await page.getByText(/Price unchanged/).waitFor();
+              await page.getByLabel("Collected quantity",{exact:true}).fill("3");
+              await page.getByLabel("Pickup note",{exact:true}).fill("Three kilograms physically collected");
+              await page.getByLabel("I confirm the goods were handed over on approved customer credit at the displayed price.",{exact:true}).check();
+              const posted=page.waitForResponse(r=>r.url().includes("/v1/customers/stock-reservations/")&&r.url().includes("/events?")&&r.request().method()==="POST");
+              await page.getByRole("button",{name:"Record pickup sale",exact:true}).click();
+              const response=await posted,pickup=await response.json();
+              if(response.status()!==201||pickup.reservation.remaining!==5||pickup.event.amountMinor!==1500||!pickup.event.saleId)throw Error("Partial pickup did not post canonical sale");
+              await page.getByText("Pickup and sale recorded.",{exact:true}).waitFor();
+              await page.getByText("5 kg held · 3 collected · 0 cancelled",{exact:true}).waitFor();
+              const allocation=await request("/v1/customers/advances/allocate"+scope,{customerId:customer,saleId:pickup.event.saleId,commandId:crypto.randomUUID(),expectedRevision:1,amountMinor:1500,note:"Synthetic deposit applied to pickup"});
+              if(allocation.allocation.balanceAfterMinor!==0||allocation.allocation.cashMovementMinor!==0||allocation.allocation.salesRevenueMinor!==0)throw Error("Deposit settlement duplicated money or revenue");
+              await assertCleanBody(page,"customer-partial-pickup-"+width);
+              await page.screenshot({path:EVIDENCE+"/customer-partial-pickup-"+width+".png",fullPage:true});screenshotCount++;
+              await page.getByLabel("Pickup note",{exact:true}).fill("Release remaining synthetic hold");
+              await page.getByRole("button",{name:"Cancel remaining hold",exact:true}).click();
+              await page.getByText("Remaining stock released.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("0 kg held · 3 collected · 5 cancelled",{exact:true}).waitFor();
+              inventory=(await request("/v1/inventory"+scope,null)).items.find(i=>i.id===item);
+              if(inventory?.available!==7||(inventory.reservedForPickup??0)!==0||(inventory.sellableAvailable??inventory.available)!==7)throw Error("Remaining hold did not release correctly");
+              console.log("Customer deposit, reserved stock, partial pickup and remainder release verified at "+width);
+            }finally{await ctx.close();}
+          }
+
           // Real browser regression: the confirmed response must update the
           // document list even while the subsequent server GET is held back.
           await loginPage.goto(`${WEB}/documents`, {waitUntil:"domcontentloaded"});
@@ -1774,7 +2490,7 @@ jobs:
               const checkout=p.getByRole("dialog",{name:"Checkout",exact:true});
               const tenders=checkout.getByRole("group",{name:"Payment method",exact:true});
               const labels=await tenders.getByRole("button").allTextContents();
-              if(JSON.stringify(labels.map(x=>x.trim()))!==JSON.stringify(["Cash","Electronic","Pay later"]))
+              if(JSON.stringify(labels.map(x=>x.trim()))!==JSON.stringify(["Cash","MoMo","Electronic"]))
                 throw new Error("Unexpected primary tender labels: "+JSON.stringify(labels));
               const rects=await tenders.getByRole("button").evaluateAll(buttons=>buttons.map(b=>{
                 const r=b.getBoundingClientRect();return {top:r.top,right:r.right,left:r.left,width:r.width,height:r.height};
@@ -1787,15 +2503,24 @@ jobs:
               if(await approval.getAttribute("href")!=="/pricing")throw new Error("Missing pricing approval destination");
               await tenders.getByRole("button",{name:"Cash",exact:true}).click();
               await checkout.getByLabel("Cash received").waitFor();
+              await tenders.getByRole("button",{name:"MoMo",exact:true}).click();
+              if(await tenders.getByRole("button",{name:"MoMo",exact:true}).getAttribute("aria-pressed")!=="true")
+                throw new Error("Direct MoMo tender did not select");
+              const directReceipt=checkout.getByRole("region",{name:"Direct mobile money receipt",exact:true});
+              await directReceipt.waitFor();
+              const receiptConfirmation=directReceipt.getByRole("checkbox",{name:/I confirm that/});
+              if(await receiptConfirmation.isChecked())throw new Error("Direct MoMo must not be pre-confirmed");
               await tenders.getByRole("button",{name:"Electronic",exact:true}).click();
+              await directReceipt.waitFor({state:"hidden"});
               const electronic=checkout.getByRole("group",{name:"Electronic payment type",exact:true});
               await electronic.getByRole("button",{name:/Mobile money/}).waitFor();
               await electronic.getByRole("button",{name:/Bank card/}).click();
               if(await electronic.getByRole("button",{name:/Bank card/}).getAttribute("aria-pressed")!=="true")
                 throw new Error("Card tender did not select");
-              await tenders.getByRole("button",{name:"Pay later",exact:true}).click();
+              const credit=checkout.getByRole("group",{name:"Customer credit",exact:true});
+              await credit.getByRole("button",{name:"Pay later",exact:true}).click();
               await checkout.getByText(/Pay later requires an active selected customer/).waitFor();
-              if(await tenders.getByRole("button",{name:"Pay later",exact:true}).getAttribute("aria-pressed")!=="true")
+              if(await credit.getByRole("button",{name:"Pay later",exact:true}).getAttribute("aria-pressed")!=="true")
                 throw new Error("Pay later tender did not select");
               await tenders.getByRole("button",{name:"Cash",exact:true}).click();
               await checkout.getByLabel("Cash received").waitFor();

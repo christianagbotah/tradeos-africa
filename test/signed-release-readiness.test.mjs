@@ -43,9 +43,24 @@ test('database read uses a single read-only snapshot and rolls back',async()=>{
  assert.equal(result.rows.length,60);assert.equal(result.invalidScopes,0);assert.match(commands[0],/READ ONLY/);assert.equal(commands.at(-1),'ROLLBACK');assert.equal(released,true);
 });
 
-test('development programme migration is deliberately not approved for live promotion',()=>{
- assert.equal(actualFiles.size,81);
+test('development and preparation migrations remain deliberately unapproved for live promotion',()=>{
+ assert.equal(actualFiles.size,96);
+ assert.ok(actualFiles.has("0097_returnable_container_handovers.sql"));
+ assert.ok(actualFiles.has("0096_salon_tip_custody.sql"));
+ assert.ok(actualFiles.has("0095_salon_commission_settlements.sql"));
+ assert.ok(actualFiles.has("0094_customer_stock_reservations.sql"));
+ assert.ok(actualFiles.has("0093_returnable_container_custody.sql"));
+ assert.ok(actualFiles.has("0092_bar_tabs.sql"));
+ assert.ok(actualFiles.has("0091_inventory_measured_recovery.sql"));
+ assert.ok(actualFiles.has("0090_parking_occupancy.sql"));
+ assert.ok(actualFiles.has("0089_customer_advance_cash_refunds.sql"));
+ assert.ok(actualFiles.has("0088_customer_advance_allocations.sql"));
+ assert.ok(actualFiles.has("0087_customer_advance_receipts.sql"));
+ assert.ok(actualFiles.has("0086_salon_service_attributions.sql"));
+ assert.ok(actualFiles.has("0085_salon_bookings.sql"));
+ assert.ok(actualFiles.has('0084_kitchen_preparation_tickets.sql'));
  assert.ok(actualFiles.has("0081_marketplace_delivery_order_reservations.sql"));
+ assert.ok(actualFiles.has("0082_commercial_document_email.sql"));
  assert.ok(actualFiles.has("0080_marketplace_delivery_quote_requests.sql"));
  assert.ok(actualFiles.has("0079_marketplace_delivery_roster.sql"));
  assert.ok(actualFiles.has("0078_marketplace_recipe_hold_basis.sql"));

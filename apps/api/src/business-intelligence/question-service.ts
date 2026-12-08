@@ -1,3 +1,4 @@
+import { formatQuestionMoney } from "./question-money.js";
 import type {
   BusinessQuestionFact, BusinessQuestionIntent, BusinessQuestionResponse,
   FinancialSummaryReport,
@@ -33,9 +34,7 @@ export function classifyBusinessQuestion(question: string): BusinessQuestionInte
   return "UNSUPPORTED";
 }
 function money(amountMinor: number, currencyCode: string): string {
-  const formatted = new Intl.NumberFormat("en-GH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    .format(amountMinor / 100);
-  return (currencyCode === "GHS" ? "₵" : currencyCode + " ") + formatted;
+  return formatQuestionMoney(amountMinor, currencyCode);
 }
 /** Backward-compatible public parser, now shared with comparisons. */
 export const periodRange = questionPeriod;

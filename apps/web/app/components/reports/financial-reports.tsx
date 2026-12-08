@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { FinancialSummaryReport } from "@tradeos/contracts";
+import {FINANCIAL_METRICS,explainFinancialMetric,type FinancialMetricKey,type FinancialSummaryReport} from "@tradeos/contracts";
 import { useWorkspace } from "../workspace/use-workspace";
 import { useApiFetch } from "../../../lib/use-api-fetch";
 import { MoneyValue } from "../business/money-value";
@@ -72,51 +72,13 @@ function periodLabel(period: FinancialSummaryReport["period"]): string {
     : `${fmt.format(from)} – ${fmt.format(to)} · ${period.timezone}`;
 }
 
-/**
- * Decision-support health score (0-100). Derived for display only from
- * server-authoritative figures — NOT an authoritative balance. The score
- * is a heuristic that combines profitability, cash-flow direction, and
- * balance-sheet strength so the owner can see at a glance whether the
- * period was healthy. Every underlying number remains server-authoritative.
- */
-function computeHealthScore(flow: FinancialSummaryReport["flow"], position: FinancialSummaryReport["position"]): {
-  score: number;
-  status: "positive" | "warning" | "danger";
-  label: string;
-  hint: string;
-} {
-  let score = 0;
-  if (flow.operatingProfitMinor > 0) score += 40;
-  else if (flow.operatingProfitMinor === 0) score += 20;
-  if (flow.netCashMovementMinor > 0) score += 30;
-  else if (flow.netCashMovementMinor === 0) score += 15;
-  if (flow.grossProfitMinor > 0) score += 20;
-  if (flow.netRevenueMinor > 0) score += 10;
-  // Cap at 100.
-  score = Math.min(100, score);
-
-  if (score >= 70) {
-    return {
-      score,
-      status: "positive",
-      label: "Healthy",
-      hint: "Profitable period with positive cash movement. Continue current operations and consider reinvesting in inventory or marketing.",
-    };
-  }
-  if (score >= 40) {
-    return {
-      score,
-      status: "warning",
-      label: "Watch",
-      hint: "Mixed signals — either margin is thin or cash is not converting. Review expenses, receivables, and inventory turn.",
-    };
-  }
-  return {
-    score,
-    status: "danger",
-    label: "At risk",
-    hint: "Loss-making or negative cash movement this period. Review pricing, COGS, and cash collection immediately.",
-  };
+/** Use the same authoritative health assessment as the business briefing. */
+function reportHealth(report:FinancialSummaryReport){
+  const h=report.health;
+  if(!h||h.algorithmVersion!=="health-v1")return null;
+  const status:HealthStatus=h.status==="EXCELLENT"||h.status==="GOOD"?"positive":h.status==="AT_RISK"?"danger":"warning";
+  const label=h.status==="INSUFFICIENT_DATA"?"Insufficient data":h.status.replaceAll("_"," ").toLowerCase();
+  return {score:h.score,status,label,hint:h.headline,confidence:h.confidence};
 }
 
 function marginPct(numeratorMinor: number, denominatorMinor: number): number | null {
@@ -151,7 +113,8 @@ function TrendChip({ valueMinor, currencyCode, label }: { valueMinor: number; cu
 }
 
 export function FinancialReports() {
-  const { session } = useWorkspace();
+  const { session,queue } = useWorkspace();
+  const [metric,setMetric]=useState<FinancialMetricKey>("netRevenue");
   const [range, setRange] = useState<RangePreset>("month");
 
   const path = session
@@ -166,9 +129,8 @@ export function FinancialReports() {
   const period = data?.period;
 
   const health = useMemo(() => {
-    if (!flow || !position) return null;
-    return computeHealthScore(flow, position);
-  }, [flow, position]);
+    return data?reportHealth(data):null;
+  }, [data]);
 
   const grossMargin = useMemo(() => {
     if (!flow) return null;
@@ -273,20 +235,20 @@ export function FinancialReports() {
                   <div className="tos-report-health__head">
                     <h3 className="tos-report-health__title">Financial health</h3>
                     <div className="tos-report-health__score">
-                      <span className={HEALTH_SCORE_NUM_CLASS[health.status]}>{health.score}</span>
-                      <span className="tos-report-health__score-max">/ 100</span>
+                      <span className={HEALTH_SCORE_NUM_CLASS[health.status]}>{health.score===null?"Not scored":health.score}</span>
+                      {health.score===null?null:<span className="tos-report-health__score-max">/ 100</span>}
                     </div>
                   </div>
                   <div className="tos-report-health__bar" aria-hidden="true">
                     <div
                       className={HEALTH_BAR_FILL_CLASS[health.status]}
-                      style={{ width: `${health.score}%` }}
+                      style={{ width: `${health.score??0}%` }}
                     />
                   </div>
                   <span className={HEALTH_STATUS_CLASS[health.status]}>{health.label}</span>
                   <p className="tos-report-health__hint">{health.hint}</p>
                   <p className="tos-report-health__hint" style={{ fontStyle: "italic" }}>
-                    This health indicator combines profitability, cash-flow direction and revenue trend to give you a quick operational signal.
+                    Confidence: {health.confidence.toLowerCase()}. Based on recorded business activity, not a guarantee.
                   </p>
                 </div>
               ) : null}
@@ -338,6 +300,13 @@ export function FinancialReports() {
               />
             </div>
 
+            {data&&queue.online&&session&&data.businessId===session.businessId&&data.branchId===session.branchId?<section className="tos-section" aria-label="Understand financial figures">
+              <div className="tos-section__head"><h2 className="tos-section__title">Understand your figures</h2></div>
+              <div className="tos-section__body">
+                <label>Choose a figure <select value={metric} onChange={e=>setMetric(e.target.value as FinancialMetricKey)}>{FINANCIAL_METRICS.map(m=><option key={m.key} value={m.key}>{m.label}</option>)}</select></label>
+                <MetricDetail report={data} metric={metric}/>
+              </div>
+            </section>:null}
             {/* P&L + Cash flow two-up grid */}
             <div className="tos-reports-grid" style={{ marginTop: "var(--tos-space-5)" }}>
               {/* Profit & Loss card */}
@@ -425,7 +394,7 @@ export function FinancialReports() {
                   </span>
                   <div className="tos-report-flow__row-body">
                     <span className="tos-report-flow__row-label">Cash in</span>
-                    <span className="tos-report-flow__row-sub">Sales receipts, owner injections, transfers in</span>
+                    <span className="tos-report-flow__row-sub">Sales receipts, customer advances, owner injections, transfers in</span>
                   </div>
                   <MoneyValue minor={flow.cashInflowMinor} currencyCode={currencyCode} className="tos-report-flow__row-val tos-report-flow__row-val--in" />
                 </div>
@@ -450,7 +419,7 @@ export function FinancialReports() {
                 </div>
                 <p className="tos-report-flow__sub" style={{ marginTop: "var(--tos-space-2)" }}>
                   {flow.netCashMovementMinor > 0
-                    ? "Cash position grew this period — surplus available for reinvestment or owner withdrawal."
+                    ? "Cash position grew this period — review liabilities and commitments before spending."
                     : flow.netCashMovementMinor < 0
                       ? "Cash position contracted this period — review outflows and collection."
                       : "Cash position unchanged this period."}
@@ -482,6 +451,8 @@ export function FinancialReports() {
                       hint="Owed by customers"
                       tone={position.receivablesMinor > 0 ? "warning" : "default"}
                     />
+                    {typeof position.customerAdvanceLiabilityMinor==="number" && Number.isSafeInteger(position.customerAdvanceLiabilityMinor) && position.customerAdvanceLiabilityMinor>=0 ? <PositionCard label="Customer advances" icon={<IconWallet className="tos-position-card__icon" />} minor={position.customerAdvanceLiabilityMinor} currencyCode={currencyCode} hint="Unallocated customer liability" tone={position.customerAdvanceLiabilityMinor>0?"warning":"default"} /> : <p>Customer advance liability unavailable in this report.</p>}
+                    {typeof position.staffTipLiabilityMinor==="number" && Number.isSafeInteger(position.staffTipLiabilityMinor) && position.staffTipLiabilityMinor>0 ? <PositionCard label="Staff tips owed" icon={<IconWallet className="tos-position-card__icon" />} minor={position.staffTipLiabilityMinor} currencyCode={currencyCode} hint="Cash held for staff" tone="warning" /> : null}
                     <PositionCard
                       label="Payables"
                       icon={<IconCreditCard className="tos-position-card__icon" />}
@@ -578,4 +549,14 @@ function PositionCard({ label, icon, minor, currencyCode, hint, tone = "default"
       <span className="tos-position-card__hint">{hint}</span>
     </div>
   );
+}
+
+function MetricDetail({report,metric}:{report:FinancialSummaryReport;metric:FinancialMetricKey}){
+ const detail=explainFinancialMetric(report,metric);
+ if(!detail)return <p role="status">This figure cannot be reconciled. Refresh the report.</p>;
+ const value=(minor:number)=><MoneyValue minor={minor} currencyCode={report.currencyCode}/>;
+ return <div className="tos-card tos-card--padded"><h3>{detail.label}: {value(detail.valueMinor)}</h3><p>{detail.definition}</p>
+ {detail.components.map(c=><div className="tos-report-pl-row" key={c.label}><span>{c.label}</span>{value(c.valueMinor)}</div>)}
+ {detail.previousMinor!==null&&detail.deltaMinor!==null?<><p>Previous period: {value(detail.previousMinor)}</p><p>Change: {value(detail.deltaMinor)}</p></>:null}
+ <p>{detail.limitation}</p></div>;
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useWorkspace } from "../workspace/use-workspace";
 import type { CustomerMutationEvent } from "./customer-reconciliation";
+import { AccountObligationSummary } from "../business/account-obligation-summary";
 import { MoneyValue } from "../business/money-value";
 import { MoneyInput } from "../ui/money-input";
 import { Button } from "../ui/button";
@@ -168,6 +169,7 @@ export function CustomerSheet({ customer, onClose, onMutated }: CustomerSheetPro
             />
           </div>
 
+          <AccountObligationSummary kind="customer" id={customer.id}/>
           {/* Profile / contact info */}
           <div className="tos-section tos-animate-fade-in-up">
             <div className="tos-section__head">

@@ -129,9 +129,10 @@ export function AppShell({ children }: AppShellProps) {
   const activeSegment = deriveActiveSegment(pathname);
   const attendantOnly = role === "POS_ATTENDANT";
   const activeItem = findNavItem(activeSegment);
-  const groups = groupedNavItems(role);
-  const primary = primaryNavItems(role);
-  const moreGroups = mobileMoreNavigationGroups(role);
+  const businessType = session && businessContext?.business.id === session.businessId ? businessContext.business.businessType : undefined;
+  const groups = groupedNavItems(role, businessType);
+  const primary = primaryNavItems(role, businessType);
+  const moreGroups = mobileMoreNavigationGroups(role, businessType);
   const bottomSegments = new Set(primary.map((item) => item.segment));
   const moreActive = moreOpen || !bottomSegments.has(activeSegment);
 

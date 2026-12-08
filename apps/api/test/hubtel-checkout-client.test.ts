@@ -36,6 +36,7 @@ describe("Hubtel hosted checkout initiation is not payment confirmation",()=>{
       calls++;
       expect(String(url)).toBe("https://payproxyapi.hubtel.com/items/initiate");
       expect(init?.method).toBe("POST");
+      expect(init?.redirect).toBe("error");
       expect((init?.headers as Record<string,string>).authorization).toBe(
         "Basic "+Buffer.from(options.apiId+":"+options.apiKey).toString("base64"));
       expect(JSON.parse(String(init?.body))).toEqual({

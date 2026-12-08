@@ -20,8 +20,7 @@ import {
 import type { SyncPushRequest, SyncResponse } from "@tradeos/contracts";
 import { fetchWithSessionRefresh, readApiErrorMessage } from "./auth-fetch";
 
-const LEGACY_STORAGE_KEY = "tradeos.web.mutationQueue.v1";
-const STORAGE_KEY_PREFIX = "tradeos.web.mutationQueue.v2.";
+import {LEGACY_STORAGE_KEY,STORAGE_KEY_PREFIX,trackUpdateOperation,beginUpdateOperation} from "./update-safety";
 const SESSION_KEY = "tradeos.web.session.v1";
 const LAST_CONTEXT_KEY = "tradeos.web.lastContext.v1";
 const EMPTY_SNAPSHOT: QueueSnapshot = { pending: [], failed: [] };
@@ -110,10 +109,8 @@ function migrateLegacyQueues(): void {
   const legacy = parseSnapshot(raw);
   if (!raw) return;
   if (!legacy) {
-    // Corrupt legacy data was already unreadable by the v1 runtime. Removing
-    // it avoids repeatedly attempting migration on every queue access.
-    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-    return;
+    // Keep unreadable economic evidence intact. Do not silently erase it.
+    throw new OfflinePersistenceError(new Error("Legacy offline queue is unreadable"));
   }
 
   const businessIds = new Set<string>();
@@ -123,7 +120,10 @@ function migrateLegacyQueues(): void {
   try {
     for (const businessId of businessIds) {
       const key = queueKey(businessId);
-      const existing = parseSnapshot(window.localStorage.getItem(key)) ?? EMPTY_SNAPSHOT;
+      const rawExisting=window.localStorage.getItem(key);
+      const parsedExisting=parseSnapshot(rawExisting);
+      if(rawExisting!==null&&!parsedExisting)throw new OfflinePersistenceError(new Error("Business offline queue is unreadable"));
+      const existing = parsedExisting ?? EMPTY_SNAPSHOT;
       const pendingIds = new Set(existing.pending.map((entry) => entry.clientMutationId));
       const failedIds = new Set(existing.failed.map((entry) => entry.mutation.clientMutationId));
       const next: QueueSnapshot = {
@@ -150,7 +150,9 @@ class LocalStorageQueueStore implements QueueSnapshotStorage {
   async load(): Promise<QueueSnapshot | null> {
     if (typeof window === "undefined") return null;
     migrateLegacyQueues();
-    return parseSnapshot(window.localStorage.getItem(queueKey(this.businessId)));
+    const raw=window.localStorage.getItem(queueKey(this.businessId)),snapshot=parseSnapshot(raw);
+    if(raw!==null&&!snapshot)throw new OfflinePersistenceError(new Error("Business offline queue is unreadable"));
+    return snapshot;
   }
 
   async save(snapshot: QueueSnapshot): Promise<void> {
@@ -288,20 +290,23 @@ export class WebOfflineQueue {
 
   /** Fetch an authenticated API resource, refreshing an expired access token once. */
   async authenticatedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const method = (init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")).toUpperCase();
+    const finish=method==="GET"||method==="HEAD"?()=>{}:beginUpdateOperation();
+    try{
     const session = this.sessionStore.load();
     const response = await fetchWithSessionRefresh(this.sessionStore, input, init);
-    const method = (init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")).toUpperCase();
     const path = typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
     if (response.ok && ["POST","PUT","PATCH","DELETE"].includes(method) &&
         session?.businessId && !path.startsWith("/v1/auth/")) {
       publishMutationInvalidation(session.businessId,path);
     }
     return response;
+    }finally{finish();}
   }
 
   /** Enqueue into the mutation's own business bucket. */
   enqueue(mutation: QueuedMutation): Promise<boolean> {
-    return this.queueFor(mutation.businessId).queue.enqueue(mutation);
+    return trackUpdateOperation(()=>this.queueFor(mutation.businessId).queue.enqueue(mutation));
   }
 
   /**
@@ -323,6 +328,8 @@ export class WebOfflineQueue {
     {status:"completed";saleId:string;totalMinor:number}|
     {status:"pending"}|{status:"rejected";message:string}
   > {
+    const finish=beginUpdateOperation();
+    try{
     const session=this.sessionStore.load();
     const payload=mutation.payload as Record<string,unknown>|null;
     if(!session||session.businessId!==mutation.businessId||session.branchId!==mutation.branchId||
@@ -343,6 +350,7 @@ export class WebOfflineQueue {
     const rejected=snapshot.failed.find(f=>f.mutation.clientMutationId===mutation.clientMutationId);
     if(rejected)return {status:"rejected",message:rejected.result.errorMessage??rejected.result.errorCode??"Server rejected the sale."};
     return {status:"pending"};
+    }finally{finish();}
   }
 
   /** Exact process-local evidence; never infer posting from queue absence. */
@@ -360,14 +368,14 @@ export class WebOfflineQueue {
   retryFailed(clientMutationId: string, businessId?: string): Promise<boolean> {
     const resolved = businessId ?? this.sessionStore.load()?.businessId ?? null;
     if (!resolved) return Promise.resolve(false);
-    return this.queueFor(resolved).queue.retryFailed(clientMutationId);
+    return trackUpdateOperation(()=>this.queueFor(resolved).queue.retryFailed(clientMutationId));
   }
 
   /** Dismiss a failed mutation for the current/explicit business. */
   dismissFailed(clientMutationId: string, businessId?: string): Promise<boolean> {
     const resolved = businessId ?? this.sessionStore.load()?.businessId ?? null;
     if (!resolved) return Promise.resolve(false);
-    return this.queueFor(resolved).queue.dismissFailed(clientMutationId);
+    return trackUpdateOperation(()=>this.queueFor(resolved).queue.dismissFailed(clientMutationId));
   }
 
   /** Flush only the authenticated active business. */
@@ -383,7 +391,7 @@ export class WebOfflineQueue {
       transport: this.transport,
     };
     const businessId=options.activeBusinessId;
-    return this.queueFor(businessId).queue.flush(flushOptions).then(summary=>{
+    return trackUpdateOperation(()=>this.queueFor(businessId).queue.flush(flushOptions)).then(summary=>{
       if(summary.applied>0)publishMutationInvalidation(businessId);
       return summary;
     });

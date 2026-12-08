@@ -1,3 +1,5 @@
+import { matchesCatalogSearch, verifiedSellableStock } from "@tradeos/contracts";
+
 /**
  * TradeOS Web — catalog read-model mapping.
  *
@@ -68,6 +70,7 @@ export interface InventoryItem {
   name: string;
   stockUnitCode: string;
   available: number;
+  availabilityVerified?: boolean;
   reservedForPickup?:number;
   sellableAvailable?:number;
   quarantine: number;
@@ -93,6 +96,7 @@ export interface SellableItem {
   stockUnitCode: string | null;
   /** Last-known branch stock in stock units, or null when untracked/unknown. */
   availableStock: number | null;
+  stockPerSaleUnit?:number|null;
 }
 
 // --- Defensive mapping -----------------------------------------------------
@@ -132,9 +136,12 @@ function asNumber(value: unknown): number {
 }
 
 function asNullableNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = asNumber(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function asKind(value: unknown): CatalogKind {
@@ -203,7 +210,12 @@ export function mapInventoryItem(raw: unknown): InventoryItem {
     name: asString(rec.name),
     stockUnitCode: asString(rec.stockUnitCode),
     available: asNumber(rec.available),
-    ...(typeof rec.reservedForPickup==="number"&&typeof rec.sellableAvailable==="number"?{reservedForPickup:asNumber(rec.reservedForPickup),sellableAvailable:asNumber(rec.sellableAvailable)}:{}),
+    availabilityVerified: asNullableNumber(rec.available) !== null &&
+      ((rec.reservedForPickup === undefined && rec.sellableAvailable === undefined) ||
+       (typeof rec.reservedForPickup === "number" && Number.isFinite(rec.reservedForPickup) &&
+        typeof rec.sellableAvailable === "number" && Number.isFinite(rec.sellableAvailable))),
+    ...(typeof rec.reservedForPickup === "number" ? { reservedForPickup: rec.reservedForPickup } : {}),
+    ...(typeof rec.sellableAvailable === "number" ? { sellableAvailable: rec.sellableAvailable } : {}),
     quarantine: asNumber(rec.quarantine),
     damaged: asNumber(rec.damaged),
     waste: asNumber(rec.waste),
@@ -241,16 +253,14 @@ export function projectSellableItems(
       priceMinor: unit.defaultSalePriceMinor!,
       trackStock: item.trackStock,
       stockUnitCode: item.stockUnitCode,
-      availableStock: item.trackStock ? (inventoryById.get(item.id)?.sellableAvailable ?? inventoryById.get(item.id)?.available ?? null) : null,
+      stockPerSaleUnit: item.trackStock ? stockFactor(item,unit.code) : null,
+      availableStock: item.trackStock ? verifiedSellableStock(inventoryById.get(item.id), item.stockUnitCode) : null,
     })));
 }
 
 /** Case-insensitive search across name, SKU, unit label and unit code. */
 export function filterSellableItems(items: readonly SellableItem[], query: string): SellableItem[] {
-  const normalized = query.trim().toLocaleLowerCase();
-  if (!normalized) return [...items];
-  return items.filter((item) => [item.name, item.sku ?? "", item.unitLabel, item.unitCode]
-    .some((value) => value.toLocaleLowerCase().includes(normalized)));
+  return items.filter(item => matchesCatalogSearch(item, query));
 }
 
 /**
@@ -269,4 +279,33 @@ export function purchasableUnits(item: CatalogItem): CatalogUnit[] {
 /** All units that can hold stock (candidates for stockUnitCode). */
 export function stockableUnits(item: CatalogItem): CatalogUnit[] {
   return item.units.filter((unit) => unit.canStock);
+}
+
+/** Resolve a selling unit into stock units; invalid or contradictory paths
+ * must not be interpreted as unlimited stock. */
+function stockFactor(item:CatalogItem,from:string):number|null{
+ const to=item.stockUnitCode;if(!to)return null;
+ const graph=new Map<string,Array<{unit:string;factor:number}>>();
+ for(const rule of item.conversions){
+  if(!Number.isFinite(rule.factor)||rule.factor<=0)return null;
+  for(const [a,b,f] of [[rule.fromUnitCode,rule.toUnitCode,rule.factor],[rule.toUnitCode,rule.fromUnitCode,1/rule.factor]] as const){
+   const edges=graph.get(a)??[];edges.push({unit:b,factor:f});graph.set(a,edges);
+  }
+ }
+ const known=new Map([[from,1]]),queue=[from];
+ while(queue.length){
+  const u=queue.shift()!,factor=known.get(u)!;
+  for(const edge of graph.get(u)??[]){
+   const f=factor*edge.factor,prior=known.get(edge.unit);
+   if(!Number.isFinite(f)||f<=0)return null;
+   if(prior!==undefined){if(Math.abs(prior-f)>1e-9*Math.max(prior,f))return null;continue;}
+   known.set(edge.unit,f);queue.push(edge.unit);
+  }
+ }
+ return known.get(to)??null;
+}
+export function stockPerUnit(item:SellableItem):number|null{
+ if(!item.stockUnitCode)return null;
+ const f=item.stockPerSaleUnit===undefined&&item.unitCode===item.stockUnitCode?1:item.stockPerSaleUnit;
+ return typeof f==="number"&&Number.isFinite(f)&&f>0?f:null;
 }

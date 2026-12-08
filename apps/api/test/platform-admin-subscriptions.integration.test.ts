@@ -29,6 +29,11 @@ describe("System Admin plan and subscription management", () => {
     const list = await app.inject({ method: "GET", url: "/api/admin/plans", headers: cookieHeader(cookie) });
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json<{ plans: any[] }>().plans).toEqual(expect.arrayContaining([expect.objectContaining({ id: created.id, code: "GROWTH" })]));
+    for(const currencyCode of ["UGX","TND","XXX"]){
+      const result=await app.inject({method:"POST",url:"/api/admin/plans",headers:jsonHeaders(cookie),payload:{code:"PRICE_"+currencyCode,name:"Currency plan",currencyCode,amountMinor:1234,billingInterval:"MONTHLY",trialDays:0,isPublic:false,isActive:true,reason:"Verify exact supported currency"}});
+      if(currencyCode==="XXX")expect(result.statusCode,result.body).toBe(400);
+      else {expect(result.statusCode,result.body).toBe(201);expect(result.json().plan).toMatchObject({currencyCode,amountMinor:1234});}
+    }
 
     for (const payload of [
       { code: "BADFLOAT", amountMinor: 10.5, billingInterval: "MONTHLY", trialDays: 0 },
@@ -79,6 +84,11 @@ describe("System Admin plan and subscription management", () => {
       { code: "AI_INSIGHTS", value: true },
       { code: "MAX_BRANCHES", value: 5 },
     ]);
+
+    for(const invalid of [{code:"AI_INSIGHTS",value:"false"},{code:"MAX_BRANCHES",value:0},{code:"MAX_BRANCHES",value:1.5}]){
+      const denied=await app.inject({method:"PUT",url:`/api/admin/plans/${plan.id}/entitlements`,headers:jsonHeaders(cookie),payload:{entitlements:[invalid],expectedUpdatedAt:entitlements.json().plan.updatedAt,reason:"Invalid configuration"}});
+      expect(denied.statusCode,denied.body).toBe(400);expect(denied.json().error).toBe("ADMIN_ENTITLEMENT_VALUE_INVALID");
+    }
 
     const replaced = await app.inject({
       method: "PUT", url: `/api/admin/plans/${plan.id}/entitlements`, headers: jsonHeaders(cookie),
@@ -139,6 +149,61 @@ describe("System Admin plan and subscription management", () => {
     const all = await app.inject({ method: "GET", url: "/api/admin/subscriptions", headers: cookieHeader(cookie) });
     expect(all.statusCode, all.body).toBe(200);
     expect(all.json<{ subscriptions: any[] }>().subscriptions).toEqual(expect.arrayContaining([expect.objectContaining({ id: subscription.id, status: "CANCELED" })]));
+  });
+
+  it("finalizes only due scheduled cancellations without erasing invoices or duplicating decisions",async()=>{
+    const cookie=await adminCookieFor("period-end@tradeos.test","BILLING");
+    const businessId=await seedBusiness("Period end");
+    const plan=await createPlan(cookie,{code:"endplan",amountMinor:5000,billingInterval:"MONTHLY",trialDays:7});
+    const assigned=await app.inject({method:"POST",url:`/api/admin/tenants/${businessId}/subscription`,headers:jsonHeaders(cookie),payload:{planId:plan.id,mode:"ACTIVE",reason:"Test assignment"}});
+    expect(assigned.statusCode,assigned.body).toBe(201);
+    let s=assigned.json().subscription;
+    await pool.query("UPDATE business_subscriptions SET current_period_starts_at=date_trunc('second',now())-interval '1 month'+interval '123 microseconds',current_period_ends_at=date_trunc('second',now())+interval '1 day'+interval '123 microseconds' WHERE id=$1",[s.id]);
+    s=await transition(cookie,s,"CANCEL_AT_PERIOD_END",{});
+    expect((await pool.query("SELECT extract(microseconds from current_period_ends_at)::int % 1000000 AS micros FROM business_subscriptions WHERE id=$1",[s.id])).rows[0].micros).toBe(123);
+    const base=`/api/admin/billing/subscriptions/${s.id}`;
+    const inspect=async()=>{const r=await app.inject({method:"GET",url:base+"/period-end-review",headers:cookieHeader(cookie)});expect(r.statusCode,r.body).toBe(200);return r.json();};
+    const decide=(e:any,who=cookie)=>app.inject({method:"POST",url:base+"/finalize-period-end",headers:jsonHeaders(who),payload:{subscriptionVersion:e.subscriptionVersion,boundary:e.boundary,action:e.action,reason:"Confirm scheduled end",confirmed:true}});
+    expect((await inspect()).decision).toBe("NOT_DUE");
+    expect((await decide(await inspect())).statusCode).toBe(409);
+    await pool.query("UPDATE business_subscriptions SET current_period_ends_at=now()-interval '1 day' WHERE id=$1",[s.id]);
+    const inv=(await pool.query<{id:string}>(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+      SELECT business_id,id,'FUTURE-END','GHS',5000,5000,'DRAFT',current_period_ends_at,current_period_ends_at+interval '1 month',now()+interval '7 days'
+      FROM business_subscriptions WHERE id=$1 RETURNING id`,[s.id])).rows[0]!.id;
+    expect((await inspect()).decision).toBe("FUTURE_INVOICE_REVIEW");
+    expect((await decide(await inspect())).statusCode).toBe(409);
+    await pool.query("UPDATE subscription_invoices SET status='VOID' WHERE id=$1",[inv]);
+    await pool.query(`INSERT INTO subscription_invoices(business_id,subscription_id,invoice_number,currency_code,subtotal_minor,total_minor,status,period_start,period_end,due_at)
+     SELECT business_id,id,'OPEN-END','GHS',5000,5000,'OPEN',current_period_starts_at,current_period_ends_at,now()+interval '7 days' FROM business_subscriptions WHERE id=$1`,[s.id]);
+    const e=await inspect();
+    expect(e).toMatchObject({decision:"READY_FOR_DECISION",openInvoiceCount:1,futureInvoiceCount:0});
+    const support=await adminCookieFor("end-support@tradeos.test","SUPPORT");
+    expect((await decide(e,support)).statusCode).toBe(403);
+    const results=await Promise.all([decide(e),decide(e)]);
+    expect(results.map(r=>r.statusCode),results.map(r=>r.body).join("\n")).toEqual([200,200]);
+    expect(results.map(r=>r.json().applied).sort()).toEqual([false,true]);
+    expect((await pool.query("SELECT status FROM business_subscriptions WHERE id=$1",[s.id])).rows[0].status).toBe("CANCELED");
+    expect((await pool.query("SELECT status FROM subscription_invoices WHERE business_id=$1 ORDER BY invoice_number",[businessId])).rows.map(r=>r.status)).toEqual(["VOID","OPEN"]);
+    expect((await pool.query("SELECT count(*)::int n FROM platform_audit_events WHERE entity_id=$1 AND event_type='SUBSCRIPTION_PERIOD_ENDED'",[s.id])).rows[0].n).toBe(1);
+  });
+
+  it("expires a due trial without creating an invoice or paid subscription",async()=>{
+    const cookie=await adminCookieFor("trial-end@tradeos.test","BILLING");
+    const businessId=await seedBusiness("Expired trial");
+    const plan=await createPlan(cookie,{code:"trialend",amountMinor:5000,billingInterval:"MONTHLY",trialDays:7});
+    const assigned=await app.inject({method:"POST",url:`/api/admin/tenants/${businessId}/subscription`,headers:jsonHeaders(cookie),payload:{planId:plan.id,mode:"TRIAL",reason:"Test trial"}});
+    expect(assigned.statusCode,assigned.body).toBe(201);
+    const id=assigned.json().subscription.id;
+    await pool.query("UPDATE business_subscriptions SET trial_ends_at=now()-interval '1 minute' WHERE id=$1",[id]);
+    const base=`/api/admin/billing/subscriptions/${id}`;
+    const review=await app.inject({method:"GET",url:base+"/period-end-review",headers:cookieHeader(cookie)});
+    expect(review.statusCode,review.body).toBe(200);
+    const e=review.json();
+    expect(e).toMatchObject({decision:"READY_FOR_DECISION",action:"EXPIRE_TRIAL"});
+    const result=await app.inject({method:"POST",url:base+"/finalize-period-end",headers:jsonHeaders(cookie),payload:{subscriptionVersion:e.subscriptionVersion,boundary:e.boundary,action:e.action,confirmed:true,reason:"Trial ended without paid agreement"}});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json()).toMatchObject({status:"EXPIRED",applied:true});
+    expect((await pool.query("SELECT count(*)::int n FROM subscription_invoices WHERE business_id=$1",[businessId])).rows[0].n).toBe(0);
   });
 
   it("rejects stale subscription transitions without changing current state", async () => {

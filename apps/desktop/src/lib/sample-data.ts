@@ -41,22 +41,22 @@ export function isDemoMode(): boolean {
 const ghs = (major: number) => Math.round(major * 100);
 
 export const SAMPLE_SELLABLE_ITEMS: readonly DesktopSellableItem[] = [
-  { key: "p1:pack", itemId: "p1", name: "Digestive Biscuits 200g", sku: "BISK-001", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(6.5), trackStock: true, availableStock: 84 },
-  { key: "p2:bottle", itemId: "p2", name: "Coca-Cola 500ml", sku: "DRK-014", kind: "PRODUCT", unitCode: "bottle", unitLabel: "bottle", displayPriceMinor: ghs(4.0), trackStock: true, availableStock: 120 },
-  { key: "p3:bottle", itemId: "p3", name: "Voltic Water 1.5L", sku: "DRK-022", kind: "PRODUCT", unitCode: "bottle", unitLabel: "bottle", displayPriceMinor: ghs(5.0), trackStock: true, availableStock: 18 },
-  { key: "p4:bag", itemId: "p4", name: "Perfumed Rice 5kg", sku: "RICE-110", kind: "PRODUCT", unitCode: "bag", unitLabel: "bag", displayPriceMinor: ghs(72.0), trackStock: true, availableStock: 40 },
-  { key: "p5:bottle", itemId: "p5", name: "Cooking Oil 1L", sku: "OIL-205", kind: "PRODUCT", unitCode: "bottle", unitLabel: "bottle", displayPriceMinor: ghs(28.0), trackStock: true, availableStock: 33 },
-  { key: "p6:pack", itemId: "p6", name: "Granulated Sugar 1kg", sku: "SUG-300", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(12.0), trackStock: true, availableStock: 60 },
-  { key: "p7:tin", itemId: "p7", name: "Powdered Milk 400g", sku: "MILK-410", kind: "PRODUCT", unitCode: "tin", unitLabel: "tin", displayPriceMinor: ghs(34.0), trackStock: true, availableStock: 9 },
-  { key: "p8:box", itemId: "p8", name: "Lipton Tea 100 bags", sku: "TEA-505", kind: "PRODUCT", unitCode: "box", unitLabel: "box", displayPriceMinor: ghs(18.5), trackStock: true, availableStock: 27 },
-  { key: "p9:bar", itemId: "p9", name: "Key Soap 250g", sku: "SOAP-600", kind: "PRODUCT", unitCode: "bar", unitLabel: "bar", displayPriceMinor: ghs(5.5), trackStock: true, availableStock: 96 },
-  { key: "p10:pack", itemId: "p10", name: "Spaghetti 500g", sku: "PAST-700", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(8.0), trackStock: true, availableStock: 0 },
-  { key: "p11:tin", itemId: "p11", name: "Tomato Paste 400g", sku: "TOM-800", kind: "PRODUCT", unitCode: "tin", unitLabel: "tin", displayPriceMinor: ghs(7.5), trackStock: true, availableStock: 45 },
-  { key: "p12:tin", itemId: "p12", name: "Sardines in Oil 155g", sku: "SARD-900", kind: "PRODUCT", unitCode: "tin", unitLabel: "tin", displayPriceMinor: ghs(9.0), trackStock: true, availableStock: 52 },
-  { key: "p13:tray", itemId: "p13", name: "Eggs (tray of 30)", sku: "EGGS-100", kind: "PRODUCT", unitCode: "tray", unitLabel: "tray", displayPriceMinor: ghs(38.0), trackStock: true, availableStock: 14 },
-  { key: "p14:loaf", itemId: "p14", name: "Fresh Bread Loaf", sku: "BREAD-110", kind: "PRODUCT", unitCode: "loaf", unitLabel: "loaf", displayPriceMinor: ghs(10.0), trackStock: true, availableStock: 22 },
-  { key: "p15:pack", itemId: "p15", name: "Indomie Noodles 5-pack", sku: "INDEM-120", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(9.5), trackStock: true, availableStock: 70 },
-  { key: "p16:bar", itemId: "p16", name: "Cadbury Chocolate 100g", sku: "CHOC-130", kind: "PRODUCT", unitCode: "bar", unitLabel: "bar", displayPriceMinor: ghs(14.0), trackStock: true, availableStock: 6 },
+  { key: "p1:pack", itemId: "p1", name: "Digestive Biscuits 200g", sku: "BISK-001", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(6.5), trackStock: true, stockUnitCode: "pack", stockPerSaleUnit: 1, availableStock: 84 },
+  { key: "p2:bottle", itemId: "p2", name: "Coca-Cola 500ml", sku: "DRK-014", kind: "PRODUCT", unitCode: "bottle", unitLabel: "bottle", displayPriceMinor: ghs(4.0), trackStock: true, stockUnitCode: "bottle", stockPerSaleUnit: 1, availableStock: 120 },
+  { key: "p3:bottle", itemId: "p3", name: "Voltic Water 1.5L", sku: "DRK-022", kind: "PRODUCT", unitCode: "bottle", unitLabel: "bottle", displayPriceMinor: ghs(5.0), trackStock: true, stockUnitCode: "bottle", stockPerSaleUnit: 1, availableStock: 18 },
+  { key: "p4:bag", itemId: "p4", name: "Perfumed Rice 5kg", sku: "RICE-110", kind: "PRODUCT", unitCode: "bag", unitLabel: "bag", displayPriceMinor: ghs(72.0), trackStock: true, stockUnitCode: "bag", stockPerSaleUnit: 1, availableStock: 40 },
+  { key: "p5:bottle", itemId: "p5", name: "Cooking Oil 1L", sku: "OIL-205", kind: "PRODUCT", unitCode: "bottle", unitLabel: "bottle", displayPriceMinor: ghs(28.0), trackStock: true, stockUnitCode: "bottle", stockPerSaleUnit: 1, availableStock: 33 },
+  { key: "p6:pack", itemId: "p6", name: "Granulated Sugar 1kg", sku: "SUG-300", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(12.0), trackStock: true, stockUnitCode: "pack", stockPerSaleUnit: 1, availableStock: 60 },
+  { key: "p7:tin", itemId: "p7", name: "Powdered Milk 400g", sku: "MILK-410", kind: "PRODUCT", unitCode: "tin", unitLabel: "tin", displayPriceMinor: ghs(34.0), trackStock: true, stockUnitCode: "tin", stockPerSaleUnit: 1, availableStock: 9 },
+  { key: "p8:box", itemId: "p8", name: "Lipton Tea 100 bags", sku: "TEA-505", kind: "PRODUCT", unitCode: "box", unitLabel: "box", displayPriceMinor: ghs(18.5), trackStock: true, stockUnitCode: "box", stockPerSaleUnit: 1, availableStock: 27 },
+  { key: "p9:bar", itemId: "p9", name: "Key Soap 250g", sku: "SOAP-600", kind: "PRODUCT", unitCode: "bar", unitLabel: "bar", displayPriceMinor: ghs(5.5), trackStock: true, stockUnitCode: "bar", stockPerSaleUnit: 1, availableStock: 96 },
+  { key: "p10:pack", itemId: "p10", name: "Spaghetti 500g", sku: "PAST-700", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(8.0), trackStock: true, stockUnitCode: "pack", stockPerSaleUnit: 1, availableStock: 0 },
+  { key: "p11:tin", itemId: "p11", name: "Tomato Paste 400g", sku: "TOM-800", kind: "PRODUCT", unitCode: "tin", unitLabel: "tin", displayPriceMinor: ghs(7.5), trackStock: true, stockUnitCode: "tin", stockPerSaleUnit: 1, availableStock: 45 },
+  { key: "p12:tin", itemId: "p12", name: "Sardines in Oil 155g", sku: "SARD-900", kind: "PRODUCT", unitCode: "tin", unitLabel: "tin", displayPriceMinor: ghs(9.0), trackStock: true, stockUnitCode: "tin", stockPerSaleUnit: 1, availableStock: 52 },
+  { key: "p13:tray", itemId: "p13", name: "Eggs (tray of 30)", sku: "EGGS-100", kind: "PRODUCT", unitCode: "tray", unitLabel: "tray", displayPriceMinor: ghs(38.0), trackStock: true, stockUnitCode: "tray", stockPerSaleUnit: 1, availableStock: 14 },
+  { key: "p14:loaf", itemId: "p14", name: "Fresh Bread Loaf", sku: "BREAD-110", kind: "PRODUCT", unitCode: "loaf", unitLabel: "loaf", displayPriceMinor: ghs(10.0), trackStock: true, stockUnitCode: "loaf", stockPerSaleUnit: 1, availableStock: 22 },
+  { key: "p15:pack", itemId: "p15", name: "Indomie Noodles 5-pack", sku: "INDEM-120", kind: "PRODUCT", unitCode: "pack", unitLabel: "pack", displayPriceMinor: ghs(9.5), trackStock: true, stockUnitCode: "pack", stockPerSaleUnit: 1, availableStock: 70 },
+  { key: "p16:bar", itemId: "p16", name: "Cadbury Chocolate 100g", sku: "CHOC-130", kind: "PRODUCT", unitCode: "bar", unitLabel: "bar", displayPriceMinor: ghs(14.0), trackStock: true, stockUnitCode: "bar", stockPerSaleUnit: 1, availableStock: 6 },
 ];
 
 export const SAMPLE_CUSTOMERS: readonly DesktopCustomerRow[] = [

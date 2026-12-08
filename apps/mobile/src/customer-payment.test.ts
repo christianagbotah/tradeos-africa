@@ -22,3 +22,10 @@ describe("customer finance safeguards",()=>{
     expect(preferredAccount(accounts,[{branchId:"br",method:"CASH",moneyAccountId:"b"}],"br","CASH")).toBe("b");
   });
 });
+
+it("uses actual currency metadata rather than assuming pesewas",()=>{
+ expect(parseMinorAmount("500",false,"UGX")).toBe(500);
+ expect(parseMinorAmount("1.234",false,"TND")).toBe(1234);
+ expect(()=>parseMinorAmount("1.23",false,"XOF")).toThrow();
+ expect(()=>parseMinorAmount("1",false,"XXX")).toThrow();
+});

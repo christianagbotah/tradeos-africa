@@ -1,3 +1,4 @@
+import { formatQuestionMoney } from "./question-money.js";
 import type {
   BusinessQuestionFact, BusinessQuestionResponse, CashForecastResponse,
 } from "@tradeos/contracts";
@@ -5,11 +6,7 @@ import type { DatabasePool } from "../db.js";
 import { loadCashForecast } from "../cash-forecast.js";
 
 function cash(minor: number, currencyCode: string): string {
-  const formatted = new Intl.NumberFormat("en-GH", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  }).format(Math.abs(minor) / 100);
-  return (minor < 0 ? "−" : "") +
-    (currencyCode === "GHS" ? "₵" : currencyCode + " ") + formatted;
+  return formatQuestionMoney(minor, currencyCode);
 }
 
 export function cashForecastHorizon(question: string): number | null {

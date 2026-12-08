@@ -1,3 +1,5 @@
+import {allowsNativeTab,type NativeTabSelection} from "./native-bar-tab-model";
+import {mobilePriceReviewKey,verifyMobileQuote} from "./mobile-price-review";
 import type { QueueState } from "@tradeos/client-core/sync-runtime";
 import { MobileApiError, SessionExpiredError } from "./api-client";
 import {
@@ -10,6 +12,8 @@ import {
 } from "./runtime";
 import {
   addCartItem,
+  cartStockError,
+  validMobileCartPreview,
   removeCartLine,
   setCartQuantity as updateCartQuantity,
   type MobileCartLine,
@@ -23,7 +27,7 @@ type AppRuntime = Pick<MobileRuntime, "bootstrap" | "login" | "flush" | "loadCom
 export type MobileAppPhase = "BOOTING" | "SIGNED_OUT" | "NEEDS_BUSINESS" | "READY" | "ERROR";
 
 export type MobileWorkspaceView = "SELL" | "SYNC";
-export type MobileSaleNotice = { tone: "success" | "pending" | "review"; message: string; completedSaleId?:string };
+export type MobileSaleNotice = { tone: "success" | "pending" | "review"; message: string; completedSaleId?:string;completedSaleTotalMinor?:number;pendingElectronicSale?:{saleId:string;totalMinor:number} };
 
 export type MobileAppSnapshot = {
   phase: MobileAppPhase;
@@ -44,7 +48,7 @@ export type MobileAppSnapshot = {
  * synchronization must finish before another sale can be captured. */
 export function canSubmitMobileSale(state: MobileAppSnapshot): boolean {
   return state.phase==="READY"&&state.bootstrap?.status==="READY"&&
-    state.cart.length>0&&!state.checkoutBusy&&!state.syncing;
+    state.cart.length>0&&(state.paymentMethod!=="ELECTRONIC"||state.online===true)&&!state.checkoutBusy&&!state.syncing&&validMobileCartPreview(state.cart)&&cartStockError(state.cart,state.commerce?.items)===null;
 }
 
 const emptyQueue: QueueState = { pending: 0, blocked: 0, failed: 0 };
@@ -155,13 +159,18 @@ export class MobileAppModel {
 
   addCart(item: MobileSellableItem): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
-    this.state = { ...this.state, cart: addCartItem(this.state.cart, item), saleNotice: null, error: null };
+    try{const cart=addCartItem(this.state.cart,item);const error=cartStockError(cart,this.state.commerce?.items);if(error)throw Error(error);
+      this.state={...this.state,cart,saleNotice:null,error:null};
+    }catch(error){this.state={...this.state,error:error instanceof Error?error.message:"Stock limit reached."};}
     return this.snapshot;
   }
 
   setCartQuantity(key: string, quantity: number): MobileAppSnapshot {
     if(this.transitionBusy||this.state.phase!=="READY"||this.state.checkoutBusy)return this.snapshot;
-    this.state = { ...this.state, cart: updateCartQuantity(this.state.cart, key, quantity), saleNotice: null, error: null };
+    try{const cart=updateCartQuantity(this.state.cart,key,quantity);const previous=this.state.cart.find(l=>l.key===key);const error=cartStockError(cart,this.state.commerce?.items);
+      if(previous&&quantity>previous.quantity&&error)throw Error(error);
+      this.state={...this.state,cart,saleNotice:null,error:null};
+    }catch(error){this.state={...this.state,error:error instanceof Error?error.message:"Stock limit reached."};}
     return this.snapshot;
   }
 
@@ -177,28 +186,45 @@ export class MobileAppModel {
     return this.snapshot;
   }
 
-  async checkout(): Promise<MobileAppSnapshot> {
+  applyPosPriceReview(key:string,quote:unknown,tab?:NativeTabSelection):MobileAppSnapshot{
+    if(this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.bootstrap?.status!=="READY"||mobilePriceReviewKey(this.state,tab)!==key)return this.snapshot;
+    const reviewed=verifyMobileQuote(quote,this.state.cart,this.state.bootstrap.branch.id,tab?.customerId??null);
+    if(!reviewed||!reviewed.changed)return this.snapshot;
+    this.state={...this.state,cart:reviewed.cart,saleNotice:null,error:null};
+    return this.snapshot;
+  }
+
+  async checkout(tab?:NativeTabSelection): Promise<MobileAppSnapshot> {
     if (this.transitionBusy || !canSubmitMobileSale(this.state) || this.state.bootstrap?.status !== "READY") {
       return this.snapshot;
     }
     const currentReady = this.state.bootstrap;
+    if(tab&&(!allowsNativeTab(currentReady.business.businessType,currentReady.membership.role,this.state.online===true)||this.state.paymentMethod!=="CASH"||tab.businessId!==currentReady.business.id||tab.branchId!==currentReady.branch.id||tab.currencyCode!==currentReady.business.currencyCode))return this.snapshot;
     const generation=this.sessionGeneration;
     const cart = this.state.cart;
     const paymentMethod = this.state.paymentMethod;
     this.state = { ...this.state, checkoutBusy: true, error: null, saleNotice: null };
     try {
-      const result = await this.runtime.createSale(cart, paymentMethod, this.state.online === true);
+      const result = await this.runtime.createSale(cart, paymentMethod, this.state.online === true,tab);
       if(!this.sameScope(currentReady,generation))return this.snapshot;
       const ready: MobileReadyState = { ...this.state.bootstrap as MobileReadyState, queue: result.queue };
-      const saleNotice: MobileSaleNotice = result.outcome === "SYNCED"
-        ? { tone: "success", message: "Sale completed and synchronized.", ...(result.completedSaleId?{completedSaleId:result.completedSaleId}:{}) }
+      const confirmed=result.outcome==="SYNCED"&&typeof result.completedSaleId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.completedSaleId)&&typeof result.completedSaleTotalMinor==="number"&&Number.isSafeInteger(result.completedSaleTotalMinor)&&result.completedSaleTotalMinor>=0;
+      const electronic=result.pendingElectronicSale;
+      const pendingElectronic=paymentMethod==="ELECTRONIC"&&result.outcome==="SYNCED"&&electronic&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(electronic.saleId)&&Number.isSafeInteger(electronic.totalMinor)&&electronic.totalMinor>0;
+      const saleNotice: MobileSaleNotice = pendingElectronic
+        ? {tone:"pending",message:"Awaiting provider payment. Open the original payment from Sales if you need to resume.",pendingElectronicSale:electronic!}
+        : result.outcome === "SYNCED"
+        ? confirmed
+          ? {tone:"success",message:tab?"Tab credit sale confirmed. No payment collected.":"Completed sale confirmed by the server.",completedSaleId:result.completedSaleId!,completedSaleTotalMinor:result.completedSaleTotalMinor!}
+          : {tone:"review",message:"Server acknowledged the sale request, but completion and final amount are not verified. Check sales history before collecting again or recording a replacement."}
         : result.outcome === "PENDING"
           ? { tone: "pending", message: "Sale saved on this device · pending sync." }
-          : { tone: "review", message: `Sale saved · needs review${result.errorMessage ? `: ${result.errorMessage}` : "."}` };
+          : { tone: "review", message: `Sale saved · needs review${result.errorMessage ? `: ${result.errorMessage}` : "."}${tab?" Preserve the original receipt; contact your supervisor before another sale.":""}` };
       this.state = {
         ...this.state,
         bootstrap: ready,
         cart: [],
+        paymentMethod:"CASH",
         checkoutBusy: false,
         saleNotice,
         error: null,
