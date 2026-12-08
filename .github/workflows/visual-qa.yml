@@ -986,7 +986,7 @@ jobs:
                 const mutation=response.request().postDataJSON().mutations.find(m=>m.mutationType==="RETURN_CREATE"&&m.payload.originalSaleId===mixedSaleId);
                 const result=(await response.json()).mutationResults?.find(r=>r.clientMutationId===mutation.clientMutationId);
                 if(!response.ok()||result?.status!=="APPLIED"||result.result.refundTotalMinor!==600||result.result.pendingRefundMinor!==0||
-                  mutation.payload.lines[0].disposition!==(damaged?"DAMAGE":"RESTOCK"))throw Error("Partial refund or disposition mismatch");
+                  mutation.payload.lines[0].disposition!==(damaged?"DISCARD":"RESTOCK"))throw Error("Partial refund or disposition mismatch: "+JSON.stringify({http:response.status(),status:result?.status,refund:result?.result?.refundTotalMinor,pending:result?.result?.pendingRefundMinor,disposition:mutation.payload.lines[0].disposition,damaged}));
                 await sheet.waitFor({state:"hidden",timeout:20000});
                 return {mutation,result};
               };
