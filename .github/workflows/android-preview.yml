@@ -1,6 +1,8 @@
 name: Build TradeOS Android preview
 
 on:
+  pull_request:
+    branches: [release/integrated-pilot-20261208]
   push:
     branches: [main, integration/native-ui-20261126, integration/merchant-ui-20261126, feat/native-safe-area-parity-20261124, feat/native-customers-parity-20261124, feat/native-catalog-stock-20261124, feat/native-advanced-trade-20261124, feat/native-suppliers-purchases-20261124, feat/native-purchase-orders-20261124, feat/native-finance-20261124, feat/native-returns-exchanges-20261124, feat/native-treasury-consolidated-20261124, feat/native-operations-20261124, feat/native-reports-20261124, feat/native-business-admin-20261124, feat/native-provider-settings-20261125, feat/native-pdf-delivery-20261125, feat/native-workspace-switch-20261125, feat/native-release-consolidated-20261125]
     paths:
@@ -20,6 +22,7 @@ concurrency:
 
 jobs:
   android:
+    if: github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.base_ref == 'release/integrated-pilot-20261208' && github.head_ref == 'review/exact-0097-admission-20261208' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -27,6 +30,23 @@ jobs:
       CI: 'true'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'pull_request' && github.base_ref == 'release/integrated-pilot-20261208' && github.head_ref == 'review/exact-0097-admission-20261208' && github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.base.sha || github.sha }}
+      - name: Record exact preview source
+        id: preview-source
+        shell: bash
+        env:
+          REVIEW_PREVIEW: ${{ github.event_name == 'pull_request' && github.base_ref == 'release/integrated-pilot-20261208' && github.head_ref == 'review/exact-0097-admission-20261208' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          if [ "$REVIEW_PREVIEW" = "true" ]; then
+            test "$actual" = 248da35b84beac2c856265ca9c22a6d993b16fa2
+            test "$(git rev-parse HEAD^{tree})" = 174a3941d92c15dd2a2e3a3e4a6fb5c4b274795d
+          fi
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
+          echo "PREVIEW_SOURCE_SHA=$actual" >> "$GITHUB_ENV"
+          echo "Preview source: $actual"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -61,6 +81,7 @@ jobs:
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -x "$signer"
           "$signer" verify --print-certs preview/TradeOS-Africa-Preview.apk
+          printf 'PREVIEW_ONLY\nsource=%s\n' "$PREVIEW_SOURCE_SHA" > preview/BUILD.txt
           (cd preview && sha256sum TradeOS-Africa-Preview.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
