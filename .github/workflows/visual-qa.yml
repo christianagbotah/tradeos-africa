@@ -24,6 +24,7 @@ on:
       - feat/salon-commission-settlements-20261207
       - feat/salon-tip-custody-20261207
       - feat/container-shift-handover-20261208
+      - review/exact-0097-admission-20261208
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -272,6 +273,15 @@ jobs:
             }
           }
           PROGRAMME_SEED
+          # Create only a fictional platform reviewer in the isolated QA database.
+          node --input-type=module <<'REVIEW_SEED'
+          import {randomBytes,scryptSync} from "node:crypto";
+          import {execFileSync} from "node:child_process";
+          const salt=randomBytes(16),hash=scryptSync("Synthetic-Reviewer-QA-1234!",salt,64);
+          const encoded="scrypt:v1:"+salt.toString("base64url")+":"+hash.toString("base64url");
+          execFileSync("psql",["-h","localhost","-U","tradeos","-d","tradeos_qa","-v","ON_ERROR_STOP=1","-c",
+            "INSERT INTO platform_users(email,display_name,role,is_active,password_hash) VALUES('christmas-reviewer@tradeos.test','Synthetic Christmas reviewer','SUPER_ADMIN',true,'"+encoded+"')"],{stdio:"ignore"});
+          REVIEW_SEED
           psql -h localhost -U tradeos -d tradeos_qa -v ON_ERROR_STOP=1 <<'SQL'
           -- Synthetic failed delivery fixtures. No real payment or sale is created.
           WITH seeded AS (
@@ -876,6 +886,51 @@ jobs:
               await page.screenshot({path:`${EVIDENCE}/first-customer-refunded-receipt-${width}.png`,fullPage:true});
               screenshotCount++;
               console.log("First-customer full cash return, restock, payment reversal and idempotent replay verified at "+width);
+              // New merchant publishes their actual stocked item, only after
+              // synthetic independent platform review. No external provider.
+              const shopName="Christmas Pilot Shop "+width;
+              await page.goto(WEB+"/marketplace",{waitUntil:"domcontentloaded"});
+              await page.getByRole("heading",{name:"Online storefront",exact:true}).waitFor();
+              await page.getByLabel("Public shop name",{exact:true}).fill(shopName);
+              await page.getByLabel("Community",{exact:true}).fill("Synthetic Christmas community");
+              await page.getByLabel("Public description",{exact:true}).fill("Fictional merchandise for isolated QA");
+              await page.getByLabel("Category",{exact:true}).selectOption("GROCERIES");
+              await page.getByRole("checkbox",{name:new RegExp(itemName+" · piece")}).check();
+              await page.getByRole("checkbox",{name:/I approve publication/}).check();
+              const submittedShop=page.waitForResponse(r=>r.url().includes("/v1/marketplace/merchant/storefront?")&&r.request().method()==="PUT");
+              await page.getByRole("button",{name:"Submit for review",exact:true}).click();
+              const shopReply=await submittedShop,shop=(await shopReply.json()).storefront;
+              if(!shopReply.ok()||shop?.state!=="PENDING"||shop.revision!==1||shop.units.length!==1)throw Error("Merchant storefront submission failed");
+              await page.getByRole("status").filter({hasText:"Publication status: PENDING"}).waitFor();
+              const publicUrl="http://127.0.0.1:4000/v1/marketplace/storefronts/"+shop.id;
+              if((await fetch(publicUrl)).status!==404)throw Error("Unreviewed storefront was public");
+              const reviewer=await fetch("http://127.0.0.1:4000/api/admin/session/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({identifier:"christmas-reviewer@tradeos.test",password:"Synthetic-Reviewer-QA-1234!",platform:"WEB",deviceKey:"christmas-qa-reviewer-"+width})});
+              const cookie=reviewer.headers.get("set-cookie")?.split(";")[0];
+              if(!reviewer.ok||!cookie)throw Error("Synthetic reviewer login failed");
+              const review=await fetch("http://127.0.0.1:4000/api/admin/marketplace/storefronts/"+shop.id+"/review",{method:"POST",headers:{"Content-Type":"application/json",Cookie:cookie},body:JSON.stringify({expectedRevision:shop.revision,decision:"APPROVED",reason:"Synthetic Christmas merchant listing reviewed"})});
+              if(!review.ok)throw Error("Synthetic publication approval failed "+review.status);
+              const publicDetail=await fetch(publicUrl),details=await publicDetail.json();
+              if(!publicDetail.ok||details.storefront?.name!==shopName||details.units?.length!==1||details.units[0].name!==itemName||details.units[0].priceMinor!==1000||JSON.stringify(details).includes(businessId)||JSON.stringify(details).includes(branchId)||JSON.stringify(details).includes(itemId))throw Error("Published product or privacy evidence mismatch");
+              const guest=await browser.newContext({viewport:{width,height:900}});
+              try{
+                const shopper=await guest.newPage();
+                await shopper.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
+                await shopper.getByLabel("Business or product").fill(shopName);
+                await shopper.locator("form").filter({has:shopper.getByLabel("Business or product")}).locator('button[type="submit"]').click();
+                const card=shopper.getByRole("article").filter({hasText:shopName});
+                await card.getByRole("button",{name:"View storefront",exact:true}).click();
+                await shopper.getByText(itemName,{exact:true}).waitFor();
+                await shopper.getByText("₵10.00",{exact:true}).waitFor();
+                await assertCleanBody(shopper,"christmas-storefront-"+width);
+                if(await shopper.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Public shop horizontal overflow");
+                await shopper.screenshot({path:EVIDENCE+"/christmas-storefront-"+width+".png",fullPage:true});screenshotCount++;
+              }finally{await guest.close();}
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByRole("status").filter({hasText:"Publication status: PUBLISHED"}).waitFor();
+              await page.getByRole("button",{name:"Pause public listing",exact:true}).click();
+              await page.getByRole("status").filter({hasText:"Publication status: PAUSED"}).waitFor();
+              if((await fetch(publicUrl)).status!==404||await available()!==3)throw Error("Pausing storefront failed or changed inventory");
+              console.log("Christmas merchant browser submission, independent synthetic approval, guest discovery, privacy and pause verified at "+width);
               // Obtain a real rejected replay from the disposable API, then
               // represent its existing durable failed-queue entry on this test device.
               const conflictingReturn={...returnMutation,payload:{...returnMutation.payload,reason:"Synthetic conflicting replay"}};
