@@ -22,6 +22,7 @@ on:
       - feat/returnable-container-custody-20261207
       - feat/customer-stock-reservations-20261207
       - feat/salon-commission-settlements-20261207
+      - feat/salon-tip-custody-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1533,6 +1534,32 @@ jobs:
               const afterStock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
               if(afterStock?.available!==8)throw Error("Container custody incorrectly changed sellable product stock");
               console.log("Returnable container custody and damaged returns verified at "+width);
+              const dayId=crypto.randomUUID(),shiftId=crypto.randomUUID();
+              await sync("OPERATING_DAY_OPEN_CREATE",{dayId,businessDate:new Date().toISOString().slice(0,10),openingBalances:[]});
+              await sync("SHIFT_OPEN_CREATE",{dayId,shiftId,openingBalances:[]});
+              await page.getByRole("link",{name:"Shift handover",exact:true}).click();
+              await page.getByRole("heading",{name:"Container shift handover",exact:true}).waitFor();
+              await page.getByText(/0 of 1 pools counted/).waitFor();
+              await page.getByLabel("Handover pool",{exact:true}).selectOption(damaged.poolId);
+              await page.getByLabel("Counted usable",{exact:true}).fill("19");
+              await page.getByLabel("Counted damaged",{exact:true}).fill("5");
+              await page.getByLabel("Handover note",{exact:true}).fill("Synthetic physical count variance");
+              const handoverButton=page.getByRole("button",{name:"Record handover",exact:true});
+              if(await handoverButton.isEnabled())throw Error("Handover did not require actual count confirmation");
+              await page.getByLabel("I confirm these are the actual physically counted containers.",{exact:true}).check();
+              const handoverPosted=page.waitForResponse(r=>r.url().includes("/v1/bar/containers/handovers?")&&r.request().method()==="POST");
+              await handoverButton.click();
+              const handoverResponse=await handoverPosted,handover=(await handoverResponse.json()).handover;
+              if(handoverResponse.status()!==201||handover.staffShiftId!==shiftId||handover.usableVariance!==-1||handover.damagedVariance!==1||handover.totalVariance!==0||handover.matched!==false)throw Error("Handover variance not retained");
+              await page.getByText("Physical handover recorded.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText(/1 of 1 pools counted/).waitFor();
+              await page.getByText("Synthetic physical count variance",{exact:true}).waitFor();
+              const custody=(await request("/v1/bar/containers?businessId="+session.businessId+"&branchId="+session.branchId,null)).pools.find(p=>p.poolId===damaged.poolId);
+              if(custody?.usable!==20||custody?.damaged!==4)throw Error("Handover unexpectedly altered custody");
+              await assertCleanBody(page,"container-shift-handover-"+width);
+              await page.screenshot({path:EVIDENCE+"/container-shift-handover-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Physical container shift handover and independent count variances verified at "+width);
             }finally{await ctx.close();}
           }
 
