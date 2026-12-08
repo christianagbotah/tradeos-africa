@@ -1,0 +1,7 @@
+# Christmas pilot — previous-runtime recovery qualification
+
+Exact candidate 61fea9c28ebc99e373705ad26985be91e24d7cb3, tree 0a4ffd5c33f2d4f9196430d29abf105d59616fa8. Previous deployed source: 46ab0a6856a7214d90653a770705d8f6b5be23e7 (schema 0060). The earlier #317 rehearsal covered 0081; do not assume it qualifies the additional financial and operational migrations through 0097.
+
+New hosted-only workflow uses the exact previous source and its frozen lockfile against a disposable PostgreSQL 18 database. Candidate migration runner applies original 60 files, exercises previous credit/purchase/cashbook/sync tests at committed prefixes 0060, 0064, 0082, 0089 and 0094, then applies all 96 SQL files (0083 reserved) and runs the actual full previous API suite/build. Migration ledger must remain untouched by previous runtime tests. External collection and internal feed switches off; no production databases, signing credentials or deployment secrets used.
+
+This is synthetic forward-schema compatibility evidence, not proof of a full rollback on real production data. Never restore an old database over newer merchant records. The installed cutover admission still restricts the earlier 64-file inventory and must be reviewed separately. The qualified runtime and exact migration review stay unchanged. Actual independently approved backup, signed admission, production health/rollback and physical merchant acceptance remain mandatory.
