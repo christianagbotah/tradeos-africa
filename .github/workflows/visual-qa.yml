@@ -23,6 +23,7 @@ on:
       - feat/customer-stock-reservations-20261207
       - feat/salon-commission-settlements-20261207
       - feat/salon-tip-custody-20261207
+      - feat/container-shift-handover-20261208
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1495,6 +1496,32 @@ jobs:
               const stock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
               if(stock?.available!==8)throw Error("Bar stock moved more than once");
               console.log("Canonical bar tab credit sale, partial payment and settled closure verified at "+width);
+              await page.getByLabel("Tab customer",{exact:true}).selectOption(customer);
+              await page.getByLabel("Tab label",{exact:true}).fill("Direct POS tab");
+              await page.getByRole("button",{name:"Open tab",exact:true}).click();
+              await page.getByText("Tab opened.",{exact:true}).waitFor();
+              await page.goto(WEB+"/sell",{waitUntil:"domcontentloaded"});
+              await page.getByRole("button",{name:"Add QA Tab Beverage (bottle) to cart",exact:true}).click();
+              await (width<=768?page.locator(".tos-charge-bar__charge"):page.locator("aside button:has-text('Charge')")).click();
+              const checkout=page.getByRole("dialog",{name:"Checkout",exact:true});
+              await checkout.getByLabel("Open bar tab",{exact:true}).selectOption({label:"Direct POS tab · QA Tab Customer"});
+              await checkout.getByRole("button",{name:"Pay later",exact:true}).waitFor();
+              if(await checkout.getByRole("button",{name:"Pay later",exact:true}).getAttribute("aria-pressed")!=="true")throw Error("Tab selection did not choose customer credit");
+              const directPost=page.waitForResponse(r=>r.url().endsWith("/v1/sync")&&r.request().method()==="POST"&&r.request().postDataJSON()?.mutations?.some(m=>m.mutationType==="SALE_CREATE"&&m.payload?.barTabId));
+              await checkout.getByRole("button",{name:/^Charge /}).click();
+              const directResponse=await directPost,directResult=(await directResponse.json()).mutationResults?.[0];
+              if(!directResponse.ok()||directResult?.status!=="APPLIED"||directResult.result.totalMinor!==500)throw Error("Direct tab credit sale not posted");
+              await checkout.locator(".tos-success__title").filter({hasText:/^Sale complete$/}).waitFor();
+              await page.goto(WEB+"/bar-tabs",{waitUntil:"domcontentloaded"});
+              await page.getByText("Direct POS tab · Open",{exact:true}).waitFor();
+              const directTabs=(await request("/v1/bar/tabs?businessId="+session.businessId+"&branchId="+session.branchId,null)).tabs;
+              const directTab=directTabs.find(t=>t.label==="Direct POS tab");
+              if(directTab?.openMinor!==500||directTab.sales.length!==1||directTab.sales[0].saleId!==directResult.result.saleId)throw Error("Direct checkout did not link canonical sale");
+              await sync("CUSTOMER_PAYMENT_CREATE",{customerId:customer,amountMinor:500,method:"CASH"});
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await assertCleanBody(page,"bar-tab-direct-"+width);
+              await page.screenshot({path:EVIDENCE+"/bar-tab-direct-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Direct POS tab sale and canonical credit settlement verified at "+width);
               await page.getByRole("link",{name:"Bottles & crates",exact:true}).click();
               await page.getByRole("heading",{name:"Returnable bottles & crates",exact:true}).waitFor();
               await page.getByLabel("Container code",{exact:true}).fill("CRATE-01");
@@ -1532,7 +1559,7 @@ jobs:
               await assertCleanBody(page,"container-custody-"+width);
               await page.screenshot({path:EVIDENCE+"/container-custody-"+width+".png",fullPage:true});screenshotCount++;
               const afterStock=(await request("/v1/inventory?businessId="+session.businessId+"&branchId="+session.branchId,null)).items.find(i=>i.id===item);
-              if(afterStock?.available!==8)throw Error("Container custody incorrectly changed sellable product stock");
+              if(afterStock?.available!==7)throw Error("Container custody incorrectly changed sellable product stock");
               console.log("Returnable container custody and damaged returns verified at "+width);
               const dayId=crypto.randomUUID(),shiftId=crypto.randomUUID();
               await sync("OPERATING_DAY_OPEN_CREATE",{dayId,businessDate:new Date().toISOString().slice(0,10),openingBalances:[]});

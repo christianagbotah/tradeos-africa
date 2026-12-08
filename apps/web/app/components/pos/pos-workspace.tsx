@@ -20,7 +20,7 @@ import { PosAttendantCashShift } from "./pos-attendant-cash-shift";
 import type { VoicePayment,VoiceCheckoutSuggestion } from "../../../lib/voice-transaction-draft";
 
 export function PosWorkspace() {
-  const { catalog, inventory, customers, session, role, queue, bump } = useWorkspace();
+  const { catalog, inventory, customers, session, role, queue, bump, businessContext } = useWorkspace();
   const [lines, setLines] = useState<CartLine[]>([]);
   const cartRef=useRef<CartLine[]>([]);
   const [stockNotice,setStockNotice]=useState<string|null>(null);
@@ -260,6 +260,7 @@ export function PosWorkspace() {
         }}
       />:null}
       <CheckoutSheet
+        barTabsEnabled={businessContext?.business.id===session.businessId&&businessContext.business.businessType==="DRINKING_SPOT"&&["OWNER","ADMIN","MANAGER"].includes(role)}
         cashOnly={cashOnly}
         quickServe={quickMode}
         initialCustomerId={voiceCustomerId}
