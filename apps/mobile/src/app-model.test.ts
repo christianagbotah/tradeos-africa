@@ -331,3 +331,97 @@ it("does not present an acknowledged but unverified sale as completed",async()=>
  expect(next.cart).toEqual([]);
  expect(next.saleNotice?.message).toContain("before collecting again");
 });
+
+describe("native tab intent belongs to the cart rather than the POS screen",()=>{
+  it("holds credit intent through navigation and offline refresh; normal tender must be explicit",async()=>{
+    const runtime=new FakeRuntime();
+    if(ready.status!=="READY")throw Error("fixture not ready");
+    runtime.bootstrapState={...ready,business:{...ready.business,businessType:"DRINKING_SPOT"},membership:{...ready.membership,businessType:"DRINKING_SPOT"}};
+    const model=new MobileAppModel(runtime);
+    await model.start();await model.connectivityChanged(true);
+    model.addCart(runtime.commerceSnapshot.items[0]!);
+    const tab={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:"GHS",tabId:"44444444-4444-4444-8444-444444444444",customerId:"33333333-3333-4333-8333-333333333333",label:"Table 7"};
+    model.selectBarTab(tab);
+    expect(model.snapshot.tabIntent?.selection).toEqual(tab);
+    model.setView("SYNC");model.setView("SELL");
+    await model.connectivityChanged(false);
+    await model.checkout();
+    await model.checkout(tab);
+    expect(runtime.saleCalls).toHaveLength(0);
+    expect(model.snapshot.cart).toHaveLength(1);
+    expect(model.snapshot.tabIntent?.selection).toEqual(tab);
+    await model.connectivityChanged(true);
+    await model.checkout({...tab,customerId:tab.tabId});
+    expect(runtime.saleCalls).toHaveLength(0);
+    model.selectPaymentMethod("CASH");
+    expect(model.snapshot.tabIntent).toBeUndefined();
+    await model.checkout(tab);
+    expect(runtime.saleCalls).toHaveLength(0);
+    await model.checkout();
+    expect(runtime.saleCalls).toHaveLength(1);
+    expect(model.snapshot.cart).toHaveLength(0);
+  });
+  it("clears intent when cart emptied or actor changes and permits exact selected tab",async()=>{
+    const runtime=new FakeRuntime();
+    if(ready.status!=="READY")throw Error("fixture not ready");
+    const drinking={...ready,business:{...ready.business,businessType:"DRINKING_SPOT" as const},membership:{...ready.membership,businessType:"DRINKING_SPOT" as const}};
+    runtime.bootstrapState=drinking;
+    const model=new MobileAppModel(runtime);
+    await model.start();await model.connectivityChanged(true);
+    const item=runtime.commerceSnapshot.items[0]!;
+    const tab={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:"GHS",tabId:"44444444-4444-4444-8444-444444444444",customerId:"33333333-3333-4333-8333-333333333333",label:"Table 7"};
+    model.addCart(item);model.selectBarTab(tab);model.removeCart(item.key);
+    expect(model.snapshot.tabIntent).toBeUndefined();
+    model.addCart(item);model.selectBarTab(tab);
+    runtime.bootstrapState={...drinking,membership:{...drinking.membership,staffId:"staff-2"}};
+    await model.start();
+    expect(model.snapshot.cart).toHaveLength(0);expect(model.snapshot.tabIntent).toBeUndefined();
+    model.addCart(item);model.selectBarTab(tab);await model.checkout(tab);
+    expect(runtime.saleCalls).toHaveLength(1);expect(model.snapshot.tabIntent).toBeUndefined();
+  });
+});
+
+describe("native cart isolation at authentication boundaries",()=>{
+  it("clears unsubmitted tab cart and cached catalog on failed bootstrap before another account signs in",async()=>{
+    const runtime=new FakeRuntime();
+    if(ready.status!=="READY")throw Error("fixture not ready");
+    const drinking={...ready,business:{...ready.business,businessType:"DRINKING_SPOT" as const},membership:{...ready.membership,businessType:"DRINKING_SPOT" as const}};
+    runtime.bootstrapState=drinking;
+    const model=new MobileAppModel(runtime);
+    await model.start();await model.connectivityChanged(true);
+    model.addCart(runtime.commerceSnapshot.items[0]!);
+    const tab={businessId:ready.business.id,branchId:ready.branch.id,currencyCode:"GHS",tabId:"44444444-4444-4444-8444-444444444444",customerId:"33333333-3333-4333-8333-333333333333",label:"Table 7"};
+    model.selectBarTab(tab);
+    expect(model.snapshot.tabIntent?.selection).toEqual(tab);
+    runtime.error=new Error("identity lookup failed");
+    const failed=await model.start();
+    expect(failed).toMatchObject({phase:"ERROR",bootstrap:null,cart:[],commerce:null,commerceLoading:false,paymentMethod:"CASH",saleNotice:null});
+    expect(failed.tabIntent).toBeUndefined();
+    expect(failed.error).toContain("unsubmitted cart was cleared");
+    expect(runtime.saleCalls).toHaveLength(0);
+    runtime.error=null;
+    runtime.loginState={...ready,user:{...ready.user,id:"user-other"},business:{...ready.business,id:"other-business"},membership:{...ready.membership,businessId:"other-business",staffId:"other-staff"},branch:{...ready.branch,id:"other-branch"}};
+    runtime.commerceSnapshot={...runtime.commerceSnapshot,items:[]};
+    const other=await model.login("other@example.test","synthetic");
+    expect(other).toMatchObject({phase:"READY",bootstrap:{user:{id:"user-other"}},cart:[],commerce:{items:[]},paymentMethod:"CASH"});
+    expect(other.tabIntent).toBeUndefined();
+    await model.checkout();
+    expect(runtime.saleCalls).toHaveLength(0);
+  });
+  it("retains draft on verified same-scope bootstrap but clears it when authentication becomes unavailable",async()=>{
+    const runtime=new FakeRuntime();
+    runtime.bootstrapState=ready;
+    const model=new MobileAppModel(runtime);
+    await model.start();await model.connectivityChanged(true);
+    model.addCart(runtime.commerceSnapshot.items[0]!);
+    model.selectPaymentMethod("MOMO");
+    await model.start();
+    expect(model.snapshot.cart).toHaveLength(1);
+    expect(model.snapshot.paymentMethod).toBe("MOMO");
+    runtime.bootstrapState={status:"SIGNED_OUT",queue:{pending:2,blocked:1,failed:0}};
+    const signedOut=await model.start();
+    expect(signedOut).toMatchObject({phase:"SIGNED_OUT",cart:[],commerce:null,paymentMethod:"CASH",bootstrap:{queue:{pending:2,blocked:1,failed:0}}});
+    expect(signedOut.tabIntent).toBeUndefined();
+    expect(runtime.saleCalls).toHaveLength(0);
+  });
+});
