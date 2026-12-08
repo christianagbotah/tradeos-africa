@@ -1,6 +1,6 @@
 # Exact integrated candidate — review only
 
-Source: `fdc3a1bf09b3efa9c57c532e598de1dda25490b5`  
+Source: `fdc3a1bf09b3efa9c57c532e598de1dda25490b5`
 Tree: `6a2091066716b8d28b93485ae0577fd413a16621`
 
 The proposal contains 96 SQL files through 0097 (0083 reserved). All 82 earlier files match the previous exact review inventory byte-for-byte. From deployed schema 0060, 36 migrations remain. This is a source inventory, not a signed release, not production acceptance and not permission to apply migrations.
