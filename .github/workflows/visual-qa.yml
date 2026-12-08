@@ -25,6 +25,7 @@ on:
       - feat/salon-tip-custody-20261207
       - feat/container-shift-handover-20261208
       - review/exact-0097-admission-20261208
+      - qa/christmas-merchant-storefront-20261208
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -932,6 +933,86 @@ jobs:
               await page.getByRole("status").filter({hasText:"Publication status: PAUSED"}).waitFor();
               if((await fetch(publicUrl)).status!==404||await available()!==3)throw Error("Pausing storefront failed or changed inventory");
               console.log("Christmas merchant browser submission, independent synthetic approval, guest discovery, privacy and pause verified at "+width);
+              // Sell two pieces and return them in separate dispositions. Keep the
+              // original first-customer sale and storefront evidence unchanged.
+              const mixedName="Return QA Item "+width;
+              const mixed=await request("/v1/catalog/items",{businessId,name:mixedName,sku:"RETURN-QA-"+width,
+                kind:"PRODUCT",stockUnitCode:"piece",trackStock:true,
+                units:[{code:"piece",label:"piece",canPurchase:true,canSell:true,canStock:true,defaultSalePriceMinor:600}],
+                openingStock:{branchId,quantity:5}});
+              const mixedId=mixed.item?.id;
+              if(!mixedId)throw Error("Partial return item missing");
+              const mixedStock=async()=>Number((await request("/v1/inventory"+scope,null)).items.find(i=>i.id===mixedId)?.available);
+              const mixedReportParams=new URLSearchParams({businessId,branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+              const mixedReport=()=>request("/v1/reports/financial-summary?"+mixedReportParams,null);
+              const beforeMixed=await mixedReport();
+              if(await mixedStock()!==5)throw Error("Partial return opening stock mismatch");
+              await page.goto(WEB+"/sell",{waitUntil:"domcontentloaded"});
+              const mixedTile=page.getByRole("button",{name:"Add "+mixedName+" (piece) to cart",exact:true});
+              await mixedTile.click();
+              await mixedTile.click();
+              await charge.click();
+              const mixedCheckout=page.getByRole("dialog",{name:"Checkout",exact:true});
+              await mixedCheckout.getByRole("group",{name:"Payment method",exact:true}).getByRole("button",{name:"Cash",exact:true}).click();
+              await mixedCheckout.getByRole("group",{name:"Quick cash amounts",exact:true}).getByRole("button").first().click();
+              const mixedPosted=page.waitForResponse(r=>r.url().endsWith("/v1/sync")&&r.request().method()==="POST"&&
+                r.request().postDataJSON()?.mutations?.some(m=>m.mutationType==="SALE_CREATE"&&m.payload.lines?.some(line=>line.itemId===mixedId)));
+              await mixedCheckout.getByRole("button",{name:/^Charge /}).click();
+              const mixedResponse=await mixedPosted;
+              const mixedResult=(await mixedResponse.json()).mutationResults?.[0];
+              const mixedSaleId=mixedResult?.result?.saleId;
+              if(!mixedResponse.ok()||mixedResult?.status!=="APPLIED"||mixedResult.result.totalMinor!==1200||!mixedSaleId||await mixedStock()!==3)
+                throw Error("Two-piece cash sale mismatch");
+              await mixedCheckout.locator(".tos-success__title").filter({hasText:/^Sale complete$/}).waitFor();
+              await mixedCheckout.getByRole("button",{name:"Close checkout",exact:true}).click();
+              await mixedCheckout.waitFor({state:"hidden"});
+              const readMixed=async()=>(await request("/v1/sales/"+encodeURIComponent(mixedSaleId)+"?businessId="+encodeURIComponent(businessId),null)).sale;
+              if((await readMixed()).lines[0].quantity!==2)throw Error("Expected one line with two pieces");
+              const postOneReturn=async(damaged)=>{
+                await page.goto(WEB+"/returns",{waitUntil:"domcontentloaded"});
+                const code=mixedSaleId.slice(0,8);
+                const open=width<=768?page.getByRole("button",{name:"Return goods from receipt "+code,exact:true}):
+                  page.locator("tr").filter({hasText:"#"+code}).getByRole("button",{name:"Return",exact:true});
+                await open.click();
+                const sheet=page.getByRole("dialog",{name:"Process return",exact:true});
+                await sheet.getByRole("button",{name:"Increase return quantity for "+mixedName,exact:true}).click();
+                await sheet.getByRole("radio",{name:damaged?/Damaged \/ unsellable/:/Restockable/}).click();
+                await sheet.locator("#rr-refund-method").selectOption("ORIGINAL_METHOD");
+                await sheet.locator("#rr-reason").selectOption(damaged?"Defective goods":"Customer changed mind");
+                const posted=page.waitForResponse(r=>r.url().endsWith("/v1/sync")&&r.request().method()==="POST"&&
+                  r.request().postDataJSON()?.mutations?.some(m=>m.mutationType==="RETURN_CREATE"&&m.payload.originalSaleId===mixedSaleId),{timeout:45000});
+                await sheet.getByRole("button",{name:"Post return (1 line)",exact:true}).click();
+                const response=await posted;
+                const mutation=response.request().postDataJSON().mutations.find(m=>m.mutationType==="RETURN_CREATE"&&m.payload.originalSaleId===mixedSaleId);
+                const result=(await response.json()).mutationResults?.find(r=>r.clientMutationId===mutation.clientMutationId);
+                if(!response.ok()||result?.status!=="APPLIED"||result.result.refundTotalMinor!==600||result.result.pendingRefundMinor!==0||
+                  mutation.payload.lines[0].disposition!==(damaged?"DISCARD":"RESTOCK"))throw Error("Partial refund or disposition mismatch: "+JSON.stringify({http:response.status(),status:result?.status,refund:result?.result?.refundTotalMinor,pending:result?.result?.pendingRefundMinor,disposition:mutation.payload.lines[0].disposition,damaged}));
+                await sheet.waitFor({state:"hidden",timeout:20000});
+                return {mutation,result};
+              };
+              const firstMixed=await postOneReturn(false);
+              const partialMixed=await readMixed();
+              if(partialMixed.status!=="PARTIALLY_REFUNDED"||partialMixed.payments[0].status!=="PARTIALLY_REVERSED"||
+                partialMixed.payments[0].refundedMinor!==600||Number(partialMixed.lines[0].quantityReturnable)!==1||await mixedStock()!==4)
+                throw Error("Partial restock refund did not reconcile");
+              const secondMixed=await postOneReturn(true);
+              const finalMixed=await readMixed();
+              if(finalMixed.status!=="REFUNDED"||finalMixed.payments.length!==1||finalMixed.payments[0].status!=="REVERSED"||
+                finalMixed.payments[0].refundedMinor!==1200||Number(finalMixed.lines[0].quantityReturnable)!==0||await mixedStock()!==4)
+                throw Error("Damaged return restored unsellable inventory or failed refund");
+              if(firstMixed.result.result.returnCaseId===secondMixed.result.result.returnCaseId)throw Error("Distinct returns shared identity");
+              for(const entry of [firstMixed,secondMixed]){
+                const replay=(await request("/v1/sync",{mutations:[entry.mutation]})).mutationResults?.find(r=>r.clientMutationId===entry.mutation.clientMutationId);
+                if(replay?.status!=="APPLIED"||replay.result.returnCaseId!==entry.result.result.returnCaseId)throw Error("Return replay identity changed");
+              }
+              const afterMixed=await mixedReport();
+              if(await mixedStock()!==4||(await readMixed()).payments[0].refundedMinor!==1200||
+                afterMixed.flow.netRevenueMinor!==beforeMixed.flow.netRevenueMinor||afterMixed.position.cashBalanceMinor!==beforeMixed.position.cashBalanceMinor)
+                throw Error("Return replay duplicated financial posting or restored damaged stock");
+              await page.goto(WEB+"/sales/receipt/"+encodeURIComponent(mixedSaleId),{waitUntil:"domcontentloaded"});
+              await page.locator("#tos-verified-receipt").waitFor({timeout:20000});
+              await page.screenshot({path:EVIDENCE+"/mixed-partial-returns-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Partial restock and damaged returns, exact cash reversal and replay verified at "+width);
               // Obtain a real rejected replay from the disposable API, then
               // represent its existing durable failed-queue entry on this test device.
               const conflictingReturn={...returnMutation,payload:{...returnMutation.payload,reason:"Synthetic conflicting replay"}};
