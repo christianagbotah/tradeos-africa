@@ -1,0 +1,91 @@
+name: Christmas six-event migration and reconciliation rehearsal
+on:
+  pull_request:
+    paths:
+      - 'scripts/qa/christmas-six-event-rehearsal.mjs'
+      - '.github/workflows/christmas-six-event-rehearsal.yml'
+permissions:
+  contents: read
+jobs:
+  six-event-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: tradeos_ci
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+      PGPASSWORD: tradeos
+      TRADEOS_HUBTEL_POS_ENABLED: 'false'
+      TRADEOS_HUBTEL_MERCHANT_POS_ENABLED: 'false'
+      TRADEOS_OUTBOX_INTERNAL_FEED_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          path: previous
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 61fea9c28ebc99e373705ad26985be91e24d7cb3
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - name: Build exact previous API
+        working-directory: previous
+        run: |
+          test "$(git rev-parse HEAD)" = 46ab0a6856a7214d90653a770705d8f6b5be23e7
+          pnpm --filter @tradeos/api... install --frozen-lockfile
+          pnpm --filter @tradeos/contracts build
+          pnpm --filter @tradeos/domain build
+          pnpm --filter @tradeos/api build
+      - name: Build exact Christmas API
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = 61fea9c28ebc99e373705ad26985be91e24d7cb3
+          test "$(git rev-parse HEAD^{tree})" = 0a4ffd5c33f2d4f9196430d29abf105d59616fa8
+          test "$(find packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 96
+          pnpm --filter @tradeos/api... install --frozen-lockfile
+          pnpm --filter @tradeos/contracts build
+          pnpm --filter @tradeos/domain build
+          pnpm --filter @tradeos/api build
+      - name: Create exact old ledger and six real synthetic events
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_ACTIONS" = true
+          test "$DATABASE_URL" = postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+          test "$(find ../previous/packages/db/migrations -maxdepth 1 -name '*.sql' | wc -l)" -eq 60
+          for f in ../previous/packages/db/migrations/*.sql; do cmp "$f" "packages/db/migrations/$(basename "$f")"; done
+          pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$(realpath ../previous/packages/db/migrations)"
+          node ../review/scripts/qa/christmas-six-event-rehearsal.mjs seed "$(realpath ../previous)" > "$RUNNER_TEMP/six-event-seed.log"
+          grep '^Previous runtime generated' "$RUNNER_TEMP/six-event-seed.log"
+          digest="$(sed -n 's/^EVENT_DIGEST=//p' "$RUNNER_TEMP/six-event-seed.log")"
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          echo "EXPECTED_EVENT_DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Apply exact expansion and verify canonical delivery
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$DATABASE_URL" = postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+          pnpm --filter @tradeos/api exec tsx src/scripts/apply-migrations.ts "$(realpath packages/db/migrations)"
+          node ../review/scripts/qa/christmas-six-event-rehearsal.mjs deliver "$(pwd)"
