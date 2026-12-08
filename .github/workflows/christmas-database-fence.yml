@@ -25,9 +25,11 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
-      QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 -B test/test_christmas_database_fence.py
+      - name: Rehearse scoped database fence
+        env:
+          QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: python3 -B test/test_christmas_database_fence.py
