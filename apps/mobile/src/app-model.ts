@@ -40,7 +40,7 @@ export type MobileAppSnapshot = {
   commerceLoading: boolean;
   cart: MobileCartLine[];
   paymentMethod: MobileImmediatePaymentMethod;
-  tabIntent?: {scope:string;selection:NativeTabSelection};
+  tabIntent?: {scope:string;selection:NativeTabSelection} | undefined;
   checkoutBusy: boolean;
   saleNotice: MobileSaleNotice | null;
 };
