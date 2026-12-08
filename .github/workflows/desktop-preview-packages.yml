@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - feat/document-delivery-20261116
+      - qa/native-combined-20261208
     paths:
       - 'apps/desktop/src-tauri/**'
       - 'apps/desktop/src/lib/session-store.ts'
@@ -24,7 +25,7 @@ concurrency:
 
 jobs:
   previews:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'fix/windows-native-startup-20261201' || github.head_ref == 'review/pilot-combined-20261206'
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'fix/windows-native-startup-20261201' || github.head_ref == 'review/pilot-combined-20261206' || (github.event_name == 'pull_request' && github.base_ref == 'qa/native-combined-20261208' && github.head_ref == 'review/native-combined-preview-20261208' && github.event.pull_request.head.repo.full_name == github.repository)
     name: ${{ matrix.name }} (unsigned preview)
     strategy:
       fail-fast: false
@@ -42,6 +43,23 @@ jobs:
     steps:
       - name: Checkout exact source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'pull_request' && github.base_ref == 'qa/native-combined-20261208' && github.head_ref == 'review/native-combined-preview-20261208' && github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.base.sha || github.sha }}
+      - name: Record exact preview source
+        id: preview-source
+        shell: bash
+        env:
+          REVIEW_PREVIEW: ${{ github.event_name == 'pull_request' && github.base_ref == 'qa/native-combined-20261208' && github.head_ref == 'review/native-combined-preview-20261208' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          if [ "$REVIEW_PREVIEW" = "true" ]; then
+            test "$actual" = 6fdc0e923c5019ba1bfcb4a32717c1efee261c5e
+            test "$(git rev-parse HEAD^{tree})" = 04aa6127240acea36d358775d40e6da89b2ca3f0
+          fi
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
+          echo "PREVIEW_SOURCE_SHA=$actual" >> "$GITHUB_ENV"
+          echo "Preview source: $actual"
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -222,7 +240,7 @@ jobs:
       - name: Archive unsigned preview bundles
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}-${{ github.sha }}
+          name: ${{ matrix.artifact }}-${{ steps.preview-source.outputs.sha }}
           path: apps/desktop/src-tauri/target/release/bundle/**
           if-no-files-found: error
           retention-days: 14
