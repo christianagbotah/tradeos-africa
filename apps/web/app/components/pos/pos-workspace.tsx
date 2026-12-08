@@ -1,5 +1,6 @@
 "use client";
 
+import {TabCheckoutGuard} from "./tab-checkout-guard";
 import { confirmAction } from "../ui/action-dialog";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -19,7 +20,8 @@ import { VoiceSaleAssistant } from "./voice-sale-assistant";
 import { PosAttendantCashShift } from "./pos-attendant-cash-shift";
 import type { VoicePayment,VoiceCheckoutSuggestion } from "../../../lib/voice-transaction-draft";
 
-export function PosWorkspace() {
+export function PosWorkspace(){return <TabCheckoutGuard renderPos={refreshRecovery=><PosWorkspaceBody refreshRecovery={refreshRecovery}/>}/>;}
+function PosWorkspaceBody({refreshRecovery}:{refreshRecovery:()=>void}) {
   const { catalog, inventory, customers, session, role, queue, bump, businessContext } = useWorkspace();
   const [lines, setLines] = useState<CartLine[]>([]);
   const cartRef=useRef<CartLine[]>([]);
@@ -101,8 +103,8 @@ export function PosWorkspace() {
     cartRef.current=[];setLines([]);setStockNotice(null);
     setCheckoutOpen(false);
     setCartOpen(false);
-    bump();
-  }, [bump]);
+    bump();refreshRecovery();
+  }, [bump,refreshRecovery]);
 
   // Surface "in cart" quantities on product tiles.
   const cartQuantities = useMemo(() => {

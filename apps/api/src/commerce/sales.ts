@@ -43,6 +43,7 @@ export interface SaleMutationResult {
   status: "COMPLETED" | "AWAITING_PAYMENT";
   totalMinor: number;
   idempotentReplay: boolean;
+  barTabId?: string;
 }
 
 type CatalogRow = {
@@ -359,7 +360,7 @@ export async function applySaleMutationInTransaction(
         VALUES($1,$2,$3,'BAR_TAB_SALE_LINKED','BAR_TAB',$4,$5,$6::jsonb)`,[context.businessId,context.branchId,payload.cashierStaffId,payload.barTabId,saleId,JSON.stringify({saleId,source:"POS"})]);
     }
     await writeEvent(client, context, payload.cashierStaffId ?? null, saleId, totalMinor,hubtel);
-    return {saleId,status:hubtel?"AWAITING_PAYMENT":"COMPLETED",totalMinor,idempotentReplay:false};
+    return {saleId,status:hubtel?"AWAITING_PAYMENT":"COMPLETED",totalMinor,idempotentReplay:false,...(payload.barTabId?{barTabId:payload.barTabId}:{})};
 }
 
 function validateSale(context: SaleMutationContext, payload: SaleMutationPayload): void {

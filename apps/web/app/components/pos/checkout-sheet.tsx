@@ -16,6 +16,7 @@ import {projectSellableItems,indexInventory,mapCatalogItem,mapInventoryItem,type
 import type { CartLine } from "./cart-panel";
 import type { VoicePayment,VoiceCheckoutSuggestion } from "../../../lib/voice-transaction-draft";
 import {evaluateVoicePaymentSuggestion} from "../../../lib/voice-payment-review";
+import {saveTabCheckout,clearTabCheckout,confirmTabCheckout} from "../../../lib/pos-tab-recovery";
 import {verifyTabList,type Tab} from "../../../lib/bar-tab-model";
 import { CustomerPicker } from "./customer-picker";
 import { MoneyValue } from "../business/money-value";
@@ -358,12 +359,13 @@ export function CheckoutSheet({
     }
     setBusy(true);
     setError(null);
+    let savedTab=false;
     try {
       const queue = getOfflineQueue();
       const localError=cartStockError(lines,sellable);if(localError)throw Error(localError);
       const original=queue.sessions.load();
       const current=()=>{const active=queue.sessions.load();return !!original&&!!active&&active.businessId===businessId&&active.branchId===branchId&&active.clientId===original.clientId&&active.role===original.role&&active.staffId===original.staffId;};
-      if(!current())throw Error("Workspace changed. Review the original cart.");
+      if(!current()||!original)throw Error("Workspace changed. Review the original cart.");
       if(lines.some(l=>l.sellable.trackStock)){
        if(online){
         const query=new URLSearchParams({businessId,branchId});
@@ -421,6 +423,10 @@ export function CheckoutSheet({
           payload,
         });
       attemptedSaleRef.current={signature,mutation};
+      if(tabId){
+        if(!online||!current()||!original)throw Error("Tab checkout requires the active online workspace.");
+        saveTabCheckout(window.sessionStorage,original,mutation);savedTab=true;
+      }
 
       // A cash charge must survive a browser restart or a lost server reply.
       // Do not use this queue-first path for electronic or credit payments.
@@ -468,6 +474,12 @@ export function CheckoutSheet({
           throw new Error(await readApiErrorMessage(res, "Sale failed"));
         }
         const json = (await res.json()) as SyncResponse;
+        if(tabId){
+          const confirmed=confirmTabCheckout(json,mutation);
+          if(!current())throw Error("Workspace changed; recover the original tab sale.");
+          clearTabCheckout(window.sessionStorage,original,mutation);savedTab=false;
+          if(confirmed.status==="REJECTED")throw Error(confirmed.message);
+        }
         const mr = json.mutationResults[0];
         if (!mr) throw new Error("Server did not return a sale result.");
         if (mr.status === "REJECTED") {
@@ -575,6 +587,7 @@ export function CheckoutSheet({
         });
       }
     } catch (err) {
+      if(savedTab){onComplete();return;}
       setError(err instanceof Error ? err.message : "Sale could not be completed.");
     } finally {
       submittingRef.current=false;
@@ -685,26 +698,7 @@ export function CheckoutSheet({
                   <p style={{margin:0,fontSize:14,fontWeight:700}}>
                     Walk-in customer · exact cash received
                   </p>
-                  {barTabsEnabled&&!cashOnly?<section className="tos-section">
-                <label className="tos-field"><span className="tos-field__label">Open bar tab (optional)</span>
-                  <select className="tos-input" aria-label="Open bar tab" value={tabId} disabled={!online||busy||Boolean(tabError)||!tabList}
-                    onChange={e=>{
-                      const id=e.target.value;
-                      if(!id){setTabId("");return;}
-                      const tab=tabs.find(t=>t.tabId===id),next=customers.find(c=>c.id===tab?.customerId&&c.active);
-                      if(!tab||!next){setError("Tab customer unavailable; refresh customers.");return;}
-                      chooseTender("CUSTOMER_CREDIT");setTabId(id);setCustomer(next);setSelectedApprovals({});
-                    }}>
-                    <option value="">No tab</option>
-                    {tabId&&!selectedTab?<option value={tabId}>Selected tab unavailable</option>:null}
-                    {tabs.filter(t=>customers.some(c=>c.id===t.customerId&&c.active)).map(t=><option key={t.tabId} value={t.tabId}>{t.label} · {customers.find(c=>c.id===t.customerId)?.name}</option>)}
-                  </select>
-                </label>
-                {tabError?<p role="alert">{tabError}</p>:null}
-                {tabId?<p role="status">Full customer credit will be linked to this tab. No cash receipt is created.</p>:null}
-                {tabId&&!tabReady?<p role="alert">Selected tab cannot be verified. Reconnect and refresh before charging.</p>:null}
-              </section>:null}
-              {online&&quotePending?<p role="status" className="tos-callout">
+                  {online&&quotePending?<p role="status" className="tos-callout">
                     Verifying current prices and stock before recording…</p>:null}
                   {online&&quoteError?<p role="alert" className="tos-callout">
                     Cannot record this cash sale yet: {quoteError}</p>:null}
@@ -744,6 +738,25 @@ export function CheckoutSheet({
                   setSplitWithCredit(false);setVoiceSuggestion(null);
                   setVoiceAmountCopied(false);
                 }}/> : null}
+              {barTabsEnabled&&!cashOnly?<section className="tos-section">
+                <label className="tos-field"><span className="tos-field__label">Open bar tab (optional)</span>
+                  <select className="tos-input" aria-label="Open bar tab" value={tabId} disabled={!online||busy||Boolean(tabError)||!tabList}
+                    onChange={e=>{
+                      const id=e.target.value;
+                      if(!id){setTabId("");return;}
+                      const tab=tabs.find(t=>t.tabId===id),next=customers.find(c=>c.id===tab?.customerId&&c.active);
+                      if(!tab||!next){setError("Tab customer unavailable; refresh customers.");return;}
+                      chooseTender("CUSTOMER_CREDIT");setTabId(id);setCustomer(next);setSelectedApprovals({});
+                    }}>
+                    <option value="">No tab</option>
+                    {tabId&&!selectedTab?<option value={tabId}>Selected tab unavailable</option>:null}
+                    {tabs.filter(t=>customers.some(c=>c.id===t.customerId&&c.active)).map(t=><option key={t.tabId} value={t.tabId}>{t.label} · {customers.find(c=>c.id===t.customerId)?.name}</option>)}
+                  </select>
+                </label>
+                {tabError?<p role="alert">{tabError}</p>:null}
+                {tabId?<p role="status">Full customer credit will be linked to this tab. No cash receipt is created.</p>:null}
+                {tabId&&!tabReady?<p role="alert">Selected tab cannot be verified. Reconnect and refresh before charging.</p>:null}
+              </section>:null}
               {online&&quotePending?<p className="tos-callout" role="status">
                 Verifying current customer prices with the server…</p>:null}
               {online&&quoteError?<p className="tos-callout" role="alert">
