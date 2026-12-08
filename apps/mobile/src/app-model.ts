@@ -215,11 +215,11 @@ export class MobileAppModel {
         ? {tone:"pending",message:"Awaiting provider payment. Open the original payment from Sales if you need to resume.",pendingElectronicSale:electronic!}
         : result.outcome === "SYNCED"
         ? confirmed
-          ? {tone:"success",message:"Completed sale confirmed by the server.",completedSaleId:result.completedSaleId!,completedSaleTotalMinor:result.completedSaleTotalMinor!}
+          ? {tone:"success",message:tab?"Tab credit sale confirmed. No payment collected.":"Completed sale confirmed by the server.",completedSaleId:result.completedSaleId!,completedSaleTotalMinor:result.completedSaleTotalMinor!}
           : {tone:"review",message:"Server acknowledged the sale request, but completion and final amount are not verified. Check sales history before collecting again or recording a replacement."}
         : result.outcome === "PENDING"
           ? { tone: "pending", message: "Sale saved on this device · pending sync." }
-          : { tone: "review", message: `Sale saved · needs review${result.errorMessage ? `: ${result.errorMessage}` : "."}` };
+          : { tone: "review", message: `Sale saved · needs review${result.errorMessage ? `: ${result.errorMessage}` : "."}${tab?" Preserve the original receipt; contact your supervisor before another sale.":""}` };
       this.state = {
         ...this.state,
         bootstrap: ready,

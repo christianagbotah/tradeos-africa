@@ -87,11 +87,12 @@ export function PosScreen({
   },[paymentApi,paymentScope,snapshot.online,attendantOnly]);
   const providerReady=provider?.key===paymentScope&&provider.enabled;
   const [tabId,setTabId]=useState("");
+  const [tabSearch,setTabSearch]=useState(""),[tabLimit,setTabLimit]=useState(12);
   const [tabData,setTabData]=useState<{key:string;tabs:Tab[];hasMore:boolean}|null>(null);
   const [tabError,setTabError]=useState(false),[tabRetry,setTabRetry]=useState(0);
   const tabScope=snapshot.bootstrap?.status==="READY"?JSON.stringify([snapshot.bootstrap.user.id,snapshot.bootstrap.business.id,snapshot.bootstrap.branch.id,snapshot.bootstrap.membership.staffId,snapshot.bootstrap.membership.role,snapshot.bootstrap.business.currencyCode]):"";
   const tabAllowed=snapshot.bootstrap?.status==="READY"&&allowsNativeTab(snapshot.bootstrap.business.businessType,snapshot.bootstrap.membership.role,snapshot.online===true);
-  useEffect(()=>{setTabId("");},[tabScope]);
+  useEffect(()=>{setTabId("");setTabSearch("");setTabLimit(12);},[tabScope]);
   useEffect(()=>{if(snapshot.cart.length===0&&!snapshot.checkoutBusy)setTabId("");},[snapshot.cart.length,snapshot.checkoutBusy]);
   useEffect(()=>{
     let active=true;setTabData(null);setTabError(false);
@@ -106,6 +107,8 @@ export function PosScreen({
   },[tabApi,tabAllowed,tabScope,tabRetry,quickServe,snapshot.saleNotice]);
   const tabs=tabAllowed&&tabData?.key===tabScope?tabData.tabs:[];
   const selected=tabs.find(t=>t.tabId===tabId);
+  const matchingTabs=tabs.filter(t=>t.label.toLowerCase().includes(tabSearch.trim().toLowerCase())||t.customerId.toLowerCase().startsWith(tabSearch.trim().toLowerCase()));
+  const visibleTabs=matchingTabs.slice(0,tabLimit);
   const activeTab=selected?tabSelection(selected):undefined;
   const tabReady=!tabId||Boolean(activeTab&&tabAllowed&&!quickServe&&snapshot.paymentMethod==="CASH");
   const priceKey=tabReady?mobilePriceReviewKey(snapshot,activeTab):null;
@@ -361,9 +364,13 @@ export function PosScreen({
           <Text style={styles.sectionCopy}>Select an identified customer tab for full credit. No cash or electronic collection occurs.</Text>
           {tabError?<Banner tone="warning" title="Tabs unavailable" message="Refresh tab balances before checkout."/>:null}
           {tabId&&!tabReady?<Banner tone="warning" title="Selected tab unavailable" message="Refresh or explicitly choose a normal payment method. Do not repeat a pending sale."/>:null}
-          {tabs.map(t=><Pressable key={t.tabId} accessibilityRole="button" accessibilityState={{selected:tabId===t.tabId}} disabled={snapshot.checkoutBusy||snapshot.syncing} style={[styles.paymentChip,tabId===t.tabId&&styles.paymentChipActive]} onPress={()=>{onPayment("CASH");setTabId(t.tabId);}}>
+          {selected?<Text style={styles.sectionCopy}>Selected: {selected.label} · Customer {selected.customerId.slice(0,8)}</Text>:null}
+          {tabs.length>12?<Input accessibilityLabel="Search open bar tabs" placeholder="Search tab label or customer reference" value={tabSearch} onChangeText={value=>{setTabSearch(value);setTabLimit(12);}}/>:null}
+          {visibleTabs.map(t=><Pressable key={t.tabId} accessibilityRole="button" accessibilityState={{selected:tabId===t.tabId}} disabled={snapshot.checkoutBusy||snapshot.syncing} style={[styles.paymentChip,tabId===t.tabId&&styles.paymentChipActive]} onPress={()=>{onPayment("CASH");setTabId(t.tabId);}}>
             <Text style={[styles.paymentChipText,tabId===t.tabId&&styles.paymentChipTextActive]}>{t.label} · Customer {t.customerId.slice(0,8)}</Text><Text style={styles.sectionCopy}>Outstanding {formatMoney(t.openMinor,currencyCode)}</Text>
           </Pressable>)}
+          {matchingTabs.length>tabLimit?<Button variant="secondary" accessibilityLabel="Show more bar tabs" onPress={()=>setTabLimit(n=>n+12)}>Show more tabs</Button>:null}
+          {tabs.length>0&&matchingTabs.length===0?<Text style={styles.sectionCopy}>No matching tabs.</Text>:null}
           {tabData?.hasMore?<Text style={styles.sectionCopy}>Latest 100 tabs only. Use web tab management for older records.</Text>:null}
           {!tabs.length&&!tabError?<Text style={styles.sectionCopy}>{tabData?"No open tabs in this branch.":"Loading open tabs…"}</Text>:null}
           <Button variant="secondary" accessibilityLabel="Refresh open bar tabs" disabled={!tabAllowed||snapshot.checkoutBusy||snapshot.syncing} onPress={()=>setTabRetry(n=>n+1)}>Refresh tabs</Button>

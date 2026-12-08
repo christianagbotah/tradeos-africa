@@ -161,7 +161,17 @@ function tabSale(m:QueuedMutation){return m.mutationType==="SALE_CREATE"&&!!m.pa
 function verifiedTabSale(m:QueuedMutation,result:unknown):boolean{
  if(!tabSale(m)||!result||typeof result!=="object"||Array.isArray(result))return false;
  const r=result as Record<string,unknown>,p=m.payload as Record<string,unknown>;
- return p.paymentMethod==="CUSTOMER_CREDIT"&&typeof p.barTabId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.barTabId)&&r.barTabId===p.barTabId&&r.status==="COMPLETED"&&typeof r.saleId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(r.saleId)&&typeof r.totalMinor==="number"&&Number.isSafeInteger(r.totalMinor)&&r.totalMinor>0;
+ if(p.paymentMethod!=="CUSTOMER_CREDIT"||typeof p.barTabId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.barTabId)||r.barTabId!==p.barTabId||r.status!=="COMPLETED"||typeof r.saleId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(r.saleId)||typeof r.totalMinor!=="number"||!Number.isSafeInteger(r.totalMinor)||r.totalMinor<=0||!Array.isArray(p.lines)||!p.lines.length)return false;
+ // Native tab checkout always supplies the reviewed customer price on each
+ // line. This matches the current zero-tax canonical sale/quote calculation.
+ let expected=0;
+ for(const line of p.lines){
+  if(!line||typeof line!=="object"||typeof line.quantity!=="number"||!Number.isFinite(line.quantity)||line.quantity<=0||typeof line.expectedUnitPriceMinor!=="number"||!Number.isSafeInteger(line.expectedUnitPriceMinor)||line.expectedUnitPriceMinor<0)return false;
+  const amount=Math.round(line.quantity*line.expectedUnitPriceMinor);
+  if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(expected+amount))return false;
+  expected+=amount;
+ }
+ return expected===r.totalMinor;
 }
 export class OfflineMutationQueue {
   // Bounded process-local evidence, recorded only after the APPLIED result
@@ -220,7 +230,7 @@ export class OfflineMutationQueue {
       const index = snapshot.failed.findIndex((entry) => entry.mutation.clientMutationId === clientMutationId);
       if (index < 0) return false;
 
-      if(requiresReconciliationBeforeRetry(snapshot.failed[index]!.result))return false;
+      if(requiresReconciliationBeforeRetry(snapshot.failed[index]!.result)||tabSale(snapshot.failed[index]!.mutation))return false;
       // A faulty ID generator must not replace a rejected economic record
       // with an identity already owned by another queued or applied mutation.
       const id=this.runtime.createMutationId();
