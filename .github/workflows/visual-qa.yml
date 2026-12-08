@@ -21,6 +21,7 @@ on:
       - feat/bar-tabs-20261207
       - feat/returnable-container-custody-20261207
       - feat/customer-stock-reservations-20261207
+      - feat/salon-commission-settlements-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1208,6 +1209,49 @@ jobs:
               await assertCleanBody(page,"salon-commission-paid-"+width);
               await page.screenshot({path:EVIDENCE+"/salon-commission-paid-"+width+".png",fullPage:true});screenshotCount++;
               console.log("Independent commission approval and canonical cash payout verified at "+width);
+              // A separate tip held for the worker must not change sales or expense.
+              const finance=async()=>page.evaluate(async()=>{
+                const s=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const q=new URLSearchParams({businessId:s.businessId,branchId:s.branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+                const r=await fetch("/v1/reports/financial-summary?"+q,{headers:{Authorization:"Bearer "+s.accessToken},cache:"no-store"});
+                if(!r.ok)throw Error("Tip report status "+r.status);
+                const d=await r.json();return {revenue:d.flow.netRevenueMinor,expense:d.flow.expenseMinor,liability:d.position.staffTipLiabilityMinor,cash:d.position.cashBalanceMinor};
+              });
+              const beforeTip=await finance();
+              await page.getByRole("link",{name:"Staff tips",exact:true}).click();
+              await page.getByRole("heading",{name:"Staff tips",exact:true}).waitFor();
+              await page.getByLabel("Tip appointment",{exact:true}).selectOption(bookingValue);
+              await page.getByLabel("Tip cash account",{exact:true}).selectOption({index:1});
+              await page.getByLabel("Tip amount",{exact:true}).fill("15.00");
+              await page.getByLabel("Tip receipt note",{exact:true}).fill("Synthetic separate cash tip");
+              const receiveTip=page.getByRole("button",{name:"Record cash tip",exact:true});
+              if(await receiveTip.isEnabled())throw Error("Tip receipt permitted without physical confirmation");
+              await page.getByLabel("I confirm this separate cash tip was received for the worker, not included in a sale.",{exact:true}).check();
+              const tipPost=page.waitForResponse(r=>r.url().includes("/v1/salon/tips?")&&r.request().method()==="POST");
+              await receiveTip.click();
+              const tipResponse=await tipPost,tip=(await tipResponse.json()).receipt;
+              if(tipResponse.status()!==201||tip?.amountMinor!==1500||tip.payoutId!==null)throw Error("Tip receipt did not post");
+              await page.getByText("Cash tip received for worker.",{exact:true}).waitFor();
+              await page.getByText("Owed to worker: GHS 15.00",{exact:true}).waitFor();
+              const heldTip=await finance();
+              if(heldTip.revenue!==beforeTip.revenue||heldTip.expense!==beforeTip.expense||heldTip.liability!==1500||heldTip.cash!==beforeTip.cash+1500)throw Error("Staff tip custody report did not reconcile");
+              await page.getByRole("button",{name:"Review tip",exact:true}).click();
+              await page.getByLabel("Tip payout note",{exact:true}).fill("Synthetic cash handover");
+              await page.getByLabel("I confirm the full tip was physically handed to the worker.",{exact:true}).check();
+              if(await page.getByRole("button",{name:"Record tip payout",exact:true}).isEnabled())throw Error("Worker self-payout allowed");
+              const paidTip=await page.evaluate(async({account,receiptId})=>{
+                const scope="?businessId="+account.businessId+"&branchId="+account.branchId;
+                const r=await fetch("/v1/salon/tips/"+receiptId+"/pay"+scope,{method:"POST",headers:{Authorization:"Bearer "+account.accessToken,"Content-Type":"application/json"},body:JSON.stringify({commandId:crypto.randomUUID(),expectedAmountMinor:1500,note:"Synthetic independent cash handover",physicalConfirmed:true})});
+                const d=await r.json();return {status:r.status,paid:Boolean(d.receipt?.payoutId)};
+              },{account:reviewAccount,receiptId:tip.receiptId});
+              if(paidTip.status!==201||!paidTip.paid)throw Error("Independent tip payout failed "+JSON.stringify(paidTip));
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Owed to worker: GHS 0.00",{exact:true}).waitFor();
+              const afterTip=await finance();
+              if(afterTip.revenue!==beforeTip.revenue||afterTip.expense!==beforeTip.expense||afterTip.liability!==0||afterTip.cash!==beforeTip.cash)throw Error("Tip payout duplicated business income or expense");
+              await assertCleanBody(page,"salon-tip-custody-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-tip-custody-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Staff cash tip liability, independent payout and financial reconciliation verified at "+width);
               // Same synthetic business, independent customer advance; never invoke a provider.
               const customerSeed=await page.evaluate(async()=>{
                 const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));

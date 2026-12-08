@@ -452,6 +452,7 @@ export function FinancialReports() {
                       tone={position.receivablesMinor > 0 ? "warning" : "default"}
                     />
                     {typeof position.customerAdvanceLiabilityMinor==="number" && Number.isSafeInteger(position.customerAdvanceLiabilityMinor) && position.customerAdvanceLiabilityMinor>=0 ? <PositionCard label="Customer advances" icon={<IconWallet className="tos-position-card__icon" />} minor={position.customerAdvanceLiabilityMinor} currencyCode={currencyCode} hint="Unallocated customer liability" tone={position.customerAdvanceLiabilityMinor>0?"warning":"default"} /> : <p>Customer advance liability unavailable in this report.</p>}
+                    {typeof position.staffTipLiabilityMinor==="number" && Number.isSafeInteger(position.staffTipLiabilityMinor) && position.staffTipLiabilityMinor>0 ? <PositionCard label="Staff tips owed" icon={<IconWallet className="tos-position-card__icon" />} minor={position.staffTipLiabilityMinor} currencyCode={currencyCode} hint="Cash held for staff" tone="warning" /> : null}
                     <PositionCard
                       label="Payables"
                       icon={<IconCreditCard className="tos-position-card__icon" />}
