@@ -894,7 +894,7 @@ jobs:
               await page.getByLabel("Public shop name",{exact:true}).fill(shopName);
               await page.getByLabel("Community",{exact:true}).fill("Synthetic Christmas community");
               await page.getByLabel("Public description",{exact:true}).fill("Fictional merchandise for isolated QA");
-              await page.getByLabel("Category",{exact:true}).selectOption("GROCERIES");
+              await page.locator("form").filter({has:page.getByRole("button",{name:"Submit for review",exact:true})}).locator("select").selectOption("GROCERIES");
               await page.getByRole("checkbox",{name:new RegExp(itemName+" · piece")}).check();
               await page.getByRole("checkbox",{name:/I approve publication/}).check();
               const submittedShop=page.waitForResponse(r=>r.url().includes("/v1/marketplace/merchant/storefront?")&&r.request().method()==="PUT");
@@ -919,8 +919,9 @@ jobs:
                 await shopper.locator("form").filter({has:shopper.getByLabel("Business or product")}).locator('button[type="submit"]').click();
                 const card=shopper.getByRole("article").filter({hasText:shopName});
                 await card.getByRole("button",{name:"View storefront",exact:true}).click();
-                await shopper.getByText(itemName,{exact:true}).waitFor();
-                await shopper.getByText("₵10.00",{exact:true}).waitFor();
+                const detail=shopper.getByRole("region",{name:"Storefront",exact:true});
+                await detail.getByText(itemName,{exact:true}).waitFor();
+                await detail.getByText("₵10.00",{exact:true}).waitFor();
                 await assertCleanBody(shopper,"christmas-storefront-"+width);
                 if(await shopper.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Public shop horizontal overflow");
                 await shopper.screenshot({path:EVIDENCE+"/christmas-storefront-"+width+".png",fullPage:true});screenshotCount++;
