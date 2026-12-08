@@ -1,0 +1,33 @@
+name: Christmas database principal fence rehearsal
+on:
+  pull_request:
+    paths:
+      - 'test/test_christmas_database_fence.py'
+      - '.github/workflows/christmas-database-fence.yml'
+permissions:
+  contents: read
+jobs:
+  database-fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: tradeos_ci
+          POSTGRES_USER: tradeos
+          POSTGRES_PASSWORD: tradeos
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U tradeos -d tradeos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_ci
+      QA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B test/test_christmas_database_fence.py
