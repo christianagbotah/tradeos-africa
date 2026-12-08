@@ -235,3 +235,10 @@ export function visibleQuickServeGroups(items: readonly MobileSellableItem[], re
   const groups=groupMobileQuickServeItems(items);
   return {groups:groups.slice(0,limit),totalGroups:groups.length,hasMore:groups.length>limit};
 }
+
+/** Only an online, freshly verified, identified tab reaches this builder. */
+export function buildNativeTabSaleMutation(input:MobileSaleMutationInput,selection:import("./native-bar-tab-model").NativeTabSelection):QueuedMutation{
+ if(input.paymentMethod!=="CASH"||input.businessId!==selection.businessId||input.branchId!==selection.branchId||input.currencyCode!==selection.currencyCode||![/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selection.tabId),/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selection.customerId)].every(Boolean)||displayCartTotalMinor(input.cart)<=0)throw Error("Invalid tab credit checkout.");
+ const sale=buildSaleMutation(input);
+ return {...sale,payload:{...sale.payload,paymentMethod:"CUSTOMER_CREDIT",customerId:selection.customerId,barTabId:selection.tabId}};
+}

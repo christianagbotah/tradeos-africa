@@ -7,6 +7,7 @@ import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from "react-nati
 import { AndroidUpdatePanel } from "./src/components/AndroidUpdatePanel";
 import { WorkspaceHeader } from "./src/components/WorkspaceHeader";
 import { MobileApiClient,type MobileOwnCashShiftStatus } from "./src/api-client";
+import type {NativeTabSelection} from "./src/native-bar-tab-model";
 import { MobileAppModel, type MobileAppSnapshot , canSubmitMobileSale} from "./src/app-model";
 import { ActionDialog } from "./src/components/ActionDialog";
 import { saleActionFeedback, signOutFeedback, type MobileActionFeedback } from "./src/action-feedback";
@@ -127,11 +128,11 @@ function MobileWorkspace() {
     if(next.error)setFeedback({tone:"danger",title:"Sync needs attention",message:next.error});
     else if(next.phase==="READY"&&next.online===true)void refreshCommerce();
   };
-  const checkout = async (quickServe:boolean,reviewKey:string|null,quote:unknown) => {
-    if(checkoutLock.current||!canSubmitMobileSale(model.snapshot)||!mobileCheckoutQuoteReady(model.snapshot,reviewKey,quote))return;
+  const checkout = async (quickServe:boolean,reviewKey:string|null,quote:unknown,tab?:NativeTabSelection) => {
+    if(checkoutLock.current||!canSubmitMobileSale(model.snapshot)||(quickServe&&tab)||!mobileCheckoutQuoteReady(model.snapshot,reviewKey,quote,tab))return;
     checkoutLock.current=true;
     try{
-      const operation=model.checkout();setSnapshot(model.snapshot);
+      const operation=model.checkout(tab);setSnapshot(model.snapshot);
       const next=await operation;setSnapshot(next);
       if(next.phase==="READY"){
         const electronic=next.saleNotice?.pendingElectronicSale,ready=next.bootstrap;
@@ -299,7 +300,8 @@ function MobileWorkspace() {
                   receiptApi={api}
                   pricingApi={api}
                   paymentApi={api}
-                  onApplyPriceReview={(key,quote)=>setSnapshot(model.applyPosPriceReview(key,quote))}
+                  tabApi={api}
+                  onApplyPriceReview={(key,quote,tab)=>setSnapshot(model.applyPosPriceReview(key,quote,tab))}
                   snapshot={snapshot}
                   search={search}
                   onSearch={setSearch}
@@ -308,7 +310,7 @@ function MobileWorkspace() {
                   onQuantity={changeQuantity}
                   onRemove={removeCart}
                   onPayment={selectPayment}
-                  onCheckout={(quickServe,reviewKey,quote) => { void checkout(quickServe,reviewKey,quote); }}
+                  onCheckout={(quickServe,reviewKey,quote,tab) => { void checkout(quickServe,reviewKey,quote,tab); }}
                   getOwnCashShift={getOwnCashShift}
                   onOwnCashShift={ownCashShift}
                 />

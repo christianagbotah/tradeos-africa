@@ -157,6 +157,12 @@ function verifiedElectronicSale(m:QueuedMutation,result:unknown):{saleId:string;
  if(total!==r.totalMinor)return undefined;
  return {saleId:r.saleId,totalMinor:r.totalMinor,status:r.status};
 }
+function tabSale(m:QueuedMutation){return m.mutationType==="SALE_CREATE"&&!!m.payload&&typeof m.payload==="object"&&Object.hasOwn(m.payload,"barTabId");}
+function verifiedTabSale(m:QueuedMutation,result:unknown):boolean{
+ if(!tabSale(m)||!result||typeof result!=="object"||Array.isArray(result))return false;
+ const r=result as Record<string,unknown>,p=m.payload as Record<string,unknown>;
+ return p.paymentMethod==="CUSTOMER_CREDIT"&&typeof p.barTabId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.barTabId)&&r.barTabId===p.barTabId&&r.status==="COMPLETED"&&typeof r.saleId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(r.saleId)&&typeof r.totalMinor==="number"&&Number.isSafeInteger(r.totalMinor)&&r.totalMinor>0;
+}
 export class OfflineMutationQueue {
   // Bounded process-local evidence, recorded only after the APPLIED result
   // and durable queue write. Absence from pending is not proof of posting.
@@ -293,7 +299,7 @@ export class OfflineMutationQueue {
           nextPending.push(mutation);
           received += 1;
         } else if (result.status === "APPLIED") {
-          if((mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!verifiedCustomerPayment(mutation,result.result))||(electronicSale(mutation)&&!verifiedElectronicSale(mutation,result.result))){
+          if((mutation.mutationType==="CUSTOMER_PAYMENT_CREATE"&&!verifiedCustomerPayment(mutation,result.result))||(electronicSale(mutation)&&!verifiedElectronicSale(mutation,result.result))||(tabSale(mutation)&&!verifiedTabSale(mutation,result.result))){
             // The original ID must survive missing or inconsistent evidence.
             // Retrying this same ID is safe; issuing a replacement is not.
             nextPending.push(mutation);received+=1;continue;

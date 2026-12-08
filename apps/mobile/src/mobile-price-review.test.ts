@@ -29,3 +29,14 @@ it("rejects stale cart and missing or changed quote at the checkout callback",()
  expect(mobileCheckoutQuoteReady({...current,online:false},null,undefined)).toBe(true);
  expect(mobileCheckoutQuoteReady({...current,online:false},mobilePriceReviewKey(current),quote)).toBe(false);
 });
+
+it("binds native tab quote to identified customer and exact selection",()=>{
+ const customerId="11111111-1111-4111-8111-111111111111",tab={tabId:"22222222-2222-4222-8222-222222222222",customerId,businessId:"business",branchId:"branch",currencyCode:"GHS",label:"Table 7"};
+ const snapshot={phase:"READY",online:true,cart:[{...line,priceMinor:801}],bootstrap:{status:"READY",user:{id:"user"},business:{id:"business"},branch:{id:"branch"},membership:{role:"OWNER",staffId:"staff"}}} as unknown as import("./app-model").MobileAppSnapshot;
+ const current={...quote,customerId},key=mobilePriceReviewKey(snapshot,tab);
+ expect(verifyMobileQuote(current,snapshot.cart,"branch",customerId)?.changed).toBe(false);
+ expect(mobileCheckoutQuoteReady(snapshot,key,current,tab)).toBe(true);
+ expect(mobileCheckoutQuoteReady(snapshot,key,current)).toBe(false);
+ expect(mobileCheckoutQuoteReady(snapshot,key,quote,tab)).toBe(false);
+ expect(mobileCheckoutQuoteReady({...snapshot,online:false},null,current,tab)).toBe(false);
+});

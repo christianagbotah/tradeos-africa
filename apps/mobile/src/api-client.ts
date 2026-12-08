@@ -380,8 +380,12 @@ export class MobileApiClient {
     if(raw.result?.saleId!==saleId||!["PAID","UNPAID","REFUND_REVIEW"].includes(raw.result.state))throw Error("Provider verification could not be confirmed.");
     return raw.result.state;
   }
-  getPosPriceQuote(userId:string,businessId:string,branchId:string,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>):Promise<unknown>{
-    return this.customerScopedJson(userId,"/v1/pricing/quote",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify({businessId,branchId,customerId:null,lines})});
+  getPosPriceQuote(userId:string,businessId:string,branchId:string,lines:ReadonlyArray<{itemId:string;unitCode:string;quantity:number}>,customerId:string|null=null):Promise<unknown>{
+    return this.customerScopedJson(userId,"/v1/pricing/quote",{method:"POST",cache:"no-store",redirect:"error",body:JSON.stringify({businessId,branchId,customerId,lines})});
+  }
+
+  getPosBarTabs(userId:string,businessId:string,branchId:string):Promise<unknown>{
+    return this.customerScopedJson(userId,"/v1/bar/tabs?"+new URLSearchParams({businessId,branchId}),{method:"GET",cache:"no-store",redirect:"error"});
   }
 
   getCatalog(businessId: string): Promise<MobileCatalogResponse> {

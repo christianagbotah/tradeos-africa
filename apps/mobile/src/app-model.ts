@@ -1,3 +1,4 @@
+import {allowsNativeTab,type NativeTabSelection} from "./native-bar-tab-model";
 import {mobilePriceReviewKey,verifyMobileQuote} from "./mobile-price-review";
 import type { QueueState } from "@tradeos/client-core/sync-runtime";
 import { MobileApiError, SessionExpiredError } from "./api-client";
@@ -185,25 +186,26 @@ export class MobileAppModel {
     return this.snapshot;
   }
 
-  applyPosPriceReview(key:string,quote:unknown):MobileAppSnapshot{
-    if(this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.bootstrap?.status!=="READY"||mobilePriceReviewKey(this.state)!==key)return this.snapshot;
-    const reviewed=verifyMobileQuote(quote,this.state.cart,this.state.bootstrap.branch.id);
+  applyPosPriceReview(key:string,quote:unknown,tab?:NativeTabSelection):MobileAppSnapshot{
+    if(this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.bootstrap?.status!=="READY"||mobilePriceReviewKey(this.state,tab)!==key)return this.snapshot;
+    const reviewed=verifyMobileQuote(quote,this.state.cart,this.state.bootstrap.branch.id,tab?.customerId??null);
     if(!reviewed||!reviewed.changed)return this.snapshot;
     this.state={...this.state,cart:reviewed.cart,saleNotice:null,error:null};
     return this.snapshot;
   }
 
-  async checkout(): Promise<MobileAppSnapshot> {
+  async checkout(tab?:NativeTabSelection): Promise<MobileAppSnapshot> {
     if (this.transitionBusy || !canSubmitMobileSale(this.state) || this.state.bootstrap?.status !== "READY") {
       return this.snapshot;
     }
     const currentReady = this.state.bootstrap;
+    if(tab&&(!allowsNativeTab(currentReady.business.businessType,currentReady.membership.role,this.state.online===true)||this.state.paymentMethod!=="CASH"||tab.businessId!==currentReady.business.id||tab.branchId!==currentReady.branch.id||tab.currencyCode!==currentReady.business.currencyCode))return this.snapshot;
     const generation=this.sessionGeneration;
     const cart = this.state.cart;
     const paymentMethod = this.state.paymentMethod;
     this.state = { ...this.state, checkoutBusy: true, error: null, saleNotice: null };
     try {
-      const result = await this.runtime.createSale(cart, paymentMethod, this.state.online === true);
+      const result = await this.runtime.createSale(cart, paymentMethod, this.state.online === true,tab);
       if(!this.sameScope(currentReady,generation))return this.snapshot;
       const ready: MobileReadyState = { ...this.state.bootstrap as MobileReadyState, queue: result.queue };
       const confirmed=result.outcome==="SYNCED"&&typeof result.completedSaleId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.completedSaleId)&&typeof result.completedSaleTotalMinor==="number"&&Number.isSafeInteger(result.completedSaleTotalMinor)&&result.completedSaleTotalMinor>=0;
