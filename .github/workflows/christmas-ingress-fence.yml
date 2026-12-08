@@ -1,0 +1,23 @@
+name: Christmas ingress maintenance fence rehearsal
+on:
+  pull_request:
+    paths:
+      - 'ops/lightworld-vps/nginx/tradeos-maintenance-fence.server.conf'
+      - 'test/test_tradeos_ingress_fence.py'
+      - '.github/workflows/christmas-ingress-fence.yml'
+permissions:
+  contents: read
+jobs:
+  ingress-fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install isolated Nginx test binary
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx
+      - name: Rehearse fail-closed ingress on loopback
+        run: python3 -B test/test_tradeos_ingress_fence.py
