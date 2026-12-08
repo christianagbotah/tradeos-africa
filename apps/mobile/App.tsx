@@ -18,7 +18,7 @@ import {BusinessAutomationCard} from "./src/screens/BusinessAutomationCard";
 import {SyncReviewCard} from "./src/screens/SyncReviewCard";
 import {BusinessTasksCard} from "./src/screens/BusinessTasksCard";
 import {BusinessBriefingCard} from "./src/screens/BusinessBriefingCard";
-import {briefingActorKey,resolveBriefingNavigation} from "./src/business-briefing";
+import {briefingActorKey,briefingScopeKey,resolveBriefingNavigation} from "./src/business-briefing";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { NearMeScreen } from "./src/screens/NearMeScreen";
@@ -283,7 +283,7 @@ function MobileWorkspace() {
             <View style={styles.flex}>
               {activeScreen === "dashboard" ? (
                 <DashboardScreen
-                  briefing={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessBriefingCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.staffId,ready.membership.role,ready.business.currencyCode,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} currencyCode={ready.business.currencyCode} online={snapshot.online===true} role={ready.membership.role} navigationBusy={snapshot.checkoutBusy||snapshot.syncing||checkoutLock.current} onOpenAction={href=>{if(checkoutLock.current)return;const destination=resolveBriefingNavigation(model.snapshot,briefingActorKey(snapshot),href);if(destination)setScreen(destination);}}/>:null}
+                  briefing={ready&&briefingScopeKey(snapshot)?<BusinessBriefingCard key={JSON.stringify([briefingScopeKey(snapshot),snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} currencyCode={ready.business.currencyCode} online={snapshot.online===true} role={ready.membership.role} navigationBusy={snapshot.checkoutBusy||snapshot.syncing||checkoutLock.current} onOpenAction={href=>{if(checkoutLock.current)return;const destination=resolveBriefingNavigation(model.snapshot,briefingActorKey(snapshot),href);if(destination)setScreen(destination);}}/>:null}
                   tasks={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<BusinessTasksCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
                   syncReview={ready&&["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)?<SyncReviewCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
                   automation={ready&&ready.membership.role==="OWNER"?<BusinessAutomationCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}

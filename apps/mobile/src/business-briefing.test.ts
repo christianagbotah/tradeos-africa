@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {validBriefing,formatBriefingEvidence,briefingDestination,briefingActorKey,resolveBriefingNavigation} from "./business-briefing";
+import {validBriefing,formatBriefingEvidence,briefingDestination,briefingActorKey,briefingScopeKey,resolveBriefingNavigation} from "./business-briefing";
 import type {MobileAppSnapshot} from "./app-model";
 const fixture={businessId:"business",branchId:"branch",currencyCode:"GHS",range:"today",engine:"DETERMINISTIC_HEALTH_V1",generatedAt:"2026-11-30T10:00:01.000Z",period:{timezone:"Africa/Accra",from:"2026-11-30T00:00:00.000Z",to:"2026-11-30T10:00:00.000Z"},dataQuality:"LIMITED",dataQualityMessage:"Early indications",health:{headline:"Recorded activity",confidence:"LOW",status:"WATCH",score:45},metrics:{netRevenueMinor:2000,grossProfitMinor:800,expenseMinor:900,operatingProfitMinor:-100,cashBalanceMinor:1000,receivablesMinor:0,netCashMovementMinor:100,payablesMinor:500,salesCount:2,returnCount:0},actions:[],signals:[],inventorySnapshotAt:"2026-11-30T10:00:00.000Z",inventorySnapshotAligned:true};
 const valid=(v:unknown)=>validBriefing(v,"business","branch","GHS","today");
@@ -46,8 +46,10 @@ describe("Native briefing action navigation",()=>{
   const key=briefingActorKey(state);
   expect(resolveBriefingNavigation(state,key,"/customers")).toBe("customers");
   expect(resolveBriefingNavigation(state,null,"/customers")).toBeNull();
+  expect(briefingScopeKey({...state,online:false})).toBe(briefingScopeKey(state));
+  expect(briefingActorKey({...state,online:false})).toBeNull();
   for(const patch of [{online:false},{checkoutBusy:true},{syncing:true},{phase:"BOOTING" as const},{bootstrap:null}])expect(resolveBriefingNavigation({...state,...patch},key,"/customers")).toBeNull();
   const b=state.bootstrap;if(b?.status!=="READY")throw Error("fixture");
-  for(const bootstrap of [{...b,user:{...b.user,id:"other"}},{...b,branch:{...b.branch,id:"other"}},{...b,membership:{...b.membership,staffId:"other"}},{...b,membership:{...b.membership,role:"MANAGER" as const}},{...b,business:{...b.business,currencyCode:"USD"}}])expect(resolveBriefingNavigation({...state,bootstrap},key,"/customers")).toBeNull();
+  for(const bootstrap of [{...b,user:{...b.user,id:"other"}},{...b,branch:{...b.branch,id:"other"}},{...b,membership:{...b.membership,id:"replacement"}},{...b,membership:{...b.membership,businessId:"other"}},{...b,branch:{...b.branch,active:false}},{...b,membership:{...b.membership,staffId:"other"}},{...b,membership:{...b.membership,role:"MANAGER" as const}},{...b,business:{...b.business,currencyCode:"USD"}}])expect(resolveBriefingNavigation({...state,bootstrap},key,"/customers")).toBeNull();
  });
 });

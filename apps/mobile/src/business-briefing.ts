@@ -25,10 +25,18 @@ export function briefingDestination(href:unknown,role:string):{screen:BriefingDe
   default:return null;
  }
 }
-export function briefingActorKey(state:MobileAppSnapshot):string|null{
+/** Scope identity includes the membership record, not just its role or staff id.
+ * Offline users may see the unavailable briefing message, but cannot navigate.
+ */
+export function briefingScopeKey(state:MobileAppSnapshot):string|null{
  const b=state.bootstrap;
- if(state.phase!=="READY"||b?.status!=="READY"||state.online!==true||!briefingRoles.has(b.membership.role))return null;
- return JSON.stringify([b.user.id,b.business.id,b.branch.id,b.membership.staffId,b.membership.role,b.business.currencyCode]);
+ if(state.phase!=="READY"||b?.status!=="READY"||!briefingRoles.has(b.membership.role)||
+    b.membership.businessId!==b.business.id||b.membership.businessStatus!=="ACTIVE"||
+    b.business.status!=="ACTIVE"||b.branch.active!==true)return null;
+ return JSON.stringify([b.user.id,b.business.id,b.branch.id,b.membership.id,b.membership.staffId,b.membership.role,b.business.currencyCode]);
+}
+export function briefingActorKey(state:MobileAppSnapshot):string|null{
+ return state.online===true?briefingScopeKey(state):null;
 }
 /** The current live model is checked again when an old button callback fires.
  * This selects a screen only; no transaction is created by a recommendation.
