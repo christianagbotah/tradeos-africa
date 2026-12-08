@@ -365,7 +365,7 @@ export function PosScreen({
           {tabError?<Banner tone="warning" title="Tabs unavailable" message="Refresh tab balances before checkout."/>:null}
           {tabId&&!tabReady?<Banner tone="warning" title="Selected tab unavailable" message="Refresh or explicitly choose a normal payment method. Do not repeat a pending sale."/>:null}
           {selected?<Text style={styles.sectionCopy}>Selected: {selected.label} · Customer {selected.customerId.slice(0,8)}</Text>:null}
-          {tabs.length>12?<Input accessibilityLabel="Search open bar tabs" placeholder="Search tab label or customer reference" value={tabSearch} onChangeText={value=>{setTabSearch(value);setTabLimit(12);}}/>:null}
+          {tabs.length>12?<Input label="Find a tab" accessibilityLabel="Search open bar tabs" placeholder="Search tab label or customer reference" value={tabSearch} onChangeText={value=>{setTabSearch(value);setTabLimit(12);}}/>:null}
           {visibleTabs.map(t=><Pressable key={t.tabId} accessibilityRole="button" accessibilityState={{selected:tabId===t.tabId}} disabled={snapshot.checkoutBusy||snapshot.syncing} style={[styles.paymentChip,tabId===t.tabId&&styles.paymentChipActive]} onPress={()=>{onPayment("CASH");setTabId(t.tabId);}}>
             <Text style={[styles.paymentChipText,tabId===t.tabId&&styles.paymentChipTextActive]}>{t.label} · Customer {t.customerId.slice(0,8)}</Text><Text style={styles.sectionCopy}>Outstanding {formatMoney(t.openMinor,currencyCode)}</Text>
           </Pressable>)}
