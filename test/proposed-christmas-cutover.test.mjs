@@ -50,3 +50,13 @@ test('failure releasing fence after commit never restores previous runtime or hi
  const f=fixture();f.ops.releaseFence=async()=>{throw Error('fence error')};
  await assert.rejects(()=>controlledChristmasCutover(f.ops,id));assert.ok(f.calls.includes('commit'));assert.ok(!f.calls.includes('restore'));assert.equal(f.journal.at(-1),'RECOVERY_REQUIRED');
 });
+
+test('reconciliation failure on an already-expanded schema also holds writes for review',async()=>{
+ const f=fixture({preflight:{appliedMigrations:96,migrationAction:'NONE'},backup:{migrationRows:96},recheck:{appliedMigrations:96,migrationAction:'NONE'},reconcileInternalEvents:{financialRowsUnchanged:false}});
+ await assert.rejects(()=>controlledChristmasCutover(f.ops,id));
+ assert.ok(!f.calls.includes('migrate'));assert.ok(f.calls.includes('restore'));assert.ok(!f.calls.includes('releaseFence'));assert.equal(f.journal.at(-1),'RECOVERY_REQUIRED');
+});
+test('ambiguous metadata commit failure holds the fence without attempting a second activation',async()=>{
+ const f=fixture();f.ops.commit=async()=>{throw Error('commit outcome uncertain')};
+ await assert.rejects(()=>controlledChristmasCutover(f.ops,id));assert.ok(!f.calls.includes('releaseFence'));assert.ok(!f.calls.includes('restore'));assert.equal(f.journal.at(-1),'RECOVERY_REQUIRED');
+});

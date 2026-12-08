@@ -13,7 +13,7 @@ function finance(report){return report?.externalFinanceClear===true&&report.inva
 function schema(report,id){return exact(report,id)&&report?.exactInventoryVerified===true&&report.appliedMigrations===96&&report.migrationAction==='NONE'&&report.compatible===true;}
 export async function controlledChristmasCutover(ops,id){
  requireClear(id&&hex40.test(id.sha)&&hex40.test(id.tree)&&hex40.test(id.previousSha)&&id.sha!==id.previousSha&&id.explicitApproval===true&&operations.every(k=>typeof ops?.[k]==='function'),'Missing exact release identity, approval or adapter');
- const state={sha:id.sha,tree:id.tree,previousSha:id.previousSha,phase:'PREFLIGHT',migrationStarted:false,fenceMayBeHeld:false,committed:false};
+ const state={sha:id.sha,tree:id.tree,previousSha:id.previousSha,phase:'PREFLIGHT',migrationStarted:false,reconciliationStarted:false,fenceMayBeHeld:false,commitStarted:false,committed:false};
  const advance=async phase=>{state.phase=phase;await ops.journal({...state});};
  const checkFence=async()=>requireClear((await ops.verifyFence(id))?.merchantWritesBlocked===true,'Merchant-write fence not verified');
  try{
@@ -35,7 +35,7 @@ export async function controlledChristmasCutover(ops,id){
   }
   await advance('VERIFY_SCHEMA');await checkFence();
   requireClear(schema(await ops.verifySchema(id),id),'Final ledger does not match exact approved inventory');
-  await advance('RECONCILE_INTERNAL_EVENTS');await checkFence();
+  await advance('RECONCILE_INTERNAL_EVENTS');await checkFence();state.reconciliationStarted=true;
   // Adapter must use canonical internal consumer. Its receipt proof must bind
   // exact event identities, not a count or manual publication timestamp.
   const receipt=await ops.reconcileInternalEvents(id,current.unpublishedEvents);
@@ -45,13 +45,13 @@ export async function controlledChristmasCutover(ops,id){
   await advance('HEALTH');await checkFence();
   const health=await ops.health(id);
   requireClear(exact(health,id)&&health.api===true&&health.web===true&&health.admin===true&&health.publicRoute===true&&health.sourceIdentity===true&&health.unpublishedEvents===0&&health.externalFinanceClear===true,'New runtime health or reconciliation failed');
-  await advance('COMMIT');await ops.commit(id);state.committed=true;
+  await advance('COMMIT');await checkFence();state.commitStarted=true;await ops.commit(id);state.committed=true;
   // If releasing the fence fails after committing, retain the new runtime
   // and report operator recovery. Do not restore historical DB records.
   await advance('RELEASE_FENCE');await ops.releaseFence(id);
   state.fenceMayBeHeld=false;await advance('COMPLETE');return {...state};
  }catch(error){
-  if(state.fenceMayBeHeld&&!state.committed){
+  if(state.fenceMayBeHeld&&!state.commitStarted){
    const failed=state.phase;
    try{
     // Restore previous application only. Adapter must maintain fence until
@@ -60,7 +60,7 @@ export async function controlledChristmasCutover(ops,id){
     requireClear(restored?.previousRuntimeHealthy===true&&restored.databaseNotRewound===true&&restored.merchantWritesBlocked===true,'Rollback evidence incomplete');
     // After schema expansion or attempted migration, keep writes fenced
     // until independent operator verifies any partially applied boundary.
-    if(state.migrationStarted){await advance('RECOVERY_REQUIRED');}
+    if(state.migrationStarted||state.reconciliationStarted){await advance('RECOVERY_REQUIRED');}
     else{await ops.releaseFence(id);state.fenceMayBeHeld=false;await advance('ROLLED_BACK');}
    }catch(recovery){
     state.phase='RECOVERY_REQUIRED';try{await ops.journal({...state});}catch{}
