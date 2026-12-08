@@ -13,6 +13,11 @@ M = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(M)
 
 class GuardTests(unittest.TestCase):
+    def enter_patch(self, context):
+        value = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return value
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -27,10 +32,10 @@ class GuardTests(unittest.TestCase):
             (root / "sample").write_text("synthetic")
             old = time.time() - 15 * 86400
             os.utime(root, (old, old))
-        self.enterContext(patch.object(M, "BASE", self.base))
-        self.enterContext(patch.object(M, "pathlib", SimpleNamespace(Path=lambda p: self.proc if str(p)=="/proc" else Path(p))))
-        self.run = self.enterContext(patch.object(M, "run", return_value=""))
-        self.delete = self.enterContext(patch.object(M.shutil, "rmtree"))
+        self.enter_patch(patch.object(M, "BASE", self.base))
+        self.enter_patch(patch.object(M, "pathlib", SimpleNamespace(Path=lambda p: self.proc if str(p)=="/proc" else Path(p))))
+        self.run = self.enter_patch(patch.object(M, "run", return_value=""))
+        self.delete = self.enter_patch(patch.object(M.shutil, "rmtree"))
         # Restore the real cleanup function before TemporaryDirectory cleanup.
 
     def test_safe_synthetic_pair(self):
