@@ -82,5 +82,24 @@ class GuardTests(unittest.TestCase):
         self.run.return_value = '{"runners":[{"name":"lightworld-vps-tradeos-staging","status":"online","busy":false}]}'
         self.assertTrue(M.idle())
 
+    def test_no_older_pair_skips_runner_permission_and_never_deletes(self):
+        with patch.object(M.os, "getuid", return_value=0), patch.object(M, "locks"), patch.object(M, "current", return_value=(1,2,3)), patch.object(M, "ROOT", self.root), patch.object(M, "idle", side_effect=AssertionError("unexpected runner API")), patch.object(M, "log") as log:
+            M.main()
+            self.assertTrue(any(c.kwargs.get("event")=="no_candidates" for c in log.call_args_list))
+            self.assertTrue(any(c.kwargs.get("event")=="finish" for c in log.call_args_list))
+        self.delete.assert_not_called()
+
+    def test_older_pair_still_requires_runner_permission(self):
+        with patch.object(M.os, "getuid", return_value=0), patch.object(M, "locks"), patch.object(M, "current", return_value=(1,2,4)), patch.object(M, "idle", side_effect=PermissionError("synthetic denied")) as idle:
+            with self.assertRaises(PermissionError):
+                M.main()
+            idle.assert_called_once()
+        self.delete.assert_not_called()
+
+    def test_incomplete_pair_not_candidate(self):
+        (self.base / "bin.1.2.2").mkdir()
+        self.assertEqual(M.older_pairs((1,2,3)), [])
+        self.assertEqual(M.older_pairs((1,2,4)), [("1.2.3",self.roots)])
+
 if __name__ == "__main__":
     unittest.main()

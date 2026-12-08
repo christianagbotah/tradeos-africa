@@ -60,21 +60,28 @@ def safe_pair(roots):
   except (FileNotFoundError,ProcessLookupError):continue
   except PermissionError:return False
  return True
-def main():
- if os.getuid()!=0 or BASE.resolve(strict=True)!=BASE:raise RuntimeError("untrusted runner path")
- before=bytes_free()
- held=locks()
- log(event="start",available_bytes=before)
- active=current()
- if not idle():log(event="hold",reason="runner busy or unavailable");return
- # One pair maximum per run. Only older official versioned distributions.
+def older_pairs(active):
+ out=[]
  for b in sorted(BASE.glob("bin.*")):
   m=re.fullmatch(r"bin\.(\d+\.\d+\.\d+)",b.name)
   if not m:continue
   v=m[1]
   if tuple(map(int,v.split(".")))>=active:continue
   roots=[b,BASE/("externals."+v)]
-  if not all(r.is_dir() for r in roots):continue
+  if all(r.is_dir() for r in roots):out.append((v,roots))
+ return out
+def main():
+ if os.getuid()!=0 or BASE.resolve(strict=True)!=BASE:raise RuntimeError("untrusted runner path")
+ before=bytes_free()
+ held=locks()
+ log(event="start",available_bytes=before)
+ active=current()
+ candidates=older_pairs(active)
+ # With no older pair, inventory is read-only; runner administration permission is unnecessary.
+ if not candidates:log(event="no_candidates",reason="no older runner distribution pair")
+ elif not idle():log(event="hold",reason="runner busy or unavailable");return
+ # One pair maximum per run. Only older official versioned distributions.
+ for v,roots in candidates:
   release=json.loads(run(["gh","api","repos/actions/runner/releases/tags/v"+v]))
   assets=[a for a in release.get("assets",[]) if a.get("name")=="actions-runner-linux-x64-"+v+".tar.gz" and re.fullmatch(r"sha256:[a-f0-9]{64}",a.get("digest") or "")]
   if len(assets)!=1 or release.get("tag_name")!="v"+v:continue
