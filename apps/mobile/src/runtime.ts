@@ -16,6 +16,7 @@ import {
 } from "./api-client";
 import {
   buildSaleMutation,
+  buildNativeTabSaleMutation,
   cartStockError,
   projectSellableItems,
   type MobileCartLine,
@@ -30,12 +31,14 @@ import {canReverseSale,type SaleReversal} from "./sale-reversal";
 import {buildStockAdjustment,type StockAdjustment} from "./inventory-adjustment";
 import {canManageCatalog} from "./catalog-workspace";
 import {canCollectCustomerPayment,paymentMethods,type CustomerReceiptInput,type ReceiptOutcome} from "./customer-payment";
+import {allowsNativeTab,verifySelectedTab,type NativeTabSelection} from "./native-bar-tab-model";
+import {verifyMobileQuote} from "./mobile-price-review";
 import { MobilePersistence } from "./storage";
 
 type RuntimeApi = Pick<
   MobileApiClient,
   "login" | "getMe" | "getBusinessContext" | "getCatalog" | "getInventory" | "pushForWorkspace" | "lookupDeviceReceiptEvidence" | "logout"
->&Partial<Pick<MobileApiClient,"getPosElectronicReadiness">>;
+>&Partial<Pick<MobileApiClient,"getPosElectronicReadiness"|"getPosBarTabs"|"getPosPriceQuote">>;
 
 export type MobileReadyState = {
   status: "READY";
@@ -244,6 +247,7 @@ export class MobileRuntime {
     cart: readonly MobileCartLine[],
     paymentMethod: MobileImmediatePaymentMethod,
     online: boolean,
+    tab?:NativeTabSelection,
   ): Promise<MobileSaleCaptureResult> {
     const ready = this.requireReady();
     if (!saleRoles.has(ready.membership.role)) {
@@ -256,6 +260,17 @@ export class MobileRuntime {
     if(this.saleBusy)throw new MobileRuntimeError("A sale is already being recorded.");
     this.saleBusy=true;
     try{
+    if(tab){
+      if(paymentMethod!=="CASH"||!allowsNativeTab(ready.business.businessType,ready.membership.role,online)||!this.options.api.getPosBarTabs||!this.options.api.getPosPriceQuote)throw new MobileRuntimeError("Connect as an authorized drinking-spot manager before selecting a tab.");
+      const raw=await this.options.api.getPosBarTabs(ready.user.id,ready.business.id,ready.branch.id);
+      verifySelectedTab(tab,raw,{businessId:ready.business.id,branchId:ready.branch.id},ready.business.currencyCode);
+      if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+      const quote=verifyMobileQuote(await this.options.api.getPosPriceQuote(ready.user.id,ready.business.id,ready.branch.id,cart.map(l=>({itemId:l.itemId,unitCode:l.unitCode,quantity:l.quantity})),tab.customerId),cart,ready.branch.id,tab.customerId);
+      if(!quote||quote.changed||quote.totalMinor<=0)throw new MobileRuntimeError("Tab prices changed. Review the current customer quote before checkout.");
+      if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+    }
+    const previous=await this.queue.getSnapshot();
+    if([...previous.pending,...previous.failed.map(f=>f.mutation)].some(m=>m.businessId===ready.business.id&&m.branchId===ready.branch.id&&m.mutationType==="SALE_CREATE"&&m.payload&&typeof m.payload==="object"&&Object.hasOwn(m.payload,"barTabId")))throw new MobileRuntimeError("Resolve the earlier tab sale in Sync before starting another sale.");
     if(paymentMethod==="ELECTRONIC"){
       if(!online||!this.options.api.getPosElectronicReadiness||ready.business.currencyCode!=="GHS")throw new MobileRuntimeError("Electronic collection needs an online verified provider.");
       const readiness=await this.options.api.getPosElectronicReadiness(ready.user.id,ready.business.id,ready.business.currencyCode);
@@ -279,7 +294,7 @@ export class MobileRuntime {
       if(earlier.some(m=>{const lines=(m.payload as {lines?:Array<{itemId?:string}>})?.lines;return !Array.isArray(lines)||lines.some(l=>!!l.itemId&&ids.has(l.itemId));}))throw new MobileRuntimeError("An earlier sale of this product is awaiting synchronization or review. Resolve it before selling more.");
     }
     const clientMutationId = this.options.createMutationId();
-    const mutation = buildSaleMutation({
+    const input = {
       clientId: await this.options.persistence.getOrCreateDeviceKey(),
       clientMutationId,
       businessId: ready.membership.businessId,
@@ -288,7 +303,9 @@ export class MobileRuntime {
       paymentMethod,
       occurredAt: this.options.now(),
       cart,
-    });
+    };
+    if(!this.sameReadyScope(this.current,ready))throw new MobileRuntimeError("Workspace changed.");
+    const mutation=tab?buildNativeTabSaleMutation(input,tab):buildSaleMutation(input);
     const enqueued = await this.enqueueForActor(ready,mutation);
     if (!enqueued) throw new MobileRuntimeError("This sale is already present in the offline queue.");
 

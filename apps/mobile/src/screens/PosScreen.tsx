@@ -7,6 +7,7 @@ import { EmptyState, LoadingRow } from "../components/EmptyState";
 import { Icon } from "../components/icons";
 import { Input } from "../components/Input";
 import { colors, radius, spacing, touch, typography } from "../theme";
+import {allowsNativeTab,verifyTabList,tabSelection,type Tab,type NativeTabSelection} from "../native-bar-tab-model";
 import {mobilePriceReviewKey,verifyMobileQuote} from "../mobile-price-review";
 import { canSubmitMobileSale } from "../app-model";
 import type {
@@ -37,7 +38,8 @@ export type PosScreenProps = {
   receiptApi?:Pick<MobileApiClient,"downloadDocumentPdf">;
   pricingApi?:Pick<MobileApiClient,"getPosPriceQuote">;
   paymentApi?:Pick<MobileApiClient,"getPosElectronicReadiness">;
-  onApplyPriceReview:(key:string,quote:unknown)=>void;
+  tabApi?:Pick<MobileApiClient,"getPosBarTabs">;
+  onApplyPriceReview:(key:string,quote:unknown,tab?:NativeTabSelection)=>void;
   search: string;
   onSearch: (value: string) => void;
   onRefresh: () => void;
@@ -45,14 +47,14 @@ export type PosScreenProps = {
   onQuantity: (key: string, quantity: number) => void;
   onRemove: (key: string) => void;
   onPayment: (method: MobileImmediatePaymentMethod) => void;
-  onCheckout: (quickServe:boolean,reviewKey:string|null,quote:unknown) => void;
+  onCheckout: (quickServe:boolean,reviewKey:string|null,quote:unknown,tab?:NativeTabSelection) => void;
   getOwnCashShift?: (businessId:string,branchId:string)=>Promise<MobileOwnCashShiftStatus>;
   onOwnCashShift?: (status:MobileOwnCashShiftStatus,countedMinor:number,note:string)=>Promise<void>;
 };
 
 export function PosScreen({
   snapshot,
-  receiptApi,pricingApi,paymentApi,onApplyPriceReview,
+  receiptApi,pricingApi,paymentApi,tabApi,onApplyPriceReview,
   search,
   onSearch,
   onRefresh,
@@ -84,7 +86,32 @@ export function PosScreen({
     return()=>{active=false;};
   },[paymentApi,paymentScope,snapshot.online,attendantOnly]);
   const providerReady=provider?.key===paymentScope&&provider.enabled;
-  const priceKey=mobilePriceReviewKey(snapshot);
+  const [tabId,setTabId]=useState("");
+  const [tabSearch,setTabSearch]=useState(""),[tabLimit,setTabLimit]=useState(12);
+  const [tabData,setTabData]=useState<{key:string;tabs:Tab[];hasMore:boolean}|null>(null);
+  const [tabError,setTabError]=useState(false),[tabRetry,setTabRetry]=useState(0);
+  const tabScope=snapshot.bootstrap?.status==="READY"?JSON.stringify([snapshot.bootstrap.user.id,snapshot.bootstrap.business.id,snapshot.bootstrap.branch.id,snapshot.bootstrap.membership.staffId,snapshot.bootstrap.membership.role,snapshot.bootstrap.business.currencyCode]):"";
+  const tabAllowed=snapshot.bootstrap?.status==="READY"&&allowsNativeTab(snapshot.bootstrap.business.businessType,snapshot.bootstrap.membership.role,snapshot.online===true);
+  useEffect(()=>{setTabId("");setTabSearch("");setTabLimit(12);},[tabScope]);
+  useEffect(()=>{if(snapshot.cart.length===0&&!snapshot.checkoutBusy)setTabId("");},[snapshot.cart.length,snapshot.checkoutBusy]);
+  useEffect(()=>{
+    let active=true;setTabData(null);setTabError(false);
+    const s=snapshot.bootstrap;
+    if(tabAllowed&&tabApi&&s?.status==="READY"&&!quickServe){
+      void tabApi.getPosBarTabs(s.user.id,s.business.id,s.branch.id).then(raw=>{
+        const verified=verifyTabList(raw,{businessId:s.business.id,branchId:s.branch.id},s.business.currencyCode);
+        if(active)setTabData({key:tabScope,...verified,tabs:verified.tabs.filter(t=>t.state==="OPEN")});
+      }).catch(()=>{if(active)setTabError(true);});
+    }
+    return()=>{active=false;};
+  },[tabApi,tabAllowed,tabScope,tabRetry,quickServe,snapshot.saleNotice]);
+  const tabs=tabAllowed&&tabData?.key===tabScope?tabData.tabs:[];
+  const selected=tabs.find(t=>t.tabId===tabId);
+  const matchingTabs=tabs.filter(t=>t.label.toLowerCase().includes(tabSearch.trim().toLowerCase())||t.customerId.toLowerCase().startsWith(tabSearch.trim().toLowerCase()));
+  const visibleTabs=matchingTabs.slice(0,tabLimit);
+  const activeTab=selected?tabSelection(selected):undefined;
+  const tabReady=!tabId||Boolean(activeTab&&tabAllowed&&!quickServe&&snapshot.paymentMethod==="CASH");
+  const priceKey=tabReady?mobilePriceReviewKey(snapshot,activeTab):null;
   const [quoteRetry,setQuoteRetry]=useState(0);
   const [quote,setQuote]=useState<{key:string;attempt:number;raw:unknown;review:NonNullable<ReturnType<typeof verifyMobileQuote>>}|null>(null);
   const [quoteError,setQuoteError]=useState<{key:string;attempt:number}|null>(null);
@@ -94,16 +121,16 @@ export function PosScreen({
     if(!SALE_ROLES.has(current.membership.role)||snapshot.checkoutBusy)return;
     let active=true;
     setQuote(null);setQuoteError(null);
-    const timer=setTimeout(()=>{void pricingApi.getPosPriceQuote(current.user.id,current.business.id,current.branch.id,snapshot.cart.map(l=>({itemId:l.itemId,unitCode:l.unitCode,quantity:l.quantity}))).then(raw=>{
-      const review=verifyMobileQuote(raw,snapshot.cart,current.branch.id);
+    const timer=setTimeout(()=>{void pricingApi.getPosPriceQuote(current.user.id,current.business.id,current.branch.id,snapshot.cart.map(l=>({itemId:l.itemId,unitCode:l.unitCode,quantity:l.quantity})),activeTab?.customerId??null).then(raw=>{
+      const review=verifyMobileQuote(raw,snapshot.cart,current.branch.id,activeTab?.customerId??null);
       if(!review)throw Error("Inconsistent pricing response");
       if(active)setQuote({key:priceKey,attempt:quoteRetry,raw,review});
     }).catch(()=>{if(active)setQuoteError({key:priceKey,attempt:quoteRetry});});},200);
     return()=>{active=false;clearTimeout(timer);};
-  },[priceKey,pricingApi,quoteRetry,snapshot.checkoutBusy]);
+  },[priceKey,pricingApi,quoteRetry,snapshot.checkoutBusy,activeTab?.customerId]);
   const activeQuote=priceKey&&quote?.key===priceKey&&quote.attempt===quoteRetry?quote:null;
   const quoteFailed=!!priceKey&&quoteError?.key===priceKey&&quoteError.attempt===quoteRetry;
-  const reviewedPriceReady=snapshot.online!==true||!!activeQuote&&!activeQuote.review.changed;
+  const reviewedPriceReady=tabReady&&(snapshot.online!==true||!!activeQuote&&!activeQuote.review.changed);
   if (snapshot.bootstrap?.status !== "READY") return null;
   const ready = snapshot.bootstrap;
   const currencyCode = ready.business.currencyCode;
@@ -132,7 +159,7 @@ export function PosScreen({
       {snapshot.online===true&&snapshot.cart.length>0&&canSell?<Card padding="default">
         <Text style={styles.modeLabel}>Price review</Text>
         {activeQuote?<><Text style={styles.sectionCopy}>{activeQuote.review.changed?"Prices changed since the catalog was loaded. Review the new amounts before collecting.":"Current server quote verified. Prices are checked again when the sale is recorded."}</Text>
-          {activeQuote.review.changed?<>{activeQuote.review.cart.filter((l,i)=>l.priceMinor!==snapshot.cart[i]?.priceMinor).map(l=><Text key={l.key} style={styles.sectionCopy}>{l.name} · {l.unitLabel} · {formatMoney(l.priceMinor,currencyCode)}</Text>)}<Text style={styles.quickTotal}>{formatMoney(activeQuote.review.totalMinor,currencyCode)}</Text><Button variant="secondary" accessibilityLabel="Apply reviewed selling prices" disabled={snapshot.checkoutBusy||snapshot.syncing} onPress={()=>{if(priceKey)onApplyPriceReview(priceKey,activeQuote.raw);}}>Apply reviewed prices</Button></>:null}
+          {activeQuote.review.changed?<>{activeQuote.review.cart.filter((l,i)=>l.priceMinor!==snapshot.cart[i]?.priceMinor).map(l=><Text key={l.key} style={styles.sectionCopy}>{l.name} · {l.unitLabel} · {formatMoney(l.priceMinor,currencyCode)}</Text>)}<Text style={styles.quickTotal}>{formatMoney(activeQuote.review.totalMinor,currencyCode)}</Text><Button variant="secondary" accessibilityLabel="Apply reviewed selling prices" disabled={snapshot.checkoutBusy||snapshot.syncing} onPress={()=>{if(priceKey)onApplyPriceReview(priceKey,activeQuote.raw,activeTab);}}>Apply reviewed prices</Button></>:null}
         </>:quoteFailed?<><Text style={styles.sectionCopy}>Current prices could not be verified. Refresh before collecting payment.</Text><Button variant="secondary" accessibilityLabel="Refresh current selling prices" onPress={()=>setQuoteRetry(n=>n+1)}>Refresh prices</Button></>:<Text style={styles.sectionCopy}>Verifying current prices…</Text>}
       </Card>:null}
       {snapshot.cart.length>0&&cartStockError(snapshot.cart,snapshot.commerce?.items)?<Banner tone="warning" title="Stock limit" message={cartStockError(snapshot.cart,snapshot.commerce?.items)!}/>:null}
@@ -149,7 +176,7 @@ export function PosScreen({
           accessibilityState={{selected:quickServe,disabled:snapshot.checkoutBusy}}
           disabled={snapshot.checkoutBusy}
           style={[styles.modeOption,quickServe&&styles.modeActive]}
-          onPress={()=>{onPayment("CASH");setQuickServe(true);}}>
+          onPress={()=>{setTabId("");onPayment("CASH");setQuickServe(true);}}>
           <Text style={[styles.modeLabel,quickServe&&styles.modeLabelActive]}>Quick Serve</Text>
         </Pressable>
       </View>
@@ -309,7 +336,7 @@ export function PosScreen({
         <Text accessibilityRole="header" style={styles.paymentTitle}>Payment method</Text>
         <View style={styles.paymentGrid}>
           {PAYMENT_METHODS.filter(method=>!attendantOnly || method.value==="CASH").map((method) => {
-            const active = snapshot.paymentMethod === method.value;
+            const active = !tabId&&snapshot.paymentMethod === method.value;
             return (
               <Pressable
                 key={method.value}
@@ -317,7 +344,7 @@ export function PosScreen({
                 accessibilityLabel={`Select ${method.label} payment`}
                 accessibilityState={{ selected: active, disabled: snapshot.checkoutBusy || !canSell }}
                 disabled={snapshot.checkoutBusy || !canSell}
-                onPress={() => onPayment(method.value)}
+                onPress={() => {setTabId("");onPayment(method.value);}}
                 style={({ pressed }) => [
                   styles.paymentChip,
                   active && styles.paymentChipActive,
@@ -332,6 +359,22 @@ export function PosScreen({
           })}
         </View>
 
+        {(tabAllowed||tabId)?<View style={{gap:8}}>
+          <Text style={styles.paymentTitle}>Open bar tab</Text>
+          <Text style={styles.sectionCopy}>Select an identified customer tab for full credit. No cash or electronic collection occurs.</Text>
+          {tabError?<Banner tone="warning" title="Tabs unavailable" message="Refresh tab balances before checkout."/>:null}
+          {tabId&&!tabReady?<Banner tone="warning" title="Selected tab unavailable" message="Refresh or explicitly choose a normal payment method. Do not repeat a pending sale."/>:null}
+          {selected?<Text style={styles.sectionCopy}>Selected: {selected.label} · Customer {selected.customerId.slice(0,8)}</Text>:null}
+          {tabs.length>12?<Input label="Find a tab" accessibilityLabel="Search open bar tabs" placeholder="Search tab label or customer reference" value={tabSearch} onChangeText={value=>{setTabSearch(value);setTabLimit(12);}}/>:null}
+          {visibleTabs.map(t=><Pressable key={t.tabId} accessibilityRole="button" accessibilityState={{selected:tabId===t.tabId}} disabled={snapshot.checkoutBusy||snapshot.syncing} style={[styles.paymentChip,tabId===t.tabId&&styles.paymentChipActive]} onPress={()=>{onPayment("CASH");setTabId(t.tabId);}}>
+            <Text style={[styles.paymentChipText,tabId===t.tabId&&styles.paymentChipTextActive]}>{t.label} · Customer {t.customerId.slice(0,8)}</Text><Text style={styles.sectionCopy}>Outstanding {formatMoney(t.openMinor,currencyCode)}</Text>
+          </Pressable>)}
+          {matchingTabs.length>tabLimit?<Button variant="secondary" accessibilityLabel="Show more bar tabs" onPress={()=>setTabLimit(n=>n+12)}>Show more tabs</Button>:null}
+          {tabs.length>0&&matchingTabs.length===0?<Text style={styles.sectionCopy}>No matching tabs.</Text>:null}
+          {tabData?.hasMore?<Text style={styles.sectionCopy}>Latest 100 tabs only. Use web tab management for older records.</Text>:null}
+          {!tabs.length&&!tabError?<Text style={styles.sectionCopy}>{tabData?"No open tabs in this branch.":"Loading open tabs…"}</Text>:null}
+          <Button variant="secondary" accessibilityLabel="Refresh open bar tabs" disabled={!tabAllowed||snapshot.checkoutBusy||snapshot.syncing} onPress={()=>setTabRetry(n=>n+1)}>Refresh tabs</Button>
+        </View>:null}
         {snapshot.paymentMethod==="MOMO"?<Banner tone="info" title="Direct MoMo" message="The customer pays directly to your business MoMo wallet. Confirm the money is received before recording this sale."/>:null}
         {snapshot.paymentMethod==="ELECTRONIC"?<Banner tone={providerReady?"info":"warning"} title="Electronic payment" message={providerReady?"Hubtel will collect the customer’s phone number and network on its secure payment page. The customer approves on their phone. The sale stays unpaid until verified.":(provider?.key===paymentScope?provider.provider:"The selected provider")+" is not ready for live collection. Configure it in Payment & SMS integrations, or choose Cash or MoMo."}/>:null}
         {!canSell ? (
@@ -349,16 +392,17 @@ export function PosScreen({
         <Button
           variant="gold"
           fullWidth
-          disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady||(snapshot.paymentMethod==="ELECTRONIC"&&!providerReady)}
+          disabled={!canSell || !canSubmitMobileSale(snapshot)||!reviewedPriceReady||(snapshot.paymentMethod==="ELECTRONIC"&&!providerReady)||!tabReady}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Charge sale"
           onPress={()=>{
-            const submit=()=>onCheckout(quickServe,priceKey,activeQuote?.raw);
+            const submit=()=>onCheckout(quickServe,priceKey,activeQuote?.raw,activeTab);
+            if(tabId){if(!activeTab||!tabReady)return;Alert.alert("Confirm tab credit","Add "+formatMoney(total,currencyCode)+" to "+activeTab.label+"? No payment is collected.",[{text:"Cancel",style:"cancel"},{text:"Record tab sale",onPress:submit}]);return;}
             if(snapshot.paymentMethod==="MOMO")Alert.alert("Confirm MoMo received","Confirm the customer’s transfer of "+formatMoney(total,currencyCode)+" is in your business MoMo wallet.",[{text:"Cancel",style:"cancel"},{text:"Money received",onPress:submit}]);
             else submit();
           }}
         >
-          {snapshot.checkoutBusy ? "Saving sale…" : snapshot.syncing ? "Synchronizing…" : snapshot.paymentMethod==="ELECTRONIC"?`Open payment · ${formatMoney(total,currencyCode)}`:snapshot.paymentMethod==="MOMO"?`Record MoMo · ${formatMoney(total,currencyCode)}`:`Charge · ${formatMoney(total, currencyCode)}`}
+          {snapshot.checkoutBusy ? "Saving sale…" : snapshot.syncing ? "Synchronizing…" : tabId?`Add to tab · ${formatMoney(total,currencyCode)}`:snapshot.paymentMethod==="ELECTRONIC"?`Open payment · ${formatMoney(total,currencyCode)}`:snapshot.paymentMethod==="MOMO"?`Record MoMo · ${formatMoney(total,currencyCode)}`:`Charge · ${formatMoney(total, currencyCode)}`}
         </Button>
 
         <Text style={styles.checkoutHint}>
@@ -384,7 +428,7 @@ export function PosScreen({
         </View>
         <Button variant="gold" fullWidth
           disabled={!canSell||!canSubmitMobileSale(snapshot)||!reviewedPriceReady||
-            snapshot.paymentMethod!=="CASH"}
+            snapshot.paymentMethod!=="CASH"||Boolean(tabId)}
           loading={snapshot.checkoutBusy}
           accessibilityLabel="Cash received, record this sale"
           onPress={()=>onCheckout(quickServe,priceKey,activeQuote?.raw)}>

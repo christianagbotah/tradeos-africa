@@ -497,3 +497,26 @@ describe("offline acknowledgement and retry identity integrity",()=>{
   expect(isMutationServerReady({businessId,mutationType:"CUSTOMER_CREATE"})).toBe(true);
  });
 });
+
+it("keeps exact original tab sale pending until matching linked sale acknowledgement",async()=>{
+ const tabId="11111111-1111-4111-8111-111111111111",customerId="22222222-2222-4222-8222-222222222222",saleId="33333333-3333-4333-8333-333333333333";
+ const m=mutation({mutationType:"SALE_CREATE",payload:{barTabId:tabId,customerId,paymentMethod:"CUSTOMER_CREDIT",lines:[{itemId:"item",saleUnitCode:"bottle",quantity:2,expectedUnitPriceMinor:500}]}});
+ const storage=new TestSnapshotStorage(),q=new OfflineMutationQueue(storage,{now:()=>"2026-12-08T00:00:00Z",createMutationId:()=>"replacement"});
+ await q.enqueue(m);
+ const base={clientMutationId:m.clientMutationId,status:"APPLIED" as const,serverReceivedAt:"2026-12-08T00:00:00Z"};
+ for(const evidence of [{saleId,status:"COMPLETED",totalMinor:1000},{saleId,barTabId:customerId,status:"COMPLETED",totalMinor:1000},{saleId,barTabId:tabId,status:"AWAITING_PAYMENT",totalMinor:1000},{saleId,barTabId:tabId,status:"COMPLETED",totalMinor:0},{saleId,barTabId:tabId,status:"COMPLETED",totalMinor:999}]){
+  await q.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:new RecordingTransport({events:[],mutationResults:[{...base,result:evidence}]})});
+  expect((await q.getSnapshot()).pending).toEqual([m]);expect(q.hasAppliedAcknowledgement(m.clientMutationId,businessId,branchId)).toBe(false);
+ }
+ const resumed=new OfflineMutationQueue(storage,{now:()=>"2026-12-08T00:00:00Z",createMutationId:()=>"replacement"});
+ await resumed.flush({activeBusinessId:businessId,activeBranchId:branchId,online:true,transport:{async push(request){expect(request.mutations).toEqual([m]);return {events:[],mutationResults:[{...base,result:{saleId,barTabId:tabId,status:"COMPLETED",totalMinor:1000}}]};}}});
+ expect((await resumed.getSnapshot()).pending).toHaveLength(0);expect(resumed.getCompletedSale(m.clientMutationId,businessId,branchId)).toEqual({saleId,totalMinor:1000});
+});
+
+it("never regenerates an ID for a rejected tab sale with stale customer or price review",async()=>{
+ const m=mutation({payload:{barTabId:"11111111-1111-4111-8111-111111111111",customerId:"22222222-2222-4222-8222-222222222222",paymentMethod:"CUSTOMER_CREDIT"}});
+ const initial={pending:[],failed:[{mutation:m,result:{clientMutationId:m.clientMutationId,status:"REJECTED" as const,serverReceivedAt:"2026-12-08T00:00:00Z",errorCode:"SALE_PRICE_CHANGED_REVIEW_REQUIRED"},failedAt:"2026-12-08T00:00:00Z"}]};
+ const q=new OfflineMutationQueue(new TestSnapshotStorage(initial),{now:()=>"2026-12-08T00:01:00Z",createMutationId:()=>"replacement"});
+ expect(await q.retryFailed(m.clientMutationId)).toBe(false);
+ expect(await q.getSnapshot()).toEqual(initial);
+});

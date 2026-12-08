@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
 import { MobileRuntime } from "./runtime";
 import type { MobileBusinessContext, MobileCatalogResponse, MobileInventoryResponse, MobileMe, MobileUser } from "./api-client";
+import {verifyTabList,tabSelection} from "./native-bar-tab-model";
 import { addCartItem, projectSellableItems } from "./pos-model";
 import { AsyncQueueSnapshotStorage, MobilePersistence, type SecureStringStorage, type StringStorage } from "./storage";
 
@@ -371,6 +372,34 @@ describe("MobileRuntime commerce", () => {
 
     expect(result).toMatchObject({ outcome: "PENDING", queue: { pending: 1 } });
     expect((await runtime.queue.getSnapshot()).pending).toHaveLength(1);
+  });
+
+  it("requires live tab and customer price evidence, preserves exact queued credit sale through a lost response",async()=>{
+    const tabId="88888888-8888-4888-8888-888888888888",customerId="99999999-9999-4999-8999-999999999999",saleId="12345678-1234-4123-8123-123456789012";
+    const tab={businessId:business1,branchId:branch1,tabId,customerId,label:"Table 7",currencyCode:"GHS",openedBy:tabId,openedAt:"2026-10-10T00:00:00.000Z",closedBy:null,closedAt:null,closeCommandId:null,closeNote:null,state:"OPEN",originalMinor:0,openMinor:0,sales:[]};
+    const response={businessId:business1,branchId:branch1,tabs:[tab],hasMore:false},selection=tabSelection(verifyTabList(response,{businessId:business1,branchId:branch1},"GHS").tabs[0]!);
+    class TabApi extends FakeApi{
+      async getPosBarTabs(){return response;}
+      async getPosPriceQuote(){return {branchId:branch1,customerId,lines:[{itemId:"item-1",unitCode:"bag",quantity:1,unitPriceMinor:12000,lineTotalMinor:12000}],totalMinor:12000};}
+      override async push(request:SyncPushRequest):Promise<SyncResponse>{
+        this.pushes.push(request);if(this.pushes.length===1)throw Error("Committed response lost");
+        return {events:[],mutationResults:request.mutations.map(m=>({clientMutationId:m.clientMutationId,status:"APPLIED" as const,serverReceivedAt:"2026-10-10T22:30:00Z",result:{saleId,barTabId:tabId,status:"COMPLETED",totalMinor:12000}}))};
+      }
+    }
+    const api=new TabApi(),context=api.contexts.get(business1)!;
+    api.contexts.set(business1,{...context,business:{...context.business,businessType:"DRINKING_SPOT"}});
+    const {runtime}=await readyHarness(api),cart=addCartItem([],projectSellableItems(api.catalog.items,api.inventory.items)[0]!);
+    await expect(runtime.createSale(cart,"CASH",false,selection)).rejects.toThrow(/authorized/);
+    await expect(runtime.createSale(cart,"CASH",true,{...selection,customerId:tabId})).rejects.toThrow(/no longer available/);
+    expect(api.pushes).toHaveLength(0);
+    const result=await runtime.createSale(cart,"CASH",true,selection);expect(result.outcome).toBe("PENDING");
+    const original=(await runtime.queue.getSnapshot()).pending[0]!;
+    expect(original.payload).toMatchObject({barTabId:tabId,customerId,paymentMethod:"CUSTOMER_CREDIT"});
+    await expect(runtime.createSale(cart,"CASH",true,selection)).rejects.toThrow(/earlier tab sale/);
+    await expect(runtime.createSale(cart,"CASH",false)).rejects.toThrow(/earlier tab sale/);
+    await runtime.flush(true);expect(api.pushes[1]!.mutations[0]).toEqual(api.pushes[0]!.mutations[0]);
+    expect((await runtime.queue.getSnapshot()).pending).toHaveLength(0);
+    expect(runtime.queue.getCompletedSale(result.clientMutationId,business1,branch1)).toEqual({saleId,totalMinor:12000});
   });
 
   it("blocks checkout for roles that are not sale-capable before queueing", async () => {
