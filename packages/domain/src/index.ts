@@ -26,3 +26,5 @@ export * from "./measured-recovery.js";
 export * from "./returnable-containers.js";
 
 export * from "./customer-stock-reservations.js";
+
+export * from "./salon-commission-settlement.js";

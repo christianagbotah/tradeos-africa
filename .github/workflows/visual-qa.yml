@@ -20,6 +20,7 @@ on:
       - feat/inventory-measured-recovery-20261207
       - feat/bar-tabs-20261207
       - feat/returnable-container-custody-20261207
+      - feat/customer-stock-reservations-20261207
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -1164,6 +1165,49 @@ jobs:
               await assertCleanBody(page,"salon-earnings-"+width);
               await page.screenshot({path:EVIDENCE+"/salon-earnings-"+width+".png",fullPage:true});screenshotCount++;
               console.log("Posted service attribution and earnings correction verified at "+width);
+              // The existing service is attributed to the owner. An independent
+              // authorized administrator approves it; the owner records cash payout.
+              const reviewerEmail="salon-settlement-review-"+width+"@tradeos.test";
+              const reviewAccount=await page.evaluate(async(email)=>{
+                const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
+                const call=async(path,body,token)=>{
+                  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(body)});
+                  const data=await r.json();if(!r.ok)throw Error("Salon settlement fixture "+path+" status "+r.status);return data;
+                };
+                const staff=await call("/v1/staff",{businessId:session.businessId,displayName:"QA Independent Approver",email,role:"ADMIN"},session.accessToken);
+                const invite=await call("/v1/staff/"+staff.staff.id+"/invitations",{businessId:session.businessId},session.accessToken);
+                const registered=await call("/v1/staff/invitations/accept/register",{acceptanceToken:invite.acceptanceToken,displayName:"QA Independent Approver",password:"QaSynthetic-"+crypto.randomUUID()+"A1!",platform:"WEB",deviceKey:crypto.randomUUID(),appVersion:"qa"},null);
+                return {accessToken:registered.session.accessToken,businessId:session.businessId,branchId:session.branchId};
+              },reviewerEmail);
+              await page.getByRole("link",{name:"Commission settlements",exact:true}).click();
+              await page.getByRole("heading",{name:"Staff commission settlements",exact:true}).waitFor();
+              await page.getByRole("button",{name:"Review commission",exact:true}).click();
+              await page.getByLabel("Commission approval reason",{exact:true}).fill("Synthetic independent review");
+              if(await page.getByRole("button",{name:"Approve commission",exact:true}).isEnabled())throw Error("Self approval was enabled");
+              const approval=await page.evaluate(async({account,lineId})=>{
+                const scope="?businessId="+account.businessId+"&branchId="+account.branchId;
+                const r=await fetch("/v1/salon/commission-settlements"+scope,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+account.accessToken},body:JSON.stringify({settlementId:crypto.randomUUID(),saleLineId:lineId,attributionRevision:2,expectedAmountMinor:3000,expectedRetainedMinor:10000,note:"Synthetic independent approval"})});
+                const data=await r.json();return {status:r.status,state:data.settlement?.state,amount:data.settlement?.amountMinor};
+              },{account:reviewAccount,lineId:lineValue});
+              if(approval.status!==201||approval.state!=="APPROVED"||approval.amount!==3000)throw Error("Independent commission approval failed "+JSON.stringify(approval));
+              await page.getByRole("button",{name:"Refresh",exact:true}).click();
+              await page.getByText(/Approved: GHS 30.00 by/).waitFor();
+              const cash=page.getByLabel("Commission cash account",{exact:true});
+              await cash.selectOption({index:1});
+              await page.getByLabel("Commission decision reason",{exact:true}).fill("Synthetic cash handed to service worker");
+              const pay=page.getByRole("button",{name:"Record commission payout",exact:true});
+              if(await pay.isEnabled())throw Error("Payout allowed without physical confirmation");
+              await page.getByLabel("I confirm the approved cash was physically handed over to the worker.",{exact:true}).check();
+              const payout=page.waitForResponse(r=>r.url().includes("/v1/salon/commission-settlements/")&&r.url().includes("/decision?")&&r.request().method()==="POST");
+              await pay.click();
+              const payoutResponse=await payout,payoutData=await payoutResponse.json();
+              if(payoutResponse.status()!==201||payoutData.settlement?.state!=="PAY"||!payoutData.settlement.expenseId||payoutData.settlement.amountMinor!==3000)throw Error("Canonical commission payout did not post: "+payoutResponse.status());
+              await page.getByText("Commission cash payout recorded.",{exact:true}).waitFor();
+              await page.reload({waitUntil:"domcontentloaded"});
+              await page.getByText("Estimate: GHS 30.00 · Paid: GHS 30.00",{exact:true}).waitFor();
+              await assertCleanBody(page,"salon-commission-paid-"+width);
+              await page.screenshot({path:EVIDENCE+"/salon-commission-paid-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Independent commission approval and canonical cash payout verified at "+width);
               // Same synthetic business, independent customer advance; never invoke a provider.
               const customerSeed=await page.evaluate(async()=>{
                 const session=JSON.parse(localStorage.getItem("tradeos.web.session.v1"));
