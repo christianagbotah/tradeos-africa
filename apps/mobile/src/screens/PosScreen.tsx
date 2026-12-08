@@ -9,7 +9,7 @@ import { Input } from "../components/Input";
 import { colors, radius, spacing, touch, typography } from "../theme";
 import {allowsNativeTab,verifyTabList,tabSelection,type Tab,type NativeTabSelection} from "../native-bar-tab-model";
 import {mobilePriceReviewKey,verifyMobileQuote} from "../mobile-price-review";
-import { canSubmitMobileSale } from "../app-model";
+import { canSubmitMobileSale,nativeTabIntentMatches,nativeTabScope } from "../app-model";
 import type {
   MobileAppSnapshot,
   MobileSaleNotice,
@@ -47,6 +47,7 @@ export type PosScreenProps = {
   onQuantity: (key: string, quantity: number) => void;
   onRemove: (key: string) => void;
   onPayment: (method: MobileImmediatePaymentMethod) => void;
+  onSelectTab:(tab:NativeTabSelection)=>void;
   onCheckout: (quickServe:boolean,reviewKey:string|null,quote:unknown,tab?:NativeTabSelection) => void;
   getOwnCashShift?: (businessId:string,branchId:string)=>Promise<MobileOwnCashShiftStatus>;
   onOwnCashShift?: (status:MobileOwnCashShiftStatus,countedMinor:number,note:string)=>Promise<void>;
@@ -62,6 +63,7 @@ export function PosScreen({
   onQuantity,
   onRemove,
   onPayment,
+  onSelectTab,
   onCheckout,
   getOwnCashShift,
   onOwnCashShift,
@@ -86,14 +88,13 @@ export function PosScreen({
     return()=>{active=false;};
   },[paymentApi,paymentScope,snapshot.online,attendantOnly]);
   const providerReady=provider?.key===paymentScope&&provider.enabled;
-  const [tabId,setTabId]=useState("");
+  const tabId=snapshot.tabIntent?.selection.tabId??"";
   const [tabSearch,setTabSearch]=useState(""),[tabLimit,setTabLimit]=useState(12);
   const [tabData,setTabData]=useState<{key:string;tabs:Tab[];hasMore:boolean}|null>(null);
   const [tabError,setTabError]=useState(false),[tabRetry,setTabRetry]=useState(0);
-  const tabScope=snapshot.bootstrap?.status==="READY"?JSON.stringify([snapshot.bootstrap.user.id,snapshot.bootstrap.business.id,snapshot.bootstrap.branch.id,snapshot.bootstrap.membership.staffId,snapshot.bootstrap.membership.role,snapshot.bootstrap.business.currencyCode]):"";
+  const tabScope=nativeTabScope(snapshot);
   const tabAllowed=snapshot.bootstrap?.status==="READY"&&allowsNativeTab(snapshot.bootstrap.business.businessType,snapshot.bootstrap.membership.role,snapshot.online===true);
-  useEffect(()=>{setTabId("");setTabSearch("");setTabLimit(12);},[tabScope]);
-  useEffect(()=>{if(snapshot.cart.length===0&&!snapshot.checkoutBusy)setTabId("");},[snapshot.cart.length,snapshot.checkoutBusy]);
+  useEffect(()=>{setTabSearch("");setTabLimit(12);},[tabScope]);
   useEffect(()=>{
     let active=true;setTabData(null);setTabError(false);
     const s=snapshot.bootstrap;
@@ -109,7 +110,8 @@ export function PosScreen({
   const selected=tabs.find(t=>t.tabId===tabId);
   const matchingTabs=tabs.filter(t=>t.label.toLowerCase().includes(tabSearch.trim().toLowerCase())||t.customerId.toLowerCase().startsWith(tabSearch.trim().toLowerCase()));
   const visibleTabs=matchingTabs.slice(0,tabLimit);
-  const activeTab=selected?tabSelection(selected):undefined;
+  const candidateTab=selected?tabSelection(selected):undefined;
+  const activeTab=candidateTab&&nativeTabIntentMatches(snapshot,candidateTab)?candidateTab:undefined;
   const tabReady=!tabId||Boolean(activeTab&&tabAllowed&&!quickServe&&snapshot.paymentMethod==="CASH");
   const priceKey=tabReady?mobilePriceReviewKey(snapshot,activeTab):null;
   const [quoteRetry,setQuoteRetry]=useState(0);
@@ -173,13 +175,14 @@ export function PosScreen({
           <Text style={[styles.modeLabel,!quickServe&&styles.modeLabelActive]}>Standard POS</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Quick Serve food mode"
-          accessibilityState={{selected:quickServe,disabled:snapshot.checkoutBusy}}
-          disabled={snapshot.checkoutBusy}
+          accessibilityState={{selected:quickServe,disabled:snapshot.checkoutBusy||!!tabId}}
+          disabled={snapshot.checkoutBusy||!!tabId}
           style={[styles.modeOption,quickServe&&styles.modeActive]}
-          onPress={()=>{setTabId("");onPayment("CASH");setQuickServe(true);}}>
+          onPress={()=>{onPayment("CASH");setQuickServe(true);}}>
           <Text style={[styles.modeLabel,quickServe&&styles.modeLabelActive]}>Quick Serve</Text>
         </Pressable>
       </View>
+      {tabId?<Text style={styles.sectionCopy}>This cart is assigned to a bar tab. Choose a normal payment method explicitly before switching to Quick Serve.</Text>:null}
       {attendantOnly&&getOwnCashShift&&onOwnCashShift?(
         <PosCashShiftPanel
           key={ready.membership.businessId+":"+ready.branch.id}
@@ -344,7 +347,7 @@ export function PosScreen({
                 accessibilityLabel={`Select ${method.label} payment`}
                 accessibilityState={{ selected: active, disabled: snapshot.checkoutBusy || !canSell }}
                 disabled={snapshot.checkoutBusy || !canSell}
-                onPress={() => {setTabId("");onPayment(method.value);}}
+                onPress={() => {onPayment(method.value);}}
                 style={({ pressed }) => [
                   styles.paymentChip,
                   active && styles.paymentChipActive,
@@ -361,12 +364,12 @@ export function PosScreen({
 
         {(tabAllowed||tabId)?<View style={{gap:8}}>
           <Text style={styles.paymentTitle}>Open bar tab</Text>
-          <Text style={styles.sectionCopy}>Select an identified customer tab for full credit. No cash or electronic collection occurs.</Text>
+          <Text style={styles.sectionCopy}>Add items to the cart, then select an identified customer tab for full credit. No cash or electronic collection occurs.</Text>
           {tabError?<Banner tone="warning" title="Tabs unavailable" message="Refresh tab balances before checkout."/>:null}
           {tabId&&!tabReady?<Banner tone="warning" title="Selected tab unavailable" message="Refresh or explicitly choose a normal payment method. Do not repeat a pending sale."/>:null}
-          {selected?<Text style={styles.sectionCopy}>Selected: {selected.label} · Customer {selected.customerId.slice(0,8)}</Text>:null}
+          {snapshot.tabIntent?<Text style={styles.sectionCopy}>Selected: {snapshot.tabIntent.selection.label} · Customer {snapshot.tabIntent.selection.customerId.slice(0,8)}</Text>:null}
           {tabs.length>12?<Input label="Find a tab" accessibilityLabel="Search open bar tabs" placeholder="Search tab label or customer reference" value={tabSearch} onChangeText={value=>{setTabSearch(value);setTabLimit(12);}}/>:null}
-          {visibleTabs.map(t=><Pressable key={t.tabId} accessibilityRole="button" accessibilityState={{selected:tabId===t.tabId}} disabled={snapshot.checkoutBusy||snapshot.syncing} style={[styles.paymentChip,tabId===t.tabId&&styles.paymentChipActive]} onPress={()=>{onPayment("CASH");setTabId(t.tabId);}}>
+          {visibleTabs.map(t=><Pressable key={t.tabId} accessibilityRole="button" accessibilityState={{selected:tabId===t.tabId}} disabled={snapshot.checkoutBusy||snapshot.syncing||!snapshot.cart.length} style={[styles.paymentChip,tabId===t.tabId&&styles.paymentChipActive]} onPress={()=>onSelectTab(tabSelection(t))}>
             <Text style={[styles.paymentChipText,tabId===t.tabId&&styles.paymentChipTextActive]}>{t.label} · Customer {t.customerId.slice(0,8)}</Text><Text style={styles.sectionCopy}>Outstanding {formatMoney(t.openMinor,currencyCode)}</Text>
           </Pressable>)}
           {matchingTabs.length>tabLimit?<Button variant="secondary" accessibilityLabel="Show more bar tabs" onPress={()=>setTabLimit(n=>n+12)}>Show more tabs</Button>:null}
