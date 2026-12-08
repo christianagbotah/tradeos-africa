@@ -1,5 +1,7 @@
 name: Build TradeOS iOS simulator preview
 on:
+  pull_request:
+    branches: [qa/native-combined-20261208]
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,6 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   simulator:
+    if: github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.base_ref == 'qa/native-combined-20261208' && github.head_ref == 'review/native-combined-preview-20261208' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-latest
     timeout-minutes: 90
     env:
@@ -15,6 +18,23 @@ jobs:
       EXPO_PUBLIC_TRADEOS_API_BASE: https://tradeosafrica.lightworldtech.com
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'pull_request' && github.base_ref == 'qa/native-combined-20261208' && github.head_ref == 'review/native-combined-preview-20261208' && github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.base.sha || github.sha }}
+      - name: Record exact preview source
+        id: preview-source
+        shell: bash
+        env:
+          REVIEW_PREVIEW: ${{ github.event_name == 'pull_request' && github.base_ref == 'qa/native-combined-20261208' && github.head_ref == 'review/native-combined-preview-20261208' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          if [ "$REVIEW_PREVIEW" = "true" ]; then
+            test "$actual" = 6fdc0e923c5019ba1bfcb4a32717c1efee261c5e
+            test "$(git rev-parse HEAD^{tree})" = 04aa6127240acea36d358775d40e6da89b2ca3f0
+          fi
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
+          echo "PREVIEW_SOURCE_SHA=$actual" >> "$GITHUB_ENV"
+          echo "Preview source: $actual"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -67,11 +87,11 @@ jobs:
           grep -q 'IOSSIMULATOR' "$RUNNER_TEMP/tradeos-platform.txt"
           mkdir -p preview-ios
           ditto -c -k --sequesterRsrc --keepParent "$app" preview-ios/TradeOS-Africa-iOS-Simulator.zip
-          printf 'SIMULATOR_ONLY\nsource=%s\narchitecture=%s\n' "$GITHUB_SHA" "$(uname -m)" > preview-ios/BUILD.txt
+          printf 'SIMULATOR_ONLY\nsource=%s\narchitecture=%s\n' "$PREVIEW_SOURCE_SHA" "$(uname -m)" > preview-ios/BUILD.txt
           (cd preview-ios && shasum -a 256 TradeOS-Africa-iOS-Simulator.zip > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: tradeos-ios-simulator-preview-${{ github.sha }}
+          name: tradeos-ios-simulator-preview-${{ steps.preview-source.outputs.sha }}
           path: preview-ios/
           if-no-files-found: error
           retention-days: 14
