@@ -175,13 +175,14 @@ export function PosScreen({
           <Text style={[styles.modeLabel,!quickServe&&styles.modeLabelActive]}>Standard POS</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Quick Serve food mode"
-          accessibilityState={{selected:quickServe,disabled:snapshot.checkoutBusy}}
-          disabled={snapshot.checkoutBusy}
+          accessibilityState={{selected:quickServe,disabled:snapshot.checkoutBusy||!!tabId}}
+          disabled={snapshot.checkoutBusy||!!tabId}
           style={[styles.modeOption,quickServe&&styles.modeActive]}
-          onPress={()=>{if(tabId){Alert.alert("Change to cash?","This cart is assigned to a bar tab. Choose Cash only if the customer is paying now.",[{text:"Keep tab",style:"cancel"},{text:"Use cash",onPress:()=>{onPayment("CASH");setQuickServe(true);}}]);return;}onPayment("CASH");setQuickServe(true);}}>
+          onPress={()=>{onPayment("CASH");setQuickServe(true);}}>
           <Text style={[styles.modeLabel,quickServe&&styles.modeLabelActive]}>Quick Serve</Text>
         </Pressable>
       </View>
+      {tabId?<Text style={styles.sectionCopy}>This cart is assigned to a bar tab. Choose a normal payment method explicitly before switching to Quick Serve.</Text>:null}
       {attendantOnly&&getOwnCashShift&&onOwnCashShift?(
         <PosCashShiftPanel
           key={ready.membership.businessId+":"+ready.branch.id}
