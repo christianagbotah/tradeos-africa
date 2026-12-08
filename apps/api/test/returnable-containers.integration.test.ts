@@ -47,6 +47,25 @@ describe("physical returnable packaging custody",()=>{
   const added={...retired,commandId:randomUUID(),kind:"ADD_USABLE",quantity:4,note:"Four physically counted replacement crates"};
   expect((await post("/events",added)).json().pool).toMatchObject({total:24,usable:24,outstanding:0,damaged:0});
   const read=await app.inject({method:"GET",url:endpoint+q,headers:a.headers});expect(read.statusCode,read.body).toBe(200);expect(read.json()).toMatchObject({pools:[{poolId:p.poolId,total:24,usable:24,outstanding:0,damaged:0}],customerBalances:[]});expect(read.json().events).toHaveLength(5);
+  const dayId=randomUUID(),shiftId=randomUUID(),openedAt=new Date(Date.now()-60000).toISOString();
+  const operation=async(mutationType:string,payload:object)=>{
+   const r=await app.inject({method:"POST",url:"/v1/sync",headers:a.headers,payload:{mutations:[{clientId:a.clientId,clientMutationId:randomUUID(),businessId:a.businessId,branchId:a.branchId,mutationType,occurredAt:openedAt,payload}]}});
+   expect(r.statusCode,r.body).toBe(200);expect(r.json().mutationResults[0].status,r.body).toBe("APPLIED");
+  };
+  const counts={poolId:p.poolId,staffShiftId:shiftId,commandId:randomUUID(),expectedUsable:24,expectedDamaged:0,customerOutstanding:0,countedUsable:23,countedDamaged:1,note:"Physical handover: one crate misclassified",physicalConfirmed:true};
+  expect((await post("/handovers",counts)).statusCode).toBe(409);
+  await operation("OPERATING_DAY_OPEN_CREATE",{dayId,businessDate:openedAt.slice(0,10),openingBalances:[]});
+  await operation("SHIFT_OPEN_CREATE",{dayId,shiftId,openingBalances:[]});
+  expect((await post("/handovers",{...counts,physicalConfirmed:false})).statusCode).toBe(400);
+  expect((await post("/handovers",{...counts,expectedUsable:23})).statusCode).toBe(409);
+  const handovers=await Promise.all([post("/handovers",counts),post("/handovers",counts)]);
+  expect(handovers.map(r=>r.statusCode).sort(),handovers.map(r=>r.body).join(";")).toEqual([200,201]);
+  expect(handovers[0]!.json().handover).toMatchObject({staffShiftId:shiftId,operatingDayId:dayId,usableVariance:-1,damagedVariance:1,totalVariance:0,matched:false});
+  expect((await post("/handovers",{...counts,commandId:randomUUID()})).statusCode).toBe(409);
+  const handoverRead=await app.inject({method:"GET",url:endpoint+"/handovers"+q,headers:a.headers});
+  expect(handoverRead.statusCode,handoverRead.body).toBe(200);expect(handoverRead.json().activeShift.shiftId).toBe(shiftId);expect(handoverRead.json().handovers).toHaveLength(1);
+  expect((await app.inject({method:"GET",url:endpoint+q,headers:a.headers})).json().pools[0]).toMatchObject({usable:24,damaged:0,outstanding:0});
+  await expect(pool.query("UPDATE returnable_container_handovers SET counted_usable=24 WHERE business_id=$1",[a.businessId])).rejects.toThrow(/immutable/);
   await expect(pool.query("UPDATE returnable_container_events SET quantity=quantity+1 WHERE business_id=$1",[a.businessId])).rejects.toThrow(/immutable/);
   expect((await pool.query("SELECT (SELECT count(*)::int FROM cashbook_entries WHERE business_id=$1) AS cash,(SELECT count(*)::int FROM inventory_movements WHERE business_id=$1) AS stock,(SELECT count(*)::int FROM sales WHERE business_id=$1) AS sales",[a.businessId])).rows[0]).toEqual({cash:0,stock:0,sales:0});
  },30000);
