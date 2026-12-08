@@ -1,0 +1,5 @@
+# Christmas six-event reconciliation rehearsal
+
+This dedicated hosted-only rehearsal models the actual live aggregate pattern (five SALE_COMPLETED and one PURCHASE_RECEIVED) without copying production data. Exact previous deployed API source 46ab0a68 creates the six events through authenticated canonical transactions on the original 60-file schema. Exact candidate 61fea9c2 applies its immutable 96-file inventory, then the actual retry-aware internal consumer must produce six matching durable receipts. Event identity and payload digest must survive migration, thirteen financial table digests must remain unchanged during delivery, and a repeat tick must be a no-op.
+
+No production data, external payments, real merchant accounts, secrets, deployment, database fence installation or manual publication timestamp updates. Passing this test is synthetic sequencing evidence only, not proof the live six events are settled. Root write-fence adapter, authorized signed release, independent recovery and real cutover remain required.
