@@ -109,7 +109,11 @@ export class MobileAppModel {
       if (next.phase === "READY" && next.online !== null) return this.loadCommerce();
       return next;
     } catch (error) {
-      this.state = { ...this.state, phase: "ERROR", bootstrap: null, error: safeMobileErrorMessage(error), syncing: false };
+      // An unverified identity must never retain another workspace's draft.
+      // Durable queued transactions belong to runtime storage, not this cart.
+      const hadDraft=this.state.cart.length>0;
+      this.state = { ...this.state, phase: "ERROR", bootstrap: null, commerce:null,commerceLoading:false,cart:[],tabIntent:undefined,paymentMethod:"CASH",saleNotice:null,
+        error: safeMobileErrorMessage(error)+(hadDraft?" The unsubmitted cart was cleared because the workspace could not be verified. Check Sales and Sync before recording a replacement.":""), syncing: false };
       return this.snapshot;
     } finally {this.transitionBusy=false;}
   }
@@ -135,7 +139,9 @@ export class MobileAppModel {
   async login(identifier: string, password: string): Promise<MobileAppSnapshot> {
     if(this.logoutPending||this.transitionBusy||this.state.checkoutBusy||this.state.syncing||this.state.phase==="READY")return this.snapshot;
     this.transitionBusy=true;++this.sessionGeneration;++this.commerceGeneration;
-    this.state = { ...this.state, phase: "BOOTING", error: null, syncing: false };
+    // Login is a new authentication boundary, even when the prior bootstrap
+    // failed and no old identity remains available for comparison.
+    this.state = { ...this.state, phase: "BOOTING",bootstrap:null,commerce:null,commerceLoading:false,cart:[],tabIntent:undefined,paymentMethod:"CASH",saleNotice:null,view:"SELL",error: null, syncing: false };
     try {
       const next = this.applyBootstrap(await this.runtime.login(identifier, password));
       if (next.phase === "READY" && next.online !== null) return this.loadCommerce();
@@ -349,7 +355,7 @@ export class MobileAppModel {
 
   private applyBootstrap(bootstrap: MobileBootstrapState): MobileAppSnapshot {
     const old=this.state.bootstrap;
-    if(old?.status==="READY"&&(bootstrap.status!=="READY"||old.user.id!==bootstrap.user.id||old.business.id!==bootstrap.business.id||old.branch.id!==bootstrap.branch.id||old.membership.role!==bootstrap.membership.role||old.membership.staffId!==bootstrap.membership.staffId||old.business.currencyCode!==bootstrap.business.currencyCode)){
+    if(bootstrap.status!=="READY"||old?.status!=="READY"||old.user.id!==bootstrap.user.id||old.business.id!==bootstrap.business.id||old.branch.id!==bootstrap.branch.id||old.membership.role!==bootstrap.membership.role||old.membership.staffId!==bootstrap.membership.staffId||old.business.currencyCode!==bootstrap.business.currencyCode){
       ++this.commerceGeneration;this.state={...this.state,commerce:null,commerceLoading:false,cart:[],tabIntent:undefined,paymentMethod:"CASH",saleNotice:null};
     }
     this.state = {
