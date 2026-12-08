@@ -32,15 +32,18 @@ CREATE VIEW customer_stock_reservation_balances AS
  COALESCE(sum(e.quantity) FILTER(WHERE e.kind='PICKUP'),0) AS picked_quantity,
  COALESCE(sum(e.quantity) FILTER(WHERE e.kind='CANCEL'),0) AS cancelled_quantity
  FROM customer_stock_reservations r LEFT JOIN customer_stock_reservation_events e ON e.reservation_id=r.id GROUP BY r.id;
-CREATE OR REPLACE FUNCTION marketplace_active_stock_holds(b uuid,br uuid,i uuid,u text) RETURNS numeric
- LANGUAGE sql VOLATILE AS $$
- SELECT COALESCE((SELECT sum(h.quantity) FROM marketplace_stock_holds h
- JOIN marketplace_pickup_requests r ON r.id=h.request_id
- WHERE h.business_id=b AND h.branch_id=br AND h.item_id=i AND h.stock_unit_code=u
- AND r.state IN ('REQUESTED','ACKNOWLEDGED') AND r.expires_at>clock_timestamp() AND r.stock_hold_expires_at>clock_timestamp()),0)
- + COALESCE((SELECT sum(r.remaining_quantity) FROM customer_stock_reservation_balances r
- WHERE r.business_id=b AND r.branch_id=br AND r.item_id=i AND r.stock_unit_code=u AND r.remaining_quantity>0),0)
- $$;
+CREATE OR REPLACE FUNCTION marketplace_active_stock_holds(b uuid,br uuid,i uuid,u text) RETURNS numeric LANGUAGE sql VOLATILE AS $$
+ SELECT COALESCE(sum(quantity),0) FROM (
+ SELECT h.quantity FROM marketplace_stock_holds h JOIN marketplace_pickup_requests r ON r.id=h.request_id
+ WHERE h.business_id=b AND h.branch_id=br AND h.item_id=i AND h.stock_unit_code=u AND r.state IN ('REQUESTED','ACKNOWLEDGED') AND r.expires_at>clock_timestamp() AND r.stock_hold_expires_at>clock_timestamp()
+ UNION ALL
+ SELECT h.quantity FROM marketplace_delivery_order_holds h JOIN marketplace_delivery_order_requests r ON r.id=h.order_id
+ WHERE h.business_id=b AND h.branch_id=br AND h.item_id=i AND h.stock_unit_code=u AND r.state='REQUESTED' AND r.expires_at>clock_timestamp()
+ UNION ALL
+ SELECT r.remaining_quantity AS quantity FROM customer_stock_reservation_balances r
+ WHERE r.business_id=b AND r.branch_id=br AND r.item_id=i AND r.stock_unit_code=u AND r.remaining_quantity>0
+ ) held
+$$;
 CREATE FUNCTION guard_customer_stock_basis() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF (NEW.stock_unit_code IS DISTINCT FROM OLD.stock_unit_code OR NEW.track_stock IS DISTINCT FROM OLD.track_stock OR NEW.is_active IS DISTINCT FROM OLD.is_active OR NEW.kind IS DISTINCT FROM OLD.kind)
