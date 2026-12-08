@@ -25,6 +25,7 @@ on:
       - feat/salon-tip-custody-20261207
       - feat/container-shift-handover-20261208
       - review/exact-0097-admission-20261208
+      - qa/christmas-merchant-storefront-20261208
   workflow_dispatch:
 
 # A newer PR head makes its earlier screenshot capture obsolete.
@@ -932,6 +933,70 @@ jobs:
               await page.getByRole("status").filter({hasText:"Publication status: PAUSED"}).waitFor();
               if((await fetch(publicUrl)).status!==404||await available()!==3)throw Error("Pausing storefront failed or changed inventory");
               console.log("Christmas merchant browser submission, independent synthetic approval, guest discovery, privacy and pause verified at "+width);
+              // Synthetic direct MoMo: merchant attestation only, no provider charge.
+              // Use a separate multi-unit item so existing first-sale assertions remain intact.
+              const bulkName="Launch Water Crate "+width;
+              const bulk=await request("/v1/catalog/items",{businessId,name:bulkName,sku:"LAUNCH-WATER-"+width,
+                kind:"PRODUCT",stockUnitCode:"crate",trackStock:true,
+                units:[{code:"crate",label:"crate",canPurchase:true,canSell:true,canStock:true,defaultSalePriceMinor:1600},
+                  {code:"bottle",label:"bottle",canPurchase:false,canSell:true,canStock:false,defaultSalePriceMinor:400}],
+                conversions:[{fromUnitCode:"crate",toUnitCode:"bottle",factor:4}],
+                openingStock:{branchId,quantity:2}});
+              const bulkId=bulk.item?.id;
+              if(!bulkId)throw Error("Multi-unit test item not created");
+              const bulkStock=async()=>Number((await request("/v1/inventory"+scope,null)).items.find(i=>i.id===bulkId)?.available);
+              const reportParams=new URLSearchParams({businessId,branchId,from:new Date(Date.now()-86400000).toISOString(),to:new Date(Date.now()+86400000).toISOString()});
+              const report=()=>request("/v1/reports/financial-summary?"+reportParams,null);
+              const beforeMomo=await report();
+              if(await bulkStock()!==2)throw Error("Multi-unit opening stock mismatch");
+              await page.goto(WEB+"/sell",{waitUntil:"domcontentloaded"});
+              await page.getByRole("button",{name:"Add "+bulkName+" (bottle) to cart",exact:true}).click();
+              await charge.click();
+              const momoCheckout=page.getByRole("dialog",{name:"Checkout",exact:true});
+              const momoTenders=momoCheckout.getByRole("group",{name:"Payment method",exact:true});
+              await momoTenders.getByRole("button",{name:"MoMo",exact:true}).click();
+              const momoRegion=momoCheckout.getByRole("region",{name:"Direct mobile money receipt",exact:true});
+              const momoConfirm=momoRegion.getByRole("checkbox",{name:/I confirm that/});
+              const recordMomo=momoCheckout.getByRole("button",{name:/^Record MoMo /});
+              await momoConfirm.waitFor();
+              if(await momoConfirm.isChecked()||await recordMomo.isEnabled())throw Error("Unattested direct MoMo can be submitted");
+              await momoConfirm.check();
+              await momoTenders.getByRole("button",{name:"Cash",exact:true}).click();
+              await momoTenders.getByRole("button",{name:"MoMo",exact:true}).click();
+              if(await momoConfirm.isChecked()||await recordMomo.isEnabled())throw Error("MoMo confirmation survived tender switch");
+              await momoConfirm.check();
+              const momoPosted=page.waitForResponse(r=>r.url().endsWith("/v1/sync")&&r.request().method()==="POST"&&
+                r.request().postDataJSON()?.mutations?.some(m=>m.mutationType==="SALE_CREATE"&&m.payload.lines?.some(line=>line.itemId===bulkId)));
+              await recordMomo.click();
+              const momoResponse=await momoPosted;
+              const momoMutation=momoResponse.request().postDataJSON().mutations.find(m=>m.mutationType==="SALE_CREATE"&&m.payload.lines?.some(line=>line.itemId===bulkId));
+              const momoResult=(await momoResponse.json()).mutationResults?.find(r=>r.clientMutationId===momoMutation.clientMutationId);
+              if(!momoResponse.ok()||momoMutation.payload.paymentMethod!=="MOMO"||momoMutation.payload.paymentProvider||
+                momoResult?.status!=="APPLIED"||momoResult.result?.status!=="COMPLETED"||momoResult.result?.totalMinor!==400)
+                throw Error("Direct MoMo not posted as an attested non-provider sale");
+              await momoCheckout.locator(".tos-success__title").filter({hasText:/^Sale complete$/}).waitFor({timeout:20000});
+              const momoSaleId=momoResult.result.saleId;
+              const momoSale=(await request("/v1/sales/"+encodeURIComponent(momoSaleId)+"?businessId="+encodeURIComponent(businessId),null)).sale;
+              if(momoSale?.status!=="COMPLETED"||momoSale.totalMinor!==400||momoSale.payments?.length!==1||
+                momoSale.payments[0].method!=="MOMO"||momoSale.payments[0].amountMinor!==400||momoSale.payments[0].status!=="SUCCEEDED"||
+                await bulkStock()!==1.75)throw Error("Direct MoMo payment or crate-to-bottle stock conversion mismatch");
+              const afterMomo=await report();
+              if(afterMomo.flow.netRevenueMinor!==beforeMomo.flow.netRevenueMinor+400||
+                afterMomo.flow.salesCount!==beforeMomo.flow.salesCount+1)throw Error("Direct MoMo did not reconcile in daily reporting");
+              const replayMomo=(await request("/v1/sync",{mutations:[momoMutation]})).mutationResults?.find(r=>r.clientMutationId===momoMutation.clientMutationId);
+              const finalMomo=await report();
+              if(replayMomo?.status!=="APPLIED"||replayMomo.result?.saleId!==momoSaleId||await bulkStock()!==1.75||
+                finalMomo.flow.netRevenueMinor!==afterMomo.flow.netRevenueMinor||finalMomo.flow.salesCount!==afterMomo.flow.salesCount)
+                throw Error("Direct MoMo replay duplicated money or stock");
+              await page.screenshot({path:EVIDENCE+"/direct-momo-"+width+".png"});screenshotCount++;
+              await momoCheckout.getByRole("button",{name:"Close checkout",exact:true}).click();
+              await momoCheckout.waitFor({state:"hidden"});
+              await page.goto(WEB+"/sales/receipt/"+encodeURIComponent(momoSaleId),{waitUntil:"domcontentloaded"});
+              const momoReceipt=page.locator("#tos-verified-receipt");
+              await momoReceipt.waitFor({timeout:20000});
+              if(!(await momoReceipt.innerText()).includes(bulkName))throw Error("Direct MoMo receipt omitted sold item");
+              await page.screenshot({path:EVIDENCE+"/direct-momo-receipt-"+width+".png"});screenshotCount++;
+              console.log("Direct MoMo attestation, unit conversion, reporting and exact replay verified at "+width);
               // Obtain a real rejected replay from the disposable API, then
               // represent its existing durable failed-queue entry on this test device.
               const conflictingReturn={...returnMutation,payload:{...returnMutation.payload,reason:"Synthetic conflicting replay"}};
