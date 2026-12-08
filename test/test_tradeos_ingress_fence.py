@@ -59,7 +59,13 @@ http {{
                 conn=http.client.HTTPConnection("127.0.0.1",port,timeout=2)
                 try:
                     conn.request(method,path,body=b"{}" if method=="POST" else None,headers={"Host":host})
-                    response=conn.getresponse();response.read();return response.status
+                    response=conn.getresponse();response.read()
+                    if response.status==503:
+                        self.assertIn("no-store",response.getheader("Cache-Control",""))
+                        self.assertEqual(response.getheader("Retry-After"),"60")
+                    elif response.status==200:
+                        self.assertNotIn("no-store",response.getheader("Cache-Control",""))
+                    return response.status
                 finally:conn.close()
             routes=[("merchant.test","GET","/"),("merchant.test","POST","/v1/sync"),("merchant.test","POST","/v1/payments/hubtel/notifications"),("admin.test","POST","/api/admin/session/login"),("admin.test","GET","/health")]
             try:
