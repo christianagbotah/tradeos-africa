@@ -1,8 +1,8 @@
 /** Exact source review proposal only. No deployment authority, no SQL execution.
  * Existing installed promotion rules remain unchanged. */
 import {assessMigrationLedger} from './check-promotion-migrations.mjs';
-export const REVIEW_SOURCE='fdc3a1bf09b3efa9c57c532e598de1dda25490b5';
-export const REVIEW_TREE='6a2091066716b8d28b93485ae0577fd413a16621';
+export const REVIEW_SOURCE='248da35b84beac2c856265ca9c22a6d993b16fa2';
+export const REVIEW_TREE='174a3941d92c15dd2a2e3a3e4a6fb5c4b274795d';
 export const REVIEW_INVENTORY=Object.freeze({
   "0001_core.sql": "12f0267076e6fc50732e7adbe0551e90ac53e5e8863f07057276eef08ffee469",
   "0002_platform_control_plane.sql": "2233527aa9272e8be12e697c2122c854e4a4b5f0899dbf051d9297d2154937cd",

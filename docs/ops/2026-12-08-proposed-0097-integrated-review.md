@@ -1,7 +1,7 @@
 # Exact integrated candidate — review only
 
-Source: `fdc3a1bf09b3efa9c57c532e598de1dda25490b5`
-Tree: `6a2091066716b8d28b93485ae0577fd413a16621`
+Source: `248da35b84beac2c856265ca9c22a6d993b16fa2`
+Tree: `174a3941d92c15dd2a2e3a3e4a6fb5c4b274795d`
 
 The proposal contains 96 SQL files through 0097 (0083 reserved). All 82 earlier files match the previous exact review inventory byte-for-byte. From deployed schema 0060, 36 migrations remain. This is a source inventory, not a signed release, not production acceptance and not permission to apply migrations.
 
@@ -14,6 +14,10 @@ The proposal contains 96 SQL files through 0097 (0083 reserved). All 82 earlier 
 - Real authenticated business and platform-admin UAT, native device acceptance and merchant provider evidence. Do not enable live electronic collections on synthetic proof or ambiguous provider cancellation.
 - Approved root coordinator and signed controlled cutover. Retain active and one verified rollback release.
 
-Cash advances and refunds, reservations, commissions, tips, container custody and handovers are proposed features; electronic advances/refunds and native tab selection remain incomplete. Direct checkout qualification was still running when this inventory was recorded.
+Cash advances and refunds, reservations, commissions, tips, container custody and handovers are proposed features; electronic advances/refunds and native tab selection remain incomplete. Direct checkout CI and responsive browser acceptance passed on the parent runtime source fdc3a1bf. The security-patched source requires fresh integrated qualification.
 
 This review module must never be imported as an authorization path. No migration execution, production access or gate modification is part of this proposal.
+
+## Dependency security checkpoint
+
+The production dependency audit of the parent runtime reported 34 findings: 1 high, 25 moderate and 8 low. The patched lockfile (SHA-256 e30dbca6af7d3a90ec6e22222c8b8ef7cbca824c5e1a2b5f0a7c57d17ad4e2be) reports zero in every severity category using pnpm 10.17.1. The actual committed five dependency files match the registry-resolved lock-only update. No migration changed. Upgrades include Next 16.4.5, Fastify 5.12.6, Nodemailer 10.1.4, cross-spawn 7.1.1, node-forge 1.4.4, fast-uri 3.1.9/4.2.3 and terser 5.51.3. Scoped minimatch 11.0.10 override for Expo fingerprint crosses a major boundary; verify Android/iOS packaging and fingerprint compatibility before distributing. The existing Expo react-dom/react peer mismatch remains a warning, not a resolved compatibility issue. Audit results are a registry snapshot, not proof of absence of exploitable application defects.
