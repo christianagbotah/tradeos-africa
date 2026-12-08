@@ -91,7 +91,7 @@ export function CustomerWorkspace() {
           <p className="tos-page__subtitle">Track walk-in and credit customers. Outstanding balances update automatically from credit sales and payments.</p>
         </div>
         <div className="tos-page__actions">
-          {session && ["OWNER","ADMIN"].includes(role) ? <Link className="tos-btn tos-btn--outline" href="/customers/advances">Customer advances</Link> : null}
+          {session && ["OWNER","ADMIN"].includes(role) ? <><Link className="tos-btn tos-btn--outline" href="/customers/advances">Customer advances</Link><Link className="tos-btn tos-btn--outline" href="/customers/reservations">Stock reservations</Link></> : null}
           <Button variant="outline" icon={<IconRefresh className="tos-btn__icon" />} onClick={() => void refreshCustomers()}>Refresh</Button>
           {canWrite ? (
             <Button variant="gold" icon={<IconPlus className="tos-btn__icon" />} onClick={() => setFormOpen(true)}>Add customer</Button>
