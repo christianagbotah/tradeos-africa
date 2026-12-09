@@ -41,6 +41,8 @@ type CancellationAssessment = {
 
 function readableReason(value: string): string {
   const explanations: Record<string, string> = {
+    CHECKOUT_PAYMENT_SET_MISMATCH: "The original sale has an unexpected payment method or more than one payment record. Reconcile the payment set before requesting a cancellation.",
+    CHECKOUT_MONEY_BASIS_MISMATCH: "The original sale, payment and checkout do not agree on amount or currency. Reconcile the original records; do not restore stock or create a replacement sale.",
     HISTORICAL_STOCK_COST_ALLOCATION_MISSING:
       "This older sale did not record a separate historic cost for every stock item. Do not reconstruct it using today's stock valuation.",
     SOURCE_COST_BASIS_MISMATCH:

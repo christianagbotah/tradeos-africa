@@ -19,6 +19,8 @@ export const MERCHANT_GATEWAY_SCHEMAS:readonly Schema[]=[
   {providerCode:"PAYSTACK",fields:[
     {id:"secretKey",label:"Paystack Secret Key",required:true,secret:true},
     {id:"publicKey",label:"Paystack Public Key (optional)",required:false,secret:false},
+    {id:"webhookSecret",label:"Paystack Webhook Signing Secret (optional)",required:false,secret:true,
+      hint:"Use the whsec_ secret for this same TEST or LIVE account, not your payment API key. Saving does not enable webhook processing."},
   ]},
   {providerCode:"FLUTTERWAVE",fields:[
     {id:"secretKey",label:"Flutterwave Secret Key",required:true,secret:true},
@@ -97,6 +99,9 @@ export function validateMerchantGatewayCredentials(provider:GatewayCode,
     !result.secretKey!.startsWith(environment==="TEST"?"sk_test_":"sk_live_"))
     throw new AuthError("Enter a matching Paystack "+environment+" Secret Key.",
       400,"GATEWAY_MERCHANT_KEY_ENV_MISMATCH");
+  if(provider==="PAYSTACK"&&result.webhookSecret!==undefined&&!/^whsec_[A-Za-z0-9_-]{8,505}$/.test(result.webhookSecret))
+    throw new AuthError("Enter the Paystack webhook signing secret for this account.",
+      400,"GATEWAY_MERCHANT_FIELD_INVALID");
   if(provider==="FLUTTERWAVE"&&
     !result.secretKey!.startsWith(environment==="TEST"?"FLWSECK_TEST-":"FLWSECK-"))
     throw new AuthError("Enter a matching Flutterwave "+environment+" Secret Key.",

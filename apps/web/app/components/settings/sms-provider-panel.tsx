@@ -3,7 +3,8 @@
 import { confirmAction } from "../ui/action-dialog";
 import { useActionFeedbackMessages } from "../ui/action-feedback";
 
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
+import {credentialSaveBlock,smsTestBlock,normalizeGhanaTestNumber} from "./provider-action-readiness";
 import {getOfflineQueue} from "../../../lib/offline-sync";
 import {readApiErrorMessage} from "../../../lib/auth-fetch";
 import {Button} from "../ui/button";
@@ -54,15 +55,21 @@ export function SmsProviderPanel(){
   const [message,setMessage]=useState<string|null>(null);
   useActionFeedbackMessages(message,error);
   const [testNumber,setTestNumber]=useState("");
+  const [testPassword,setTestPassword]=useState("");
+  const actionLock=useRef(false);
   const [confirmNumber,setConfirmNumber]=useState(false);
   const [testBusy,setTestBusy]=useState(false);
   const [testRequestId,setTestRequestId]=useState<string|null>(null);
   const [testResult,setTestResult]=useState<string|null>(null);
   const selected=PROVIDERS.find(x=>x.code===provider)!;
   const current=data?.connections.find(x=>x.providerCode===provider);
+  const actionBusy=busy||testBusy;
+  const missingFields=[...(!apiSecret.trim()?[selected.secretLabel]:[]),...(!senderId.trim()?[selected.senderLabel]:[]),...(selected.accountLabel&&!accountId.trim()?[selected.accountLabel]:[])];
+  const saveBlock=credentialSaveBlock({online,busy:actionBusy,vaultReady:data?.vaultReady===true,missingFields,password,alreadySaved:current?.status==="SAVED_UNVERIFIED"});
+  const testBlock=smsTestBlock({online,busy:actionBusy,vaultReady:data?.vaultReady===true,canManage,saved:provider==="HUBTEL_SMS"&&current?.status==="SAVED_UNVERIFIED",number:testNumber,consent:confirmNumber,password:testPassword});
 
   useEffect(()=>{
-    setData(null);setError(null);setApiSecret("");setPassword("");
+    setData(null);setError(null);setApiSecret("");setPassword("");setTestPassword("");
     if(!businessId||!online||!canManage){setLoading(false);return;}
     let active=true;setLoading(true);
     void getOfflineQueue().authenticatedFetch(
@@ -80,22 +87,22 @@ export function SmsProviderPanel(){
 
   useEffect(()=>{
     setTestNumber("");setConfirmNumber(false);setTestRequestId(null);
-    setTestResult(null);
-  },[businessId,provider]);
+    setTestResult(null);setTestPassword("");setMessage(null);setError(null);setShowSecret(false);
+  },[businessId,provider,online,canManage]);
 
   useEffect(()=>{
     const record=data?.connections.find(x=>x.providerCode===provider);
     setSenderId(record?.senderId??"");setAccountId(record?.accountId??"");
-    setApiSecret("");setPassword("");setError(null);setMessage(null);
+    setApiSecret("");setPassword("");setTestPassword("");
   },[data,provider]);
 
   async function mutate(kind:"save"|"revoke"){
-    if(!businessId||!online||!data||busy||!password)return;
-    if(kind==="save"&&(!data.vaultReady||!apiSecret||!senderId))return;
-    if(kind==="revoke"&&(!current||current.status==="REVOKED"||
-      !await confirmAction("Revoke this SMS API credential?")))return;
-    setBusy(true);setError(null);setMessage(null);
+    if(!businessId||!online||!canManage||!data||actionBusy||actionLock.current||!password)return;
+    if(kind==="save"&&saveBlock)return;
+    if(kind==="revoke"&&(!current||current.status==="REVOKED"))return;
+    actionLock.current=true;setBusy(true);setError(null);setMessage(null);
     try{
+      if(kind==="revoke"&&!await confirmAction("Revoke this SMS API credential?"))return;
       const response=await getOfflineQueue().authenticatedFetch(
         "/v1/businesses/"+encodeURIComponent(businessId)+
         "/sms-providers/connections/"+provider,{
@@ -116,23 +123,24 @@ export function SmsProviderPanel(){
       setRefresh(x=>x+1);
     }catch(e){setError(e instanceof Error?e.message:
       "Could not save SMS connection.");}
-    finally{setBusy(false);setApiSecret("");setPassword("");}
+    finally{actionLock.current=false;setBusy(false);setPassword("");}
   }
   async function sendOneHubtelSmsTest(){
-    if(provider!=="HUBTEL_SMS"||!businessId||!online||!canManage||
-       !current||current.status!=="SAVED_UNVERIFIED"||testBusy||busy||
-       !confirmNumber||!testNumber.trim()||!password)return;
-    if(!await confirmAction("Send ONE Hubtel SMS to your own test number? "+
-      "Hubtel may charge your SMS account. This does not enable bulk SMS."))return;
-    const id=testRequestId??crypto.randomUUID();
-    setTestRequestId(id);setTestBusy(true);setError(null);setTestResult(null);
+    if(!businessId||testBlock||actionLock.current)return;
+    const recipient=normalizeGhanaTestNumber(testNumber);
+    if(!recipient)return;
+    actionLock.current=true;setTestBusy(true);setError(null);setTestResult(null);
     try{
+      if(!await confirmAction("Send ONE Hubtel SMS to your own test number? "+
+        "Hubtel may charge your SMS account. This does not enable bulk SMS."))return;
+      const id=testRequestId??crypto.randomUUID();
+      setTestRequestId(id);
       const response=await getOfflineQueue().authenticatedFetch(
         "/v1/businesses/"+encodeURIComponent(businessId)+
         "/sms-providers/HUBTEL_SMS/test-send",{
           method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({clientRequestId:id,recipient:testNumber,
-            confirmOwnership:true,currentPassword:password}),
+          body:JSON.stringify({clientRequestId:id,recipient,
+            confirmOwnership:true,currentPassword:testPassword}),
         });
       if(!response.ok)throw new Error(await readApiErrorMessage(response));
       const payload=await response.json() as {test:{state:string;
@@ -143,10 +151,9 @@ export function SmsProviderPanel(){
           " (message ID: "+payload.test.providerMessageId+")":"")+
         ". Delivery is not yet confirmed.":
         "Provider outcome unknown. Do not send again; check Hubtel SMS portal.");
-      setPassword("");
     }catch(e){setError(e instanceof Error?e.message:
       "Hubtel SMS test could not be completed. Avoid retrying until reviewed.");}
-    finally{setTestBusy(false);}
+    finally{actionLock.current=false;setTestBusy(false);setTestPassword("");}
   }
   if(!session)return null;
   return <section className="tos-settings__panel" aria-label="SMS and messaging providers"
@@ -167,7 +174,7 @@ export function SmsProviderPanel(){
       maxWidth:680,minWidth:0}}>
       <label htmlFor="sms-provider-select">SMS service provider</label>
       <select id="sms-provider-select" className="tos-input" value={provider}
-        disabled={!online||busy}
+        disabled={!online||actionBusy}
         onChange={e=>setProvider(e.target.value as Provider)}>
         {PROVIDERS.map(x=><option value={x.code} key={x.code}>{x.name}</option>)}
       </select>
@@ -189,12 +196,12 @@ export function SmsProviderPanel(){
       {selected.accountLabel?<><label htmlFor="sms-account-id">
         {selected.accountLabel}</label>
         <input id="sms-account-id" className="tos-input" value={accountId}
-          maxLength={128} disabled={busy||!online||!data.vaultReady}
+          maxLength={128} disabled={actionBusy||!online||!data.vaultReady}
           placeholder={selected.code==="TWILIO"?"AC…":"Your SMS client ID"}
           onChange={e=>setAccountId(e.target.value)}/></>:null}
       <label htmlFor="sms-sender-id">{selected.senderLabel}</label>
       <input id="sms-sender-id" className="tos-input" value={senderId}
-        maxLength={40} disabled={busy||!online||!data.vaultReady}
+        maxLength={40} disabled={actionBusy||!online||!data.vaultReady}
         placeholder={provider==="TWILIO"?"+233XXXXXXXXX":"Your approved brand name"}
         onChange={e=>setSenderId(e.target.value)}/>
       <label htmlFor="sms-api-secret">{selected.secretLabel}</label>
@@ -203,8 +210,8 @@ export function SmsProviderPanel(){
           style={{flex:"1 1 240px",minWidth:0}}
           type={showSecret?"text":"password"} autoComplete="off"
           maxLength={256} value={apiSecret}
-          disabled={busy||!online||!data.vaultReady}
-          placeholder="Paste API secret from provider dashboard"
+          disabled={actionBusy||!online||!data.vaultReady}
+          placeholder={current?.status==="SAVED_UNVERIFIED"?"Saved securely — enter a new secret only to replace":"Paste API secret from provider dashboard"}
           onChange={e=>setApiSecret(e.target.value)}/>
         <Button type="button" variant="outline"
           onClick={()=>setShowSecret(x=>!x)}>
@@ -215,20 +222,21 @@ export function SmsProviderPanel(){
         (authorize sensitive change)</label>
       <input id="sms-account-password" className="tos-input" type="password"
         autoComplete="current-password" maxLength={200}
-        value={password} disabled={busy||!online}
+        value={password} disabled={actionBusy||!online}
         onChange={e=>setPassword(e.target.value)}/>
       <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
         <Button type="button" variant="primary" loading={busy}
-          disabled={busy||!online||!data.vaultReady||!apiSecret||
-            !senderId||!password||Boolean(selected.accountLabel&&!accountId)}
+          disabled={Boolean(saveBlock)} aria-describedby="sms-save-readiness"
           onClick={()=>void mutate("save")}>Save encrypted credentials</Button>
         <Button type="button" variant="outline"
-          disabled={busy||!online||!password||!current||
+          disabled={actionBusy||!online||!password||!current||
             current.status==="REVOKED"}
           onClick={()=>void mutate("revoke")}>Revoke credentials</Button>
         <Button type="button" variant="outline"
-          disabled={busy||!online} onClick={()=>setRefresh(x=>x+1)}>Refresh</Button>
+          disabled={actionBusy||!online} onClick={()=>setRefresh(x=>x+1)}>Refresh</Button>
       </div>
+      <p id="sms-save-readiness" role="status" className="tos-callout">{saveBlock??"Ready to save your encrypted credentials."}</p>
+      {message?<p className="tos-callout" role="status">{message}</p>:null}
       {provider==="HUBTEL_SMS"&&current?.status==="SAVED_UNVERIFIED"?
         <div style={{border:"1px solid var(--tos-color-border,#cbd5e1)",
           borderRadius:10,padding:14,display:"grid",gap:10,minWidth:0}}>
@@ -250,17 +258,16 @@ export function SmsProviderPanel(){
               disabled={!online||testBusy||busy}/>
             <span>I own or control this number and authorize one SMS test.</span>
           </label>
-          <small>Enter your current TradeOS password in the field above
-            to authorize the test. One attempt per ten minutes; uncertain
-            provider outcomes must be reviewed, not retried.</small>
+          <label htmlFor="hubtel-sms-test-password">Current TradeOS password (authorize this SMS test)</label>
+          <input className="tos-input" id="hubtel-sms-test-password" type="password" autoComplete="current-password" maxLength={200} value={testPassword} disabled={!online||actionBusy} onChange={e=>setTestPassword(e.target.value)}/>
+          <small>One attempt per ten minutes; uncertain provider outcomes must be reviewed, not retried. You do not need to enter your saved SMS API secret again.</small>
+          <p id="sms-test-readiness" role="status">{testBlock??"Ready to send one test SMS."}</p>
           <div><Button type="button" variant="outline" loading={testBusy}
-            disabled={!online||busy||testBusy||!confirmNumber||
-              !testNumber.trim()||!password}
+            disabled={Boolean(testBlock)} aria-describedby="sms-test-readiness"
             onClick={()=>void sendOneHubtelSmsTest()}>
             Send one Hubtel SMS test</Button></div>
           {testResult?<p className="tos-callout" role="status">{testResult}</p>:null}
         </div>:null}
-      {message?<p className="tos-callout" role="status">{message}</p>:null}
       <p className="tos-callout">{data.notice} Saving never sends an SMS.
         Only the separate confirmed one-message Hubtel test can send a message;
         automated messaging requires its own authorization and delivery controls.</p>

@@ -15,6 +15,12 @@ type CheckoutRow = {
   attempt_state: string;
   amount_minor: string;
   currency_code: string;
+  sale_amount_minor: string;
+  payment_amount_minor: string;
+  sale_currency_code: string;
+  payment_currency_code: string;
+  payment_method: string;
+  payment_count: string;
   created_at: Date;
 };
 type SaleLine = {
@@ -74,6 +80,10 @@ async function assessCancellationSnapshot(pool:DatabaseClient,input:{businessId:
     `SELECT s.id AS sale_id,s.branch_id,s.status AS sale_status,
             p.status AS payment_status,a.state AS attempt_state,
             a.expected_amount_minor::text AS amount_minor,a.currency_code,
+            s.total_minor::text AS sale_amount_minor,p.amount_minor::text AS payment_amount_minor,
+            s.currency_code AS sale_currency_code,p.currency_code AS payment_currency_code,
+            p.method AS payment_method,
+            (SELECT count(*)::text FROM payments allp WHERE allp.business_id=s.business_id AND allp.sale_id=s.id) AS payment_count,
             a.created_at
        FROM hubtel_sale_checkout_attempts a
        JOIN sales s ON s.id=a.sale_id AND s.business_id=a.business_id
@@ -114,6 +124,19 @@ async function assessCancellationSnapshot(pool:DatabaseClient,input:{businessId:
   )).rows;
 
   const blockers = new Set<string>();
+  const amountMinor=safeMinor(checkout.amount_minor,"amount");
+  // A matched attempt/payment join alone does not prove the sale has only
+  // one tender or that its money identities still agree. Treat inconsistent
+  // snapshots as explicit review blockers, never as reversal evidence.
+  if (checkout.payment_count !== "1" || !["MOMO","CARD"].includes(checkout.payment_method)) {
+    blockers.add("CHECKOUT_PAYMENT_SET_MISMATCH");
+  }
+  if (amountMinor<=0 || safeMinor(checkout.sale_amount_minor,"sale amount")!==amountMinor ||
+      safeMinor(checkout.payment_amount_minor,"payment amount")!==amountMinor ||
+      checkout.currency_code!=="GHS" || checkout.sale_currency_code!==checkout.currency_code ||
+      checkout.payment_currency_code!==checkout.currency_code) {
+    blockers.add("CHECKOUT_MONEY_BASIS_MISMATCH");
+  }
   if (checkout.sale_status !== "OPEN" || checkout.payment_status !== "PENDING" ||
       checkout.attempt_state === "RECONCILED") {
     blockers.add("SALE_OR_PAYMENT_ALREADY_SETTLED");
@@ -201,7 +224,7 @@ async function assessCancellationSnapshot(pool:DatabaseClient,input:{businessId:
     saleId: checkout.sale_id,
     branchId: checkout.branch_id,
     currencyCode: checkout.currency_code,
-    checkoutAmountMinor: safeMinor(checkout.amount_minor, "amount"),
+    checkoutAmountMinor: amountMinor,
     recordedCostBasisMinor,
     costEvidenceComplete: ![
       "SALE_LINES_MISSING","HISTORICAL_STOCK_COST_ALLOCATION_MISSING",
