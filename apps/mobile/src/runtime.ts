@@ -34,6 +34,7 @@ import {canCollectCustomerPayment,paymentMethods,type CustomerReceiptInput,type 
 import {allowsNativeTab,verifySelectedTab,type NativeTabSelection} from "./native-bar-tab-model";
 import {verifyMobileQuote} from "./mobile-price-review";
 import { MobilePersistence } from "./storage";
+import {localRejectionMetadata} from "./workspace-review";
 
 type RuntimeApi = Pick<
   MobileApiClient,
@@ -558,7 +559,7 @@ export class MobileRuntime {
     if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
     const evidence=selected.ids.length?await this.options.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids):null;
     if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
-    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[]};
+    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[],rejections:localRejectionMetadata(snapshot,scope,selected.ids)};
   }
 
   async getQueueState(): Promise<QueueState> {

@@ -6,6 +6,8 @@ import type {SaleReversal} from "../sale-reversal";
 import type {ReceiptOutcome} from "../customer-payment";
 import type {MobileActionFeedback} from "../action-feedback";
 import {HeldReceiptEvidenceCard} from "./HeldReceiptEvidenceCard";
+import {SyncReviewCard} from "./SyncReviewCard";
+import {canReviewReceipts,rejectedTransactionGuidance} from "../workspace-review";
 import type {MobileRuntime} from "../runtime";
 import { PostedSalesHistory } from "./PostedSalesHistory";
 import type { MobileApiClient } from "../api-client";
@@ -49,12 +51,13 @@ export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFee
           <QueueMetric label="Held for review" value={queue.blocked} color={queue.blocked>0?colors.info:colors.textStrong}/>
           <QueueMetric label="Needs review" value={queue.failed} color={queue.failed>0?colors.danger:colors.textStrong}/>
         </View>
-        {queue.blocked>0?<Text style={styles.helperText}>Records from other branches or operators, and records without original operator attribution, remain on this device. Switch to the original workspace or contact your administrator. Do not enter replacement transactions.</Text>:null}
+        {queue.blocked>0?<Text style={styles.helperText}>Records from other branches or operators, and records without original operator attribution, remain on this device. Switch to the original workspace. {canReviewReceipts(ready.membership.role)?"Review the original references below or contact TradeOS support.":"Ask your business owner or administrator for help."} Do not enter replacement transactions.</Text>:null}
         {snapshot.online === false?<Banner tone="info" title="Working offline" message="Pending records will sync automatically when you reconnect."/>:null}
-        {queue.failed>0?<Banner tone="danger" title="Needs review" message="Rejected transactions are preserved on this device. Contact your business administrator for supervised reconciliation. Do not create a replacement transaction."/>:null}
+        {queue.failed>0?<Banner tone="danger" title="Needs review" message={rejectedTransactionGuidance(ready.membership.role)}/>:null}
       </Card>
 
-      {["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role)&&<HeldReceiptEvidenceCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} online={snapshot.online===true} disabled={snapshot.syncing||snapshot.checkoutBusy} load={onLookupHeldReceipts}/>}
+      {canReviewReceipts(ready.membership.role)&&<HeldReceiptEvidenceCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} online={snapshot.online===true} disabled={snapshot.syncing||snapshot.checkoutBusy} load={onLookupHeldReceipts}/>}
+      {canReviewReceipts(ready.membership.role)&&queue.failed>0?<SyncReviewCard key={JSON.stringify([ready.user.id,ready.membership.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
       <PostedSalesHistory
         key={ready.user.id+":"+ready.membership.businessId+":"+ready.branch.id+":"+ready.membership.role}
         api={api} userId={ready.user.id} businessId={ready.membership.businessId} branchId={ready.branch.id}
