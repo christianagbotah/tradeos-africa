@@ -54,6 +54,7 @@ describe("tenant business briefing", () => {
       headers: owner.headers,
     });
     expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("private, no-store, max-age=0");
     const briefing = response.json();
     expect(briefing).toMatchObject({
       businessId: owner.businessId,
@@ -96,6 +97,31 @@ describe("tenant business briefing", () => {
     expect((await app.inject({ method: "GET", url: route(a.businessId, a.branchId), headers: a.headers })).statusCode).toBe(403);
   });
 
+  it("protects intelligence responses and failures from HTTP caching and rejects inactive branch scope",async()=>{
+    const a=await createOwner("private-response"),b=await createOwner("private-other");
+    const scope="?businessId="+a.businessId+"&branchId="+a.branchId;
+    for(const endpoint of ["briefing","attention","actions","automation","notifications","activity-feed","activity-feed/status"]){
+      const url="/v1/intelligence/"+endpoint+scope;
+      const own=await app.inject({method:"GET",url,headers:a.headers});
+      expect(own.statusCode,endpoint).toBe(200);
+      expect(own.headers["cache-control"],endpoint).toBe("private, no-store, max-age=0");
+      const foreign=await app.inject({method:"GET",url,headers:b.headers});
+      expect(foreign.statusCode,endpoint).toBe(403);
+      expect(foreign.headers["cache-control"],endpoint).toBe("private, no-store, max-age=0");
+      const anonymous=await app.inject({method:"GET",url});
+      expect(anonymous.statusCode,endpoint).toBe(401);
+      expect(anonymous.headers["cache-control"],endpoint).toBe("private, no-store, max-age=0");
+    }
+    const invalid=await app.inject({method:"GET",url:route(a.businessId,a.branchId,"year"),headers:a.headers});
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.headers["cache-control"]).toBe("private, no-store, max-age=0");
+    await pool.query("UPDATE branches SET is_active=false WHERE id=$1 AND business_id=$2",[a.branchId,a.businessId]);
+    for(const endpoint of ["briefing","attention","actions","automation","notifications","activity-feed"]){
+      const response=await app.inject({method:"GET",url:"/v1/intelligence/"+endpoint+scope,headers:a.headers});
+      expect(response.statusCode,endpoint).toBe(404);
+      expect(response.headers["cache-control"]).toBe("private, no-store, max-age=0");
+    }
+  });
   it("matches authoritative posted sales and never invents separate accounting totals", async () => {
     const owner = await createOwner("posted");
     const supplier = await app.inject({ method: "POST", url: "/v1/suppliers", headers: owner.headers,
