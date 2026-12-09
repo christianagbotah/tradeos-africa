@@ -4,6 +4,7 @@ import type {MarketplaceDetailResponse,PickupRequest,PickupRequestInput,PickupRe
 import {parseMarketplaceStockChanges,pickupQuantityLimit,pickupAvailabilityLabel,reconcilePickupQuantities,pickupRecoveryKey,decodePickupRecovery,pickupRetryFresh,pickupMatchesRecovery,type MarketplaceStockChange} from "@tradeos/contracts";
 import {generateUuid} from "../../lib/offline-sync";
 import styles from "./near-me.module.css";
+import {confirmAction} from "../components/ui/action-dialog";
 import {DeliveryQuotePanel} from "./delivery-quote-panel";
 const path="/v1/marketplace/pickup-requests";
 const money=(n:number,c:string)=>(c==="GHS"?"₵":c+" ")+(n/100).toLocaleString("en-GH",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -62,8 +63,8 @@ export function PickupPanel({detail,onRefreshStock}:{detail:MarketplaceDetailRes
   });
  }
  function discardRecovery(){
-  if(!session||!pending||!window.confirm("Discard the local recovery reference? This does not cancel a submitted order. Check request history first."))return;
-  void run(async()=>{clearRecovery(session,pending);setPending(null);setCart(null);setNotice("Local reference discarded. Check your request history before starting a new request.");});
+  if(!session||!pending||pending.userId!==session.userId)return;
+  const record=pending;void run(async()=>{if(!await confirmAction("Discard the local recovery reference? This does not cancel a submitted order. Check request history first.",{title:"Discard recovery reference",confirmLabel:"Discard reference",danger:true})||!live.current)return;clearRecovery(session,record);setPending(null);setCart(null);setNotice("Local reference discarded. Check your request history before starting a new request.");});
  }
  async function refresh(s:Session){const result=await request<PickupRequestList>(path,"GET",undefined,s);if(live.current)setOrders(result.requests);}
  function signIn(e:FormEvent){e.preventDefault();void run(async()=>{
