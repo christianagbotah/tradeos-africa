@@ -32,3 +32,24 @@ export function smsFields(provider:SmsProvider,secret:string,sender:string,accou
  if(provider==="HUBTEL_SMS"&&(!accountId||accountId.length>128||/[\r\n]/.test(accountId)))throw new Error("Enter the Hubtel SMS Client ID.");
  return {apiSecret:secret,senderId,accountId:provider==="TWILIO"||provider==="HUBTEL_SMS"?accountId:null};
 }
+
+/** A test result is provider acceptance evidence, never delivery or bulk permission. */
+export type HubtelSmsTestResponse={test:{state:"INITIATING"|"ACCEPTED"|"OUTCOME_UNKNOWN";providerMessageId:string|null;delivered:false;bulkSendingEnabled:false};replayed:boolean};
+export function normalizeHubtelTestNumber(value:string):string|null{
+ const digits=value.replace(/[\s()-]/g,"").replace(/^\+/,"");
+ const number=digits.startsWith("0")?"233"+digits.slice(1):digits;
+ return /^233[0-9]{9}$/.test(number)?number:null;
+}
+export function nativeHubtelTestBlock(input:{enabled:boolean;provider:SmsProvider;vaultReady:boolean;saved:boolean;number:string;consent:boolean;password:string;needsReview:boolean}):string|null{
+ if(!input.enabled)return "Go online and finish any active action first.";
+ if(input.provider!=="HUBTEL_SMS"||!input.saved||!input.vaultReady)return "Save your Hubtel SMS credentials in the secure vault first.";
+ if(input.needsReview)return "Review the previous uncertain test with Hubtel before sending another.";
+ if(!normalizeHubtelTestNumber(input.number))return "Enter a complete Ghana mobile number.";
+ if(!input.consent)return "Confirm that you own or control the number.";
+ if(!input.password)return "Enter your current TradeOS password in this test section.";
+ return null;
+}
+export function nativeCredentialBlock(password:string,validate:()=>unknown,alreadySaved:boolean):string|null{
+ try{validate();}catch(e){return alreadySaved?"Credentials already saved. To replace them: "+(e instanceof Error?e.message:"Complete the required fields."):(e instanceof Error?e.message:"Complete the required fields.");}
+ return password?null:"Enter your current TradeOS password.";
+}

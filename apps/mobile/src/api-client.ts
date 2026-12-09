@@ -2,7 +2,7 @@ import {parsePosElectronicReadiness,parsePosHostedCheckout,collectiblePosSale,ty
 import {parseDeviceReceiptEvidence,type DeviceReceiptEvidenceResponse} from "@tradeos/contracts";
 import {NativeSessionFence} from "@tradeos/client-core/session-fence";
 import {readVerifiedPdfBytes,validPdfScope} from "./pdf-delivery";
-import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection} from "./provider-workspace";
+import type {PaymentVault,PaymentConnection,GatewayOptions,ProviderEnvironment,ProviderAction,SmsVault,SmsProvider,SmsConnection,HubtelSmsTestResponse} from "./provider-workspace";
 import type { SyncPushRequest, SyncResponse } from "@tradeos/client-core/sync-runtime";
 import type { BusinessEntitlementOverview, MerchantBillingOverview, PurchaseReturnTotals, AccountObligationKind, AccountObligationOverview, InventoryIntelligenceReport, SyncReviewResponse, MerchantAutomationView, MerchantAutomationConfigUpdate, MerchantAutomationRun, BusinessActionItem, BusinessActionListResponse, BusinessActionState, BusinessReviewOutcome, BusinessActionExplanation, BusinessBriefing, BusinessBriefingRange, BusinessNotificationsResponse, BusinessNotificationKind, BusinessQuestionResponse, CustomerCreateInput, CustomerUpdateInput, StaffDirectoryItem, CreateStaffRequest, UpdateStaffRequest, StaffInvitationResponse, FinancialSummaryReport, CreditAgingReport, CashForecastResponse } from "@tradeos/contracts";
 import { type MobileSessionTokens, MobilePersistence } from "./storage";
@@ -494,6 +494,9 @@ export class MobileApiClient {
   }
   changeSmsCredentials(businessId:string,provider:SmsProvider,action:"save"|"revoke",input:{currentPassword:string;expectedRevision:number;apiSecret?:string;senderId?:string;accountId?:string|null}):Promise<{connection:SmsConnection}>{
     return this.authorizedJson(this.providerPath(businessId,"/sms-providers/connections/"+provider),{method:action==="save"?"PUT":"DELETE",body:JSON.stringify(input)});
+  }
+  sendHubtelSmsTest(businessId:string,input:{clientRequestId:string;recipient:string;currentPassword:string;confirmOwnership:true}):Promise<HubtelSmsTestResponse>{
+    return this.authorizedJson(this.providerPath(businessId,"/sms-providers/HUBTEL_SMS/test-send"),{method:"POST",body:JSON.stringify(input)});
   }
   updateBusinessProfile(businessId:string,input:MobileBusinessPatch):Promise<{business:MobileBusinessProfile}>{
     return this.authorizedJson("/v1/businesses/"+encodeURIComponent(businessId),{method:"PATCH",body:JSON.stringify(input)});

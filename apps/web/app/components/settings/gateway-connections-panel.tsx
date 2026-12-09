@@ -3,6 +3,7 @@
 import { confirmAction } from "../ui/action-dialog";
 import { useActionFeedbackMessages } from "../ui/action-feedback";
 import {useEffect,useState} from "react";
+import {credentialSaveBlock} from "./provider-action-readiness";
 import {getOfflineQueue} from "../../../lib/offline-sync";
 import {readApiErrorMessage} from "../../../lib/auth-fetch";
 import {Button} from "../ui/button";
@@ -42,11 +43,12 @@ export function GatewayConnectionsPanel({businessId,online,providerCode}:{
   },[businessId,online,reload]);
 
   useEffect(()=>{setSecretKey("");setPassword("");setError(null);
-    setMessage(null);},[provider]);
+    setMessage(null);},[businessId,provider,online]);
   const current=snapshot?.connections.find(x=>x.providerCode===provider);
+  const saveBlock=credentialSaveBlock({online,busy,vaultReady:snapshot?.vaultReady===true,missingFields:secretKey.trim()?[]:["provider TEST secret key"],password,alreadySaved:current?.status==="PENDING_VERIFICATION"});
   async function update(kind:"save"|"revoke"){
     if(!snapshot||!online||busy||!password)return;
-    if(kind==="save"&&(!secretKey||!snapshot.vaultReady))return;
+    if(kind==="save"&&saveBlock)return;
     if(kind==="revoke"&&(!current||current.status==="REVOKED"||
       !await confirmAction("Revoke this test credential?")))return;
     setBusy(true);setError(null);setMessage(null);
@@ -64,9 +66,9 @@ export function GatewayConnectionsPanel({businessId,online,providerCode}:{
         response,"Could not update gateway connection"));
       setMessage(kind==="save"?"Encrypted TEST key saved. No collections enabled.":
         "Saved TEST key revoked. No collections enabled.");
-      setReload(n=>n+1);
+      setSecretKey("");setReload(n=>n+1);
     }catch(e){setError(e instanceof Error?e.message:"Connection update failed");}
-    finally{setBusy(false);setSecretKey("");setPassword("");}
+    finally{setBusy(false);setPassword("");}
   }
   return <section aria-label="Secure merchant test gateway connections"
     style={{padding:16,border:"1px solid var(--tos-color-border,#cbd5e1)",
@@ -97,13 +99,14 @@ export function GatewayConnectionsPanel({businessId,online,providerCode}:{
         disabled={!online||busy} onChange={e=>setPassword(e.target.value)}/>
       <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
         <Button type="button" variant="primary" loading={busy}
-          disabled={!online||busy||!snapshot.vaultReady||!secretKey||!password}
+          disabled={Boolean(saveBlock)} aria-describedby="gateway-test-save-readiness"
           onClick={()=>void update("save")}>Save TEST credential</Button>
         <Button type="button" variant="outline"
           disabled={!online||busy||!password||!current||
             current.status==="REVOKED"}
           onClick={()=>void update("revoke")}>Revoke TEST credential</Button>
       </div>
+      <p id="gateway-test-save-readiness" role="status">{saveBlock??"Ready to save TEST credentials."}</p>
       <p className="tos-callout">{snapshot.notice}
         Credentials cannot be viewed again after saving. Live keys are not
         accepted. Earlier encrypted backup copies remain governed by the

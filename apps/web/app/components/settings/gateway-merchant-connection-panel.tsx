@@ -4,6 +4,7 @@ import { confirmAction } from "../ui/action-dialog";
 
 import { useActionFeedbackMessages } from "../ui/action-feedback";
 import {useEffect,useState} from "react";
+import {credentialSaveBlock} from "./provider-action-readiness";
 import {Button} from "../ui/button";
 import {getOfflineQueue} from "../../../lib/offline-sync";
 import {readApiErrorMessage} from "../../../lib/auth-fetch";
@@ -37,8 +38,9 @@ export function GatewayMerchantConnectionPanel({businessId,providerCode,online}:
   const current=snapshot?.connections.find(x=>
     x.providerCode===providerCode&&x.environment===environment);
 
+  const saveBlock=credentialSaveBlock({online,busy,vaultReady:snapshot?.vaultReady===true,missingFields:schema?.fields.filter(f=>f.required&&!values[f.id]?.trim()).map(f=>f.label)??[],password,alreadySaved:Boolean(current&&current.status!=="REVOKED")});
   useEffect(()=>{
-    setSnapshot(null);setValues({});setPassword("");setError(null);setMessage(null);
+    setSnapshot(null);setValues({});setPassword("");setError(null);
     if(!online){setLoading(false);return;}
     let active=true;setLoading(true);
     void getOfflineQueue().authenticatedFetch(
@@ -57,12 +59,11 @@ export function GatewayMerchantConnectionPanel({businessId,providerCode,online}:
   useEffect(()=>{
     setValues({});setPassword("");setShowSecret({});
     setError(null);setMessage(null);
-  },[providerCode,environment]);
+  },[businessId,providerCode,environment,online]);
 
   async function perform(action:"save"|"verify"|"request"|"revoke"){
     if(busy||!online||!snapshot||!schema||!password)return;
-    if(action==="save"&&(!snapshot.vaultReady||
-      schema.fields.some(f=>f.required&&!values[f.id]?.trim())))return;
+    if(action==="save"&&saveBlock)return;
     if(action==="verify"&&(!schema.canVerifyConnection||
       schema.verificationRequiresLiveKey&&environment!=="LIVE"||
       current?.status!=="SAVED_UNVERIFIED"))return;
@@ -107,7 +108,7 @@ export function GatewayMerchantConnectionPanel({businessId,providerCode,online}:
       setRefresh(v=>v+1);
     }catch(e){setError(e instanceof Error?e.message:
       "Could not update this connection.");}
-    finally{setBusy(false);setValues({});setPassword("");}
+    finally{setBusy(false);setPassword("");}
   }
 
   return <section aria-label="Merchant payment provider API credentials"
@@ -172,8 +173,7 @@ export function GatewayMerchantConnectionPanel({businessId,providerCode,online}:
         onChange={e=>setPassword(e.target.value)}/>
       <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
         <Button type="button" variant="primary" loading={busy}
-          disabled={!online||busy||!snapshot.vaultReady||!password||
-            schema.fields.some(f=>f.required&&!values[f.id]?.trim())}
+          disabled={Boolean(saveBlock)} aria-describedby="merchant-gateway-save-readiness"
           onClick={()=>void perform("save")}>Save credentials</Button>
         {schema.canVerifyConnection&&
           (!schema.verificationRequiresLiveKey||environment==="LIVE")?
@@ -193,6 +193,7 @@ export function GatewayMerchantConnectionPanel({businessId,providerCode,online}:
           disabled={busy||!online} onClick={()=>setRefresh(x=>x+1)}>
           Refresh status</Button>
       </div>
+      <p id="merchant-gateway-save-readiness" role="status" className="tos-callout">{saveBlock??"Ready to save credentials."}{current?.status==="SAVED_UNVERIFIED"?" To verify saved credentials, enter your password and use Verify; no API key re-entry is needed.":current?.status==="VERIFIED"&&!current.activationRequestedAt?" To request activation, enter your password and use Request activation.":""}</p>
       {message?<p role="status" className="tos-callout">{message}</p>:null}
       <p className="tos-callout">{snapshot.notice}</p>
       {providerCode==="HUBTEL"?<p className="tos-callout">
