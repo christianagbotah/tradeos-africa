@@ -4,6 +4,8 @@ on:
   pull_request:
     branches:
       - main
+      - fix/provider-credential-form-actions-20261209
+      - qa/integrated-provider-corrections-20261209
       - feat/programme-foundation-20261126
       - feat/programme-apprenticeship-20261126
       - feat/programme-equipment-20261127
@@ -88,6 +90,8 @@ jobs:
         env:
           DATABASE_URL: postgresql://tradeos:tradeos@127.0.0.1:5432/tradeos_qa
           PORT: 4000
+          # Public synthetic key for disposable CI database only.
+          TRADEOS_GATEWAY_CREDENTIAL_MASTER_KEY_BASE64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
           TRADEOS_MARKETPLACE_ENABLED: "true"
           TRADEOS_MARKETPLACE_PICKUP_REQUESTS_ENABLED: "true"
           TRADEOS_MARKETPLACE_STOCK_HOLDS_ENABLED: "true"
@@ -365,10 +369,18 @@ jobs:
           }
 
           const browser = await chromium.launch();
+          async function newQaContext(options){
+            const ctx=await browser.newContext(options);
+            ctx.on("page",page=>page.on("dialog",async dialog=>{
+              failures.push("Unexpected native browser "+dialog.type()+" dialog at "+new URL(page.url()).pathname);
+              await dialog.dismiss();
+            }));
+            return ctx;
+          }
 
           // Guest discovery uses a real API and a synthetic location, never a customer address.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900},geolocation:{latitude:5.604,longitude:-0.187},permissions:["geolocation"]});
+            const ctx=await newQaContext({viewport:{width,height:900},geolocation:{latitude:5.604,longitude:-0.187},permissions:["geolocation"]});
             const p=await ctx.newPage();
             try{
               await p.goto(WEB+"/near-me",{waitUntil:"domcontentloaded"});
@@ -392,7 +404,7 @@ jobs:
 
           // Actual programme-only users must not be forced into merchant onboarding.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900}});
+            const ctx=await newQaContext({viewport:{width,height:900}});
             const p=await ctx.newPage();
             const signIn=async(role)=>{
               // Wait for the previous logout before navigation; ensure the form
@@ -579,7 +591,7 @@ jobs:
             const password="TradeOS-QA-1234";
             const businessName="Browser Launch QA "+width;
             const branchName="Launch Main "+width;
-            const ctx=await browser.newContext({viewport:{width,height:900}});
+            const ctx=await newQaContext({viewport:{width,height:900}});
             const p=await ctx.newPage();
             const readScope=page=>page.evaluate(()=>{
               const raw=localStorage.getItem("tradeos.web.session.v1");
@@ -633,7 +645,7 @@ jobs:
               await p.screenshot({path:`${EVIDENCE}/first-customer-dashboard-${width}.png`,fullPage:true});
               screenshotCount++;
             }finally{await ctx.close();}
-            const fresh=await browser.newContext({viewport:{width,height:900}});
+            const fresh=await newQaContext({viewport:{width,height:900}});
             try{
               const page=await fresh.newPage();
               await page.goto(WEB,{waitUntil:"domcontentloaded"});
@@ -902,7 +914,7 @@ jobs:
           }
 
           // === STEP 1: Authenticate through the real login flow ===
-          const loginContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+          const loginContext = await newQaContext({ viewport: { width: 1280, height: 900 } });
           const loginPage = await loginContext.newPage();
           await loginPage.goto(`${WEB}/`, { waitUntil: "networkidle", timeout: 30000 });
           await loginPage.waitForTimeout(2000);
@@ -1081,7 +1093,7 @@ jobs:
 
           // Salon appointments: register a separate synthetic business at each size.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900}});
+            const ctx=await newQaContext({viewport:{width,height:900}});
             const page=await ctx.newPage();
             try{
               await page.goto(WEB,{waitUntil:"domcontentloaded"});
@@ -1339,7 +1351,7 @@ jobs:
 
           // Independently registered synthetic car parks at both viewport sizes.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            const ctx=await newQaContext({viewport:{width,height:900}}),page=await ctx.newPage();
             try{
               await page.goto(WEB,{waitUntil:"domcontentloaded"});
               await page.getByRole("tab",{name:"Register",exact:true}).click();
@@ -1379,7 +1391,7 @@ jobs:
 
           // Actual measured cement recovery on a fresh authenticated hardware business.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            const ctx=await newQaContext({viewport:{width,height:900}}),page=await ctx.newPage();
             try{
               await page.goto(WEB,{waitUntil:"domcontentloaded"});
               await page.getByRole("tab",{name:"Register",exact:true}).click();
@@ -1436,7 +1448,7 @@ jobs:
 
           // Canonical tab flow: actual posted credit sale, partial and final payment.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            const ctx=await newQaContext({viewport:{width,height:900}}),page=await ctx.newPage();
             try{
               await page.goto(WEB,{waitUntil:"domcontentloaded"});
               await page.getByRole("tab",{name:"Register",exact:true}).click();
@@ -1607,7 +1619,7 @@ jobs:
 
           // Actual partial customer pickup from reserved physical stock.
           for(const width of [390,1280]){
-            const ctx=await browser.newContext({viewport:{width,height:900}}),page=await ctx.newPage();
+            const ctx=await newQaContext({viewport:{width,height:900}}),page=await ctx.newPage();
             try{
               await page.goto(WEB,{waitUntil:"domcontentloaded"});
               await page.getByRole("tab",{name:"Register",exact:true}).click();
@@ -1679,8 +1691,7 @@ jobs:
           await loginPage.goto(`${WEB}/documents`, {waitUntil:"domcontentloaded"});
           await loginPage.getByRole("heading",{name:"Quotations & proforma invoices"}).waitFor();
           await loginPage.getByText("No documents here yet. Create your first quotation.").waitFor({timeout:30000});
-          let nativeDialogs=0;
-          loginPage.on("dialog",async dialog=>{nativeDialogs++;await dialog.dismiss();});
+          // Native dialogs are prohibited for all pages by newQaContext.
           const dismissFeedback=async()=>{
             const close=loginPage.getByRole("button",{name:"Dismiss notification"});
             await close.first().waitFor({state:"visible",timeout:10000});
@@ -1828,7 +1839,7 @@ jobs:
           }
           await loginPage.setViewportSize({width:1280,height:900});
           await loginPage.unrouteAll({behavior:"wait"});
-          if(nativeDialogs)throw new Error("Unexpected native browser dialog in commercial document workflow");
+          // Native dialog failures are checked in the global QA report.
           console.log("Browser document create, edit, issue, cancel and immediate refresh checks passed");
 
           const state = await loginContext.storageState();
@@ -1836,8 +1847,8 @@ jobs:
 
           // Customer requests are tested through the real browser and API in isolated QA.
           for(const width of [390,1280]){
-            const buyerCtx=await browser.newContext({viewport:{width,height:900}});
-            const ownerCtx=await browser.newContext({storageState:state,viewport:{width,height:900}});
+            const buyerCtx=await newQaContext({viewport:{width,height:900}});
+            const ownerCtx=await newQaContext({storageState:state,viewport:{width,height:900}});
             const buyer=await buyerCtx.newPage(),owner=await ownerCtx.newPage();
             let rivalRequestId=null,rivalToken=null;
             try{
@@ -1989,7 +2000,7 @@ jobs:
           // Merchant UAT regression: exercise client-side navigation (no reload)
           // and the actual scroll lock, including stock-adjustment open/close.
           for (const width of [390, 1280]) {
-            const ctx = await browser.newContext({ storageState: state, viewport: { width, height: 600 } });
+            const ctx = await newQaContext({ storageState: state, viewport: { width, height: 600 } });
             const p = await ctx.newPage();
             try {
               await p.goto(`${WEB}/dashboard`, { waitUntil:"domcontentloaded" });
@@ -2044,7 +2055,7 @@ jobs:
 
           // Purchase-order layout and product uniqueness: no orders posted.
           for(const width of [390,1024,1280,1440]) {
-            const ctx=await browser.newContext({storageState:state,viewport:{width,height:850}});
+            const ctx=await newQaContext({storageState:state,viewport:{width,height:850}});
             const p=await ctx.newPage();
             try {
               await p.goto(`${WEB}/purchase-orders`, {waitUntil:"domcontentloaded"});
@@ -2128,7 +2139,7 @@ jobs:
           for (const route of routes) {
             const widths = widthSets[route.name] || [390, 768, 1280];
             for (const w of widths) {
-              const pageCtx = await browser.newContext({ storageState: state, viewport: { width: w, height: 900 } });
+              const pageCtx = await newQaContext({ storageState: state, viewport: { width: w, height: 900 } });
               const p = await pageCtx.newPage();
               try {
                 // The returns page loads two independent authenticated datasets.
@@ -2204,10 +2215,104 @@ jobs:
             }
           }
 
+          // Real encrypted credential saves in disposable QA DB. SMS dispatch
+          // is intercepted in the browser: no external provider can receive it.
+          for(const width of [390,1280]){
+            const ctx=await newQaContext({storageState:state,viewport:{width,height:900}});
+            const p=await ctx.newPage();
+            try{
+              let testPosts=0;
+              await p.route("**/sms-providers/HUBTEL_SMS/test-send",async route=>{
+                if(route.request().method()!=="POST"){await route.abort();return;}
+                testPosts++;
+                const body=route.request().postDataJSON();
+                if(body.recipient!=="233241234567"||body.currentPassword!=="TradeOS-QA-1234"||body.confirmOwnership!==true||!body.clientRequestId){
+                  await route.fulfill({status:400,contentType:"application/json",body:JSON.stringify({message:"Synthetic test request mismatch"})});return;
+                }
+                await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({test:{state:"ACCEPTED",providerMessageId:"fixture-only-123",delivered:false},replayed:false})});
+              });
+              await p.goto(WEB+"/settings?section=messaging",{waitUntil:"domcontentloaded"});
+              const panel=p.getByRole("region",{name:"SMS and messaging providers"});
+              const secret=p.locator("#sms-api-secret"),password=p.locator("#sms-account-password");
+              const save=panel.getByRole("button",{name:"Save encrypted credentials",exact:true});
+              const dismissFeedback=async()=>{
+                const result=p.getByRole("dialog",{name:"Action result",exact:true});
+                await result.waitFor({state:"visible",timeout:10000});
+                const close=result.getByRole("button",{name:"Dismiss notification",exact:true});
+                while(await close.count())await close.first().click();
+                await result.waitFor({state:"hidden"});
+              };
+              const submitAndWait=(button,matcher)=>Promise.all([p.waitForResponse(matcher,{timeout:45000}),button.click()]).then(([response])=>response);
+              await secret.waitFor();
+              await p.locator("#sms-account-id").fill("synthetic-client-id");
+              await p.locator("#sms-sender-id").fill("TESTBRAND");
+              await secret.fill("synthetic-secret-not-real-123");
+              await password.fill("incorrect-fixture-password");
+              if(!await save.isEnabled())throw Error("Complete credential form disabled");
+              const failed=await submitAndWait(save,r=>r.url().includes("/sms-providers/connections/HUBTEL_SMS")&&r.request().method()==="PUT");
+              if(failed.status()!==403)throw Error("Wrong password did not fail closed: "+failed.status());
+              await dismissFeedback();
+              await p.locator("#sms-account-password").waitFor();
+              await p.waitForFunction(()=>document.querySelector("#sms-account-password")?.value==="");
+              if(await secret.inputValue()!=="synthetic-secret-not-real-123")throw Error("Failed password discarded credential draft");
+              await password.fill("TradeOS-QA-1234");
+              const saved=await submitAndWait(save,r=>r.url().includes("/sms-providers/connections/HUBTEL_SMS")&&r.request().method()==="PUT");
+              if(!saved.ok())throw Error("Synthetic encrypted credential save failed: "+saved.status());
+              await panel.getByText("SMS API credentials encrypted and saved. Sending is not yet enabled.",{exact:true}).waitFor();
+              await dismissFeedback();
+              const testPassword=p.locator("#hubtel-sms-test-password");
+              await testPassword.waitFor();
+              await p.waitForFunction(()=>document.querySelector("#sms-api-secret")?.value===""&&document.querySelector("#sms-account-password")?.value==="");
+              if(await save.isEnabled())throw Error("Replacement save enabled without new secret");
+              const send=panel.getByRole("button",{name:"Send one Hubtel SMS test",exact:true});
+              await p.locator("#hubtel-sms-test-number").fill("+233 24 123 4567");
+              if(await send.isEnabled())throw Error("Test enabled without consent/password");
+              await panel.getByRole("checkbox",{name:"I own or control this number and authorize one SMS test."}).check();
+              if(await send.isEnabled())throw Error("Test enabled without dedicated password");
+              await testPassword.fill("TradeOS-QA-1234");
+              if(!await send.isEnabled())throw Error("Valid test remains disabled after dedicated password");
+              if(await password.inputValue()!=="")throw Error("Test depends on unrelated credential password");
+              await send.click();
+              const dialog=p.locator("dialog.tos-custom-dialog[open]");
+              await dialog.getByRole("button",{name:"Cancel",exact:true}).click();
+              await dialog.waitFor({state:"hidden"});
+              await p.waitForFunction(()=>document.querySelector("#hubtel-sms-test-password")?.value==="");
+              if(testPosts!==0)throw Error("Cancelled SMS was submitted");
+              await testPassword.fill("TradeOS-QA-1234");
+              await send.click();
+              await dialog.getByRole("button",{name:"Confirm",exact:true}).click();
+              await panel.getByText(/Hubtel accepted one SMS for delivery.*Delivery is not yet confirmed/).waitFor();
+              if(testPosts!==1)throw Error("Expected exactly one intercepted SMS request");
+              await p.waitForFunction(()=>document.querySelector("#hubtel-sms-test-password")?.value==="");
+              await p.screenshot({path:EVIDENCE+"/sms-credential-actions-"+width+".png",fullPage:true});screenshotCount++;
+              // Same usability regression on Paystack merchant credential save.
+              await p.goto(WEB+"/settings?section=payments",{waitUntil:"domcontentloaded"});
+              await p.locator("#tradeos-selected-payment-provider").selectOption("PAYSTACK");
+              await p.locator("#merchant-gateway-environment").selectOption("TEST");
+              const gateway=p.getByRole("region",{name:"Merchant payment provider API credentials"});
+              const saveGateway=gateway.getByRole("button",{name:"Save credentials",exact:true});
+              await p.locator("#merchant-gateway-secretKey").fill("sk_test_synthetic_fixture_only_123");
+              await p.locator("#merchant-gateway-confirm-password").fill("TradeOS-QA-1234");
+              if(!await saveGateway.isEnabled())throw Error("Paystack valid credential form disabled");
+              const gatewaySaved=await submitAndWait(saveGateway,r=>r.url().includes("/payment-gateways/merchant-connections/PAYSTACK/TEST")&&r.request().method()==="PUT");
+              if(!gatewaySaved.ok())throw Error("Synthetic Paystack TEST key save failed: "+gatewaySaved.status());
+              await gateway.getByText("Merchant credentials saved securely. Verify the account before activation.",{exact:true}).waitFor();
+              await dismissFeedback();
+              await p.locator("#merchant-gateway-confirm-password").fill("TradeOS-QA-1234");
+              if(await saveGateway.isEnabled())throw Error("Replacement Paystack save enabled without secret");
+              const verify=gateway.getByRole("button",{name:"Verify API access (no charge)",exact:true});
+              if(!await verify.isEnabled())throw Error("Saved Paystack verification disabled by missing API secret");
+              await p.locator("#merchant-gateway-confirm-password").fill("");
+              await p.screenshot({path:EVIDENCE+"/payment-credential-actions-"+width+".png",fullPage:true});screenshotCount++;
+              console.log("Credential save, failed password retry, SMS consent/password and Paystack independent verification readiness passed at "+width);
+            }catch(err){failures.push("provider-credential-actions-"+width+": "+err.message);}
+            finally{await ctx.close();}
+          }
+
           // === STEP 4: Settings business/branch editor states ===
           async function settingsEditorFlow(path, selector, clickName, shot) {
             for (const width of [390, 768, 1280]) {
-              const ctx = await browser.newContext({ storageState: state, viewport: { width, height: 900 } });
+              const ctx = await newQaContext({ storageState: state, viewport: { width, height: 900 } });
               const p = await ctx.newPage();
               try {
                 const branchPolicyView = path.includes("section=branches");
@@ -2260,7 +2365,7 @@ jobs:
 
           // Prove add/edit modes are mutually exclusive at runtime, not only in static contracts.
           {
-            const ctx = await browser.newContext({ storageState: state, viewport: { width: 390, height: 900 } });
+            const ctx = await newQaContext({ storageState: state, viewport: { width: 390, height: 900 } });
             const p = await ctx.newPage();
             try {
               await p.goto(`${WEB}/settings?section=business`, { waitUntil: "networkidle", timeout: 30000 });
@@ -2296,7 +2401,7 @@ jobs:
 
           // === STEP 5: Public team-invite safe fallback ===
           async function inviteMissingFlow(width, shot) {
-            const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+            const ctx = await newQaContext({ viewport: { width, height: 900 } });
             const p = await ctx.newPage();
             try {
               await p.goto(`${WEB}/invite/team`, { waitUntil: "networkidle", timeout: 30000 });
@@ -2326,7 +2431,7 @@ jobs:
 
           // === STEP 6: Catalog unit editor responsive layout ===
           async function catalogFormFlow(width, label, shot) {
-            const ctx = await browser.newContext({ storageState: state, viewport: { width, height: 900 } });
+            const ctx = await newQaContext({ storageState: state, viewport: { width, height: 900 } });
             const p = await ctx.newPage();
             try {
               await p.goto(`${WEB}/catalog`, { waitUntil: "networkidle", timeout: 30000 });
@@ -2381,7 +2486,7 @@ jobs:
 
           // === STEP 6: POS multi-unit flow — every step REQUIRED ===
           async function posFlow(width, label, cartShot, checkoutShot) {
-            const posCtx = await browser.newContext({ storageState: state, viewport: { width, height: 900 } });
+            const posCtx = await newQaContext({ storageState: state, viewport: { width, height: 900 } });
             const p = await posCtx.newPage();
             try {
               await p.goto(`${WEB}/sell`, { waitUntil: "networkidle", timeout: 30000 });
@@ -2543,7 +2648,7 @@ jobs:
 
           // === STEP 7: Purchase receipt sheet OPEN (desktop + narrow mobile) ===
           async function receiptFlow(width, label, shot) {
-            const ctx = await browser.newContext({ storageState: state, viewport: { width, height: 900 } });
+            const ctx = await newQaContext({ storageState: state, viewport: { width, height: 900 } });
             const p = await ctx.newPage();
             try {
               await p.goto(`${WEB}/purchases`, { waitUntil: "networkidle", timeout: 30000 });
