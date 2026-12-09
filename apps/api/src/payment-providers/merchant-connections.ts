@@ -220,13 +220,18 @@ export async function checkHubtelCollectionBalance(input:{
             authorization:"Basic "+Buffer.from(input.apiId+":"+input.apiKey).toString("base64"),
             accept:"application/json",
           },
-          signal:AbortSignal.timeout(10000),
+          // Never follow a redirect while using merchant authentication.
+          redirect:"error",signal:AbortSignal.timeout(10000),
         });
   }catch{
     throw new MerchantProbeError(
       "Hubtel account verification is unreachable. Confirm server IP allowlisting.",
       "HUBTEL_PROBE_UNAVAILABLE",503);
   }
+  if(response.redirected||response.status>=300&&response.status<400)
+    throw new MerchantProbeError(
+      "Hubtel account verification returned an unexpected redirect.",
+      "HUBTEL_PROBE_INVALID",502);
   if(response.status===401||response.status===403)
     throw new MerchantProbeError(
       "Hubtel rejected the API credentials or collection account. Check access and server IP allowlisting.",
