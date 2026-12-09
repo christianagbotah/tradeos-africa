@@ -99,6 +99,22 @@ async function audit(tx:DatabaseClient,job:DeliveryJob,eventType:string) {
         documentNumber:job.document_number,attempt:job.attempt_count})]);
 }
 
+// Reuse the same eligibility predicate for queued cleanup, claim and final
+// pre-send check. The original authorization must still apply to the sender,
+// recipient, issued document and time window. Alias d is fixed, not user input.
+const deliveryEligibility = (senderParameter:string) => `(
+  d.authorized_at IS NOT NULL AND d.authorized_at>=now()-interval '24 hours'
+  AND d.recipient_confirmed IS TRUE AND d.consent_confirmed IS TRUE
+  AND d.sender_email IS NOT NULL AND d.sender_email=${senderParameter}
+  AND EXISTS(
+    SELECT 1 FROM supplier_purchase_orders po
+    JOIN suppliers s ON s.id=po.supplier_id AND s.business_id=po.business_id
+    WHERE po.id=d.purchase_order_id AND po.business_id=d.business_id
+      AND po.status='ISSUED' AND s.is_active=true
+      AND lower(s.email)=lower(d.recipient_email)
+  )
+)`;
+
 /**
  * The outbox has at-most-one *automatic* attempt per explicit authorization.
  * If SMTP fails ambiguously, it requires human review instead of blindly
@@ -107,21 +123,15 @@ async function audit(tx:DatabaseClient,job:DeliveryJob,eventType:string) {
 export async function processSupplierDeliveryOnce(
   pool:DatabasePool,sender:DocumentEmailSender=smtpSendSupplierDocument
 ):Promise<"EMPTY"|"ACCEPTED"|"REVIEW_REQUIRED">{
-  // Queued messages are only usable for a short confirmation window.
-  // Do not silently send old drafts, cancelled POs or changed supplier contacts.
+  const config=documentEmailConfig();
+  // Also guard direct worker invocation, not only the scheduler and SMTP adapter.
+  // A temporarily unavailable sender must not consume a merchant authorization.
+  if(!config.ready||!config.senderEmail)return "EMPTY";
+  const senderEmail=config.senderEmail;
   await pool.query(`UPDATE supplier_document_deliveries d SET
     status='REVIEW_REQUIRED',last_error_code='DELIVERY_RECONFIRM_REQUIRED',
     updated_at=now()
-    WHERE status='QUEUED'
-      AND (d.authorized_at<now()-interval '24 hours' OR
-        NOT EXISTS(
-          SELECT 1 FROM supplier_purchase_orders po
-          JOIN suppliers s ON s.id=po.supplier_id AND s.business_id=po.business_id
-          WHERE po.id=d.purchase_order_id AND po.business_id=d.business_id
-            AND po.status='ISSUED' AND s.is_active=true
-            AND lower(s.email)=lower(d.recipient_email)
-        )
-      )`);
+    WHERE status='QUEUED' AND ${deliveryEligibility("$1")} IS NOT TRUE`,[senderEmail]);
   // Crash recovery: a stale SENDING row may have reached SMTP. Never resend.
   await pool.query(`WITH stale AS (
     UPDATE supplier_document_deliveries
@@ -140,11 +150,11 @@ export async function processSupplierDeliveryOnce(
       `SELECT id,business_id,branch_id,purchase_order_id,recipient_email,
         recipient_name,sender_email,subject,body_text,attempt_count,document_number,
         payload_snapshot
-       FROM supplier_document_deliveries
+       FROM supplier_document_deliveries d
        WHERE status='QUEUED' AND next_attempt_at<=now()
-         AND attempt_count<3 AND authorized_at IS NOT NULL
+         AND attempt_count<3 AND ${deliveryEligibility("$1")}
        ORDER BY next_attempt_at,created_at,id
-       FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];
+       FOR UPDATE OF d SKIP LOCKED LIMIT 1`,[senderEmail])).rows[0];
     if(!row)return null;
     const attempt=row.attempt_count+1;
     await tx.query(`UPDATE supplier_document_deliveries SET
@@ -159,10 +169,23 @@ export async function processSupplierDeliveryOnce(
   if(!job)return "EMPTY";
   let accepted=false,providerId="",errorCode="SMTP_OUTCOME_UNKNOWN";
   try{
-    const result=await sender(job);
-    accepted=result.accepted;
-    providerId=result.messageId.slice(0,255);
-    if(!accepted)errorCode="SMTP_RECIPIENT_NOT_ACCEPTED";
+    const currentConfig=documentEmailConfig();
+    // Recheck after claim and before any external call. Never hold a database
+    // transaction across SMTP. A change after dispatch begins remains an
+    // in-flight provider outcome and follows the existing review protocol.
+    const eligible=currentConfig.ready&&currentConfig.senderEmail===senderEmail&&
+      (await pool.query<{id:string}>(`SELECT d.id FROM supplier_document_deliveries d
+        WHERE d.id=$1 AND d.business_id=$2 AND d.status='SENDING'
+          AND d.attempt_count=$3 AND ${deliveryEligibility("$4")}`,
+        [job.id,job.business_id,job.attempt_count,senderEmail])).rowCount===1;
+    if(!eligible){
+      errorCode="DELIVERY_RECONFIRM_REQUIRED";
+    }else{
+      const result=await sender(job);
+      accepted=result.accepted;
+      providerId=result.messageId.slice(0,255);
+      if(!accepted)errorCode="SMTP_RECIPIENT_NOT_ACCEPTED";
+    }
   }catch{
     // SMTP failures after DATA are ambiguous. No raw server response,
     // credentials or recipient contents are logged or stored.
