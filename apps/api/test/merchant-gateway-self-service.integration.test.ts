@@ -227,6 +227,7 @@ describe("tenant-owned multi-provider merchant credential portal",()=>{
     const fetchMock=vi.fn(async(_url:RequestInfo|URL,init?:RequestInit)=>{
       expect(init?.method).toBe("GET");
       expect(init?.body).toBeUndefined();
+      expect(init?.redirect).toBe("error");
       return hubtelBalance();
     });
     expect(await checkHubtelCollectionBalance({
@@ -239,6 +240,19 @@ describe("tenant-owned multi-provider merchant credential portal",()=>{
       fetchImpl:async()=>new Response(JSON.stringify({
         responseCode:"0000",data:{amount:null}}),{status:200}),
     })).rejects.toMatchObject({code:"HUBTEL_PROBE_INVALID"});
+  });
+  it("rejects redirects from a no-charge Hubtel probe without a follow-up request",async()=>{
+    const input={apiId:"merchant-id",apiKey:"merchant-key",collectionAccount:"123456"};
+    const redirectMock=vi.fn(async(_url:RequestInfo|URL,init?:RequestInit)=>{
+      expect(init?.redirect).toBe("error");
+      return new Response(null,{status:302,headers:{location:"https://unexpected.invalid/"}});
+    });
+    await expect(checkHubtelCollectionBalance({...input,fetchImpl:redirectMock as typeof fetch})).rejects.toMatchObject({code:"HUBTEL_PROBE_INVALID"});
+    expect(redirectMock).toHaveBeenCalledOnce();
+    const redirected=hubtelBalance();
+    Object.defineProperty(redirected,"redirected",{value:true});
+    await expect(checkHubtelCollectionBalance({...input,fetchImpl:async()=>redirected})).rejects.toMatchObject({code:"HUBTEL_PROBE_INVALID"});
+    await expect(checkHubtelCollectionBalance({...input,fetchImpl:async()=>{throw new TypeError("redirect blocked");}})).rejects.toMatchObject({code:"HUBTEL_PROBE_UNAVAILABLE"});
   });
   it("independently checks Paystack and Flutterwave TEST accounts with GET only",async()=>{
     const m=await merchant();
