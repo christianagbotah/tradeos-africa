@@ -18,7 +18,8 @@
  *     sign-in dialog is available from the topbar.
  *   - READY: screens render live data via the DesktopRuntime.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {confirmAction} from "./components/action-dialog.js";
 import type { ScreenId } from "./lib/types.js";
 import { ensureTauriWindow, windowControls } from "./lib/tauri-api.js";
 import { usePlatformProfile } from "./hooks/usePlatformProfile.js";
@@ -142,6 +143,14 @@ export default function App() {
 
   // Common screen props.
   const workspaceKey=demoMode?"demo":ready?JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId]):"signed-out";
+  const currentScope=useRef(workspaceKey),signOutLock=useRef(false);
+  useEffect(()=>{currentScope.current=workspaceKey;return()=>{currentScope.current="";};},[workspaceKey]);
+  async function confirmSignOut(){
+    if(signOutLock.current)return;
+    const original=workspaceKey;signOutLock.current=true;
+    try{if(await confirmAction("Saved pending transactions remain on this device. Unsubmitted carts are not saved.",{title:"Sign out of TradeOS?",confirmLabel:"Sign out",cancelLabel:"Stay signed in"})&&currentScope.current===original)await logout();}
+    finally{signOutLock.current=false;}
+  }
   const screenProps = {
     runtime,
     ready,
@@ -186,7 +195,7 @@ export default function App() {
             onWorkspace={()=>setWorkspaceOpen(true)}
             workspaceDisabled={!online||loading||!runtime}
             onSignIn={() => setSignInOpen(true)}
-            onSignOut={()=>{if(window.confirm("Sign out? Saved pending transactions remain on this device. Unsubmitted carts are not saved."))void logout();}}
+            onSignOut={()=>void confirmSignOut()}
           />
           <main className="dsk-content" id="main-content">
             {loading && state === null && !demoMode ? (

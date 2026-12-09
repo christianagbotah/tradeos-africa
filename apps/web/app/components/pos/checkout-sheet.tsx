@@ -99,6 +99,7 @@ export function CheckoutSheet({
 }: CheckoutSheetProps) {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [hubtelSelected,setHubtelSelected] = useState(false);
+  const [tenderReviewRequired,setTenderReviewRequired]=useState(false);
   const [momoReceiptKey,setMomoReceiptKey]=useState<string|null>(null);
   const [hubtelAvailable,setHubtelAvailable] = useState(false);
   const [preferredGateway,setPreferredGateway]=useState("HUBTEL");
@@ -198,10 +199,10 @@ export function CheckoutSheet({
   const reviewedMomoKey=JSON.stringify([businessId,branchId,currencyCode,quoteKey,totalMinor,amountToCollect,creditMinor,selectedApprovals,online,reviewVersion]);
   const momoConfirmed=directMomo&&momoReceiptKey===reviewedMomoKey;
   const stockError=cartStockError(lines,sellable);
-  const canQuickCash=!stockError&&quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
+  const canQuickCash=!tenderReviewRequired&&!stockError&&quickCheckout&&quoteReady&&approvalValid&&lines.length>0&&
     !hubtelSelected&&paymentMethod==="CASH"&&!splitWithCredit&&!customer&&
     Number.isSafeInteger(totalMinor)&&totalMinor>=0;
-  const canCharge = tabReady&&(!tabId||(paymentMethod==="CUSTOMER_CREDIT"&&!splitWithCredit&&!hubtelSelected&&totalMinor>0))&&!stockError&&quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
+  const canCharge = !tenderReviewRequired&&tabReady&&(!tabId||(paymentMethod==="CUSTOMER_CREDIT"&&!splitWithCredit&&!hubtelSelected&&totalMinor>0))&&!stockError&&quoteReady&&approvalValid&&lines.length>0&&Number.isSafeInteger(totalMinor)&&totalMinor>=0&&
     (!hubtelSelected||(online&&hubtelAvailable))&&(!directMomo||momoConfirmed)&&
     splitValid&&creditReady&&(paymentMethod!=="CUSTOMER_CREDIT"||online)&&
     (paymentMethod!=="CASH" || (cashReceivedMinor!==null &&
@@ -216,14 +217,15 @@ export function CheckoutSheet({
         initialPaymentMethod === "CREDIT"?"CUSTOMER_CREDIT":
         initialPaymentMethod && initialPaymentMethod!=="UNSPECIFIED"?
           initialPaymentMethod:"CASH";
-      // Voice cannot mark an electronic payment received without Hubtel status.
-      const electronicVoice=["MOMO","CARD","BANK","OTHER"].includes(voiceMethod);
-      setPaymentMethod(electronicVoice?
-        (voiceMethod==="CARD"?"CARD":"MOMO"):voiceMethod);
-      setHubtelSelected(electronicVoice);
+      // A spoken direct MoMo payment still requires receipt confirmation.
+      // Never reinterpret a bank transfer as a hosted MoMo request.
+      const needsTenderReview=voiceMethod==="BANK";
+      setTenderReviewRequired(needsTenderReview);
+      setPaymentMethod(needsTenderReview?"CASH":voiceMethod);
+      setHubtelSelected(voiceMethod==="CARD");
       setMomoReceiptKey(null);
       setCashReceivedMinor(null);
-      setQuickManual(false);
+      setQuickManual(needsTenderReview||(!cashOnly&&voiceMethod!=="CASH"));
       submittingRef.current=false;
       attemptedSaleRef.current=null;
       setSplitWithCredit(false);
@@ -318,6 +320,7 @@ export function CheckoutSheet({
   function chooseTender(next:"CASH"|"MOMO"|"CARD"|"CUSTOMER_CREDIT",electronic=false){
     if (cashOnly && next !== "CASH") return;
     if(next!=="CUSTOMER_CREDIT")setTabId("");
+    setTenderReviewRequired(false);
     setPaymentMethod(next);
     setHubtelSelected(electronic&&(next==="MOMO"||next==="CARD"));
     setMomoReceiptKey(null);
@@ -723,7 +726,7 @@ export function CheckoutSheet({
                     border:"1px solid var(--tos-border,#d4dfe9)",
                     color:"inherit",background:"transparent",cursor:"pointer"}}>
                     {cashOnly ? "Count cash/change or print receipt" :
-                      "Customer gave different cash / MoMo / credit / print receipt"}
+                      "Different cash / MoMo / Electronic / credit / print receipt"}
                   </button>
                   <p style={{margin:0,fontSize:12,opacity:.8}}>
                     Press Cash paid only after receiving the money. A rejected sale stays open;
@@ -807,9 +810,10 @@ export function CheckoutSheet({
 
               <div className="tos-field">
                 <span className="tos-field__label">Payment method</span>
+                {tenderReviewRequired?<p className="tos-callout" role="alert">Select the actual payment method. A spoken bank transfer is not proof of receipt and will not be automatically converted into another tender.</p>:null}
                 <div className="tos-pay-cards tos-pay-cards--primary" role="group" aria-label="Payment method">
                   <button type="button" className="tos-pay-card"
-                    aria-pressed={!hubtelSelected&&paymentMethod==="CASH"}
+                    aria-pressed={!tenderReviewRequired&&!hubtelSelected&&paymentMethod==="CASH"}
                     onClick={()=>chooseTender("CASH")}>
                     <span className="tos-pay-card__icon-wrap" aria-hidden="true">
                       <IconBanknote className="tos-pay-card__icon"/>

@@ -495,7 +495,7 @@ export function VoiceSaleAssistant({sellable,customers,currencyCode,onApply,onCl
             </select>
           </label>
           <label>Spoken payment preference
-            <select value={paymentMethod}
+            <select value={paymentMethod==="BANK"?"UNSPECIFIED":paymentMethod}
               onChange={e=>{
                 setPaymentMethod(e.target.value as VoicePayment);
                 setContextCorrection(null);setCorrection(null);setReviewed(false);
@@ -503,11 +503,11 @@ export function VoiceSaleAssistant({sellable,customers,currencyCode,onApply,onCl
               <option value="UNSPECIFIED">Decide at checkout</option>
               <option value="CASH">Cash</option>
               <option value="MOMO">MoMo</option>
-              <option value="BANK">Bank transfer</option>
-              <option value="CARD">Card</option>
+              <option value="CARD">Electronic</option>
               <option value="CREDIT">Pay later / credit</option>
             </select>
           </label>
+          {paymentMethod==="BANK"?<p className={styles.warning}>Bank transfer was mentioned. Choose an available payment method after reviewing how the customer actually paid; a spoken transfer is not a verified receipt.</p>:null}
           <strong>Draft catalog total: {formatMoney(totalMinor,currencyCode)}</strong>
           {draft.tenderedMinor!==null?<p className={styles.warning}>
             Spoken amount: {formatMoney(draft.tenderedMinor,currencyCode)}.

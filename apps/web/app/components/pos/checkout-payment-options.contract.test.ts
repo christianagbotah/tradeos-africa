@@ -15,6 +15,17 @@ describe("POS cash / electronic checkout",()=>{
     expect(checkout).not.toContain('value: "OTHER", label: "Other"');
     expect(checkout).not.toContain('value: "BANK", label: "Bank transfer"');
   });
+  it("keeps only Cash, MoMo and Electronic in the primary payment group",()=>{
+    const primary=checkout.split('tos-pay-cards--primary" role="group"')[1]!.split('</div>')[0]!;
+    expect([...primary.matchAll(/tos-pay-card__label">(.*?)<\/span>/g)].map(x=>x[1])).toEqual(["Cash","MoMo","Electronic"]);
+    const voice=readFileSync(fileURLToPath(new URL("./voice-sale-assistant.tsx",import.meta.url)),"utf8");
+    expect(voice).not.toContain('<option value="BANK">');
+    expect(voice).toContain('<option value="CARD">Electronic</option>');
+    expect(checkout).toContain('const needsTenderReview=voiceMethod==="BANK"');
+    expect(checkout).toContain('const canCharge = !tenderReviewRequired&&');
+    expect(checkout).toContain('setHubtelSelected(voiceMethod==="CARD")');
+    expect(checkout).toContain('setTenderReviewRequired(false)');
+  });
   it("uses the merchant's selected provider for the electronic display",()=>{
     expect(checkout).toContain('setPreferredGateway(data.preferredProvider??"HUBTEL")');
     expect(checkout).toContain("gatewayName");
