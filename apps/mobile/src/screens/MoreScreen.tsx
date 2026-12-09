@@ -177,7 +177,7 @@ export function MoreScreen({
         />
         <FoundationRow
           title="Needs review"
-          copy={rejectedTransactionGuidance(ready.membership.role)}
+          copy={canReviewReceipts(ready.membership.role)?"Open Sales to review original transaction references. Contact TradeOS support if you cannot reconcile the evidence. Do not enter a replacement transaction.":rejectedTransactionGuidance(ready.membership.role)}
         />
       </Card>
 

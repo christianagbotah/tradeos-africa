@@ -549,7 +549,7 @@ export class MobileRuntime {
       queue.pending.length===0&&queue.failed.length===0;
   }
 
-  async getHeldReceiptEvidence(){
+  async getHeldReceiptEvidence(online=true){
     const ready=this.requireReady();
     if(!["OWNER","ADMIN","MANAGER","ACCOUNTANT"].includes(ready.membership.role))throw Error("An authorized supervisor is required.");
     const deviceKey=await this.options.persistence.getOrCreateDeviceKey();
@@ -557,9 +557,19 @@ export class MobileRuntime {
     const scope={businessId:ready.business.id,branchId:ready.branch.id,deviceKey,actor:this.actor(ready)};
     const selected=selectHeldDeviceReceiptIds(snapshot,scope);
     if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
-    const evidence=selected.ids.length?await this.options.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids):null;
-    if(!this.sameReadyScope(this.current,ready))throw Error("Workspace changed during receipt review.");
-    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[],rejections:localRejectionMetadata(snapshot,scope,selected.ids)};
+    let evidence:Awaited<ReturnType<RuntimeApi["lookupDeviceReceiptEvidence"]>>|null=null;
+    let serverStatus:"CHECKED"|"OFFLINE"|"UNAVAILABLE"|"NO_REFERENCES"=online?"NO_REFERENCES":"OFFLINE";
+    if(online&&selected.ids.length){
+      try{
+        evidence=await this.options.api.lookupDeviceReceiptEvidence({...this.actor(ready),businessId:scope.businessId},scope.branchId,selected.ids);
+        serverStatus="CHECKED";
+      }catch(error){
+        if(error instanceof SessionExpiredError)throw error;
+        serverStatus="UNAVAILABLE";
+      }
+    }
+    if(!this.sameReadyScope(this.current,ready)||this.workspaceSwitching)throw Error("Workspace changed during receipt review.");
+    return {total:selected.total,unqueryable:selected.unqueryable,items:evidence?.items??[],rejections:localRejectionMetadata(snapshot,scope,selected.ids),serverStatus};
   }
 
   async getQueueState(): Promise<QueueState> {
