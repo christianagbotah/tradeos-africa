@@ -325,6 +325,32 @@ describe("safe supplier purchase-order email outbox",()=>{
     expect((await history(m)).json().deliveries[0].lastErrorCode)
       .toBe("DELIVERY_RECONFIRM_REQUIRED");
   });
+  it("does not claim a queued document while sender verification is unavailable",async()=>{
+    const m=await merchant("sender-disabled");await issue(m);enableTestSender();
+    const d=await prepare(m);
+    expect((await action(m,d.json().delivery.id,"authorize",{recipientEmail:"supplier@example.com",recipientConfirmed:true,consentConfirmed:true})).statusCode).toBe(200);
+    process.env.TRADEOS_DOC_SMTP_VERIFIED="false";
+    let sends=0;
+    expect(await processSupplierDeliveryOnce(pool,async()=>{sends++;return {messageId:"unexpected",accepted:true};})).toBe("EMPTY");
+    expect(sends).toBe(0);
+    expect((await history(m)).json().deliveries[0]).toMatchObject({status:"QUEUED",attemptCount:0});
+    expect(await count(m,"supplier_document_delivery_attempts")).toBe(0);
+    process.env.TRADEOS_DOC_SMTP_VERIFIED="true";
+    expect(await processSupplierDeliveryOnce(pool,async()=>{sends++;return {messageId:"verified-fixture",accepted:true};})).toBe("ACCEPTED");
+    expect(sends).toBe(1);
+  });
+  it("requires renewed authorization when the verified sender address changes",async()=>{
+    const m=await merchant("sender-rotation");await issue(m);enableTestSender();
+    const d=await prepare(m);
+    expect((await action(m,d.json().delivery.id,"authorize",{recipientEmail:"supplier@example.com",recipientConfirmed:true,consentConfirmed:true})).statusCode).toBe(200);
+    process.env.TRADEOS_DOC_SMTP_FROM="replacement@tradeos.test";
+    let sends=0;
+    expect(await processSupplierDeliveryOnce(pool,async()=>{sends++;return {messageId:"unexpected",accepted:true};})).toBe("EMPTY");
+    expect(sends).toBe(0);
+    expect((await history(m)).json().deliveries[0]).toMatchObject({status:"REVIEW_REQUIRED",lastErrorCode:"DELIVERY_RECONFIRM_REQUIRED",attemptCount:0,deliveryConfirmed:false});
+    expect(await count(m,"supplier_document_delivery_attempts")).toBe(0);
+    expect(await count(m,"cashbook_entries")).toBe(0);
+  });
   it("cancels prepared or queued outbox entries without sending",async()=>{
     const m=await merchant("cancelled");await issue(m);enableTestSender();
     const first=await prepare(m);
