@@ -7,12 +7,14 @@ import { Icon, IconTile } from "../components/icons";
 import { StatCard } from "../components/StatCard";
 import { colors, radius, spacing, typography, touch } from "../theme";
 import type { MobileAppSnapshot } from "../app-model";
+import {workspaceLabel,rejectedTransactionGuidance,canReviewReceipts} from "../workspace-review";
 
 export type MoreScreenProps = {
   snapshot: MobileAppSnapshot;
   appVersion: string;
   canDownloadUpdate:()=>Promise<boolean>;
   onSync: () => void;
+  onGoToSales: () => void;
   onRefreshCatalog: () => void;
   onGoToNotifications: () => void;
   onGoToQuestions: () => void;
@@ -41,6 +43,7 @@ export function MoreScreen({
   appVersion,
   canDownloadUpdate,
   onSync,
+  onGoToSales,
   onRefreshCatalog,
   onGoToNotifications,
   onGoToQuestions,onBrowseNearby,onGoToPickupRequests,onGoToDeliveryQuotes,onGoToDeliveryOrders,onGoToDeliveryRoster,
@@ -65,7 +68,7 @@ export function MoreScreen({
         </View>
         <View style={styles.metaRow}>
           <Icon name="user" size={14} color={colors.gold} />
-          <Text style={styles.meta}>{ready.user.displayName} · {ready.membership.role}</Text>
+          <Text style={styles.meta}>{ready.user.displayName} · {workspaceLabel(ready.membership.role)}</Text>
         </View>
         <View style={styles.heroFooter}>
           <View style={styles.pill}>
@@ -76,7 +79,7 @@ export function MoreScreen({
             <Text style={styles.pillText}>{ready.business.countryCode}</Text>
           </View>
           <View style={styles.pill}>
-            <Text style={styles.pillText}>{ready.business.businessType}</Text>
+            <Text style={styles.pillText}>{workspaceLabel(ready.business.businessType)}</Text>
           </View>
         </View>
       </HeroCard>
@@ -160,6 +163,7 @@ export function MoreScreen({
         ) : null}
       </Card>
 
+      {queue.failed>0&&canReviewReceipts(ready.membership.role)?<Button variant="secondary" fullWidth accessibilityLabel="Review rejected transactions" onPress={onGoToSales}>Review rejected transactions</Button>:null}
       <Card padding="default" style={styles.section}>
         <Text style={styles.kicker}>Data safety</Text>
         <Text style={styles.sectionTitle}>What these counts mean</Text>
@@ -173,7 +177,7 @@ export function MoreScreen({
         />
         <FoundationRow
           title="Needs review"
-          copy="Server rejected the change. Check the original transaction with your manager before entering it again; the queue keeps the original evidence."
+          copy={canReviewReceipts(ready.membership.role)?"Open Sales to review original transaction references. Contact TradeOS support if you cannot reconcile the evidence. Do not enter a replacement transaction.":rejectedTransactionGuidance(ready.membership.role)}
         />
       </Card>
 

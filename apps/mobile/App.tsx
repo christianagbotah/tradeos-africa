@@ -323,7 +323,7 @@ function MobileWorkspace() {
                   snapshot={snapshot}
                   onSync={() => { void sync(); }}
                   onGoToSell={() => setScreen("sell")}
-                  onLookupHeldReceipts={()=>runtime.getHeldReceiptEvidence()}
+                  onLookupHeldReceipts={()=>runtime.getHeldReceiptEvidence(snapshot.online===true)}
                   onReversal={recordSaleReversal} onFeedback={setFeedback}
                 />
               ) : null}
@@ -408,6 +408,7 @@ function MobileWorkspace() {
                   appVersion={APP_VERSION}
                   canDownloadUpdate={canDownloadUpdate}
                   onSync={() => { void sync(); }}
+                  onGoToSales={()=>{if(!checkoutLock.current&&!snapshot.checkoutBusy)setScreen("sales");}}
                   onRefreshCatalog={() => { void refreshCommerce(); }}
                   onLogout={() => { if(!checkoutLock.current)setFeedback(signOutFeedback); }}
                   onGoToNotifications={() => setScreen("notifications")}
