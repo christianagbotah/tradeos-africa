@@ -303,14 +303,9 @@ export function registerBusinessIntelligenceRoutes(app: FastifyInstance, pool: D
 
   app.get<{ Querystring: Query }>("/v1/intelligence/briefing", async (request, reply) => {
     try {
-      const auth = await authenticateAccessToken(pool, request.headers.authorization);
-      const businessId = validUuid(request.query.businessId, "businessId");
-      const branchId = request.query.branchId === undefined
-        ? null : validUuid(request.query.branchId, "branchId");
+      // Use the same active-branch and role boundary as tasks and questions.
+      const {businessId,branchId}=await readAuthorizedScope(pool,request.headers.authorization,request.query);
       const range = validRange(request.query.range);
-      // Authorization must be checked before loading any branch-scoped facts.
-      // A supplied businessId/branchId can never override the actor's membership.
-      await requireBusinessRole(pool, auth, businessId, BRIEFING_ROLES);
       await requireAiInsights(pool,businessId);
       return await buildBusinessBriefing(pool, businessId, branchId, range);
     } catch (error) {

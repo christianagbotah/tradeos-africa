@@ -78,7 +78,12 @@ const MASTER_DATA_MUTATIONS = new Set(["CUSTOMER_CREATE", "CUSTOMER_UPDATE", "SU
 export function buildApp(pool: DatabasePool) {
   const app = Fastify({ logger: true });
   app.addHook("onSend",async(request,reply,payload)=>{
-    if(request.url.split("?")[0]?.startsWith("/api/admin/")&&!String(reply.getHeader("Cache-Control")??"").split(",").some(v=>v.trim().toLowerCase()==="no-store"))reply.header("Cache-Control","private, no-store");
+    const path=request.url.split("?")[0]??"";
+    if(path.startsWith("/v1/intelligence/")||path==="/v1/intelligence"){
+      // Financial insights, task histories and authorization failures are
+      // private. Apply this on every response, including error responses.
+      reply.header("Cache-Control","private, no-store, max-age=0");
+    }else if(path.startsWith("/api/admin/")&&!String(reply.getHeader("Cache-Control")??"").split(",").some(v=>v.trim().toLowerCase()==="no-store"))reply.header("Cache-Control","private, no-store");
     return payload;
   });
 
