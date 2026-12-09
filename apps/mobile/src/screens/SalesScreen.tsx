@@ -56,7 +56,7 @@ export function SalesScreen({ snapshot, api, onSync, onGoToSell,onReversal,onFee
         {queue.failed>0?<Banner tone="danger" title="Needs review" message={rejectedTransactionGuidance(ready.membership.role)}/>:null}
       </Card>
 
-      {canReviewReceipts(ready.membership.role)&&<HeldReceiptEvidenceCard key={JSON.stringify([ready.user.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])} online={snapshot.online===true} disabled={snapshot.syncing||snapshot.checkoutBusy} load={onLookupHeldReceipts}/>}
+      {canReviewReceipts(ready.membership.role)&&<HeldReceiptEvidenceCard key={JSON.stringify([ready.user.id,ready.membership.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId,queue.failed,queue.blocked])} online={snapshot.online===true} disabled={snapshot.syncing||snapshot.checkoutBusy} load={onLookupHeldReceipts}/>}
       {canReviewReceipts(ready.membership.role)&&queue.failed>0?<SyncReviewCard key={JSON.stringify([ready.user.id,ready.membership.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId,snapshot.online])} api={api} userId={ready.user.id} businessId={ready.business.id} branchId={ready.branch.id} online={snapshot.online===true}/>:null}
       <PostedSalesHistory
         key={ready.user.id+":"+ready.membership.businessId+":"+ready.branch.id+":"+ready.membership.role}

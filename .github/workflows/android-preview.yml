@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           actual=$(git rev-parse HEAD)
           if [ "$REVIEW_PREVIEW" = "true" ]; then
-            test "$actual" = 989637f5f5439d688c4323c4c43a35351911eb00
-            test "$(git rev-parse HEAD^{tree})" = 6e4f545a26d5babac54957e3ec9e592c5f6c1b9a
+            test "$actual" = f0461b9082d7960209b0154c041d5cadd2669e6f
+            test "$(git rev-parse HEAD^{tree})" = ac9038e83ced59cb44e6e5f40427a33b8f33226f
           fi
           echo "sha=$actual" >> "$GITHUB_OUTPUT"
           echo "PREVIEW_SOURCE_SHA=$actual" >> "$GITHUB_ENV"

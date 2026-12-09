@@ -204,6 +204,25 @@ describe("MobileRuntime bootstrap", () => {
 });
 
 describe("MobileRuntime durable sync", () => {
+  it("preserves owner local rejection evidence offline and when server lookup fails",async()=>{
+    const {runtime,persistence,api}=createHarness();
+    await persistence.saveSession(session);
+    await runtime.bootstrap();
+    const deviceKey=await persistence.getOrCreateDeviceKey();
+    const original={...saleMutation("review-original",business1,branch1),clientId:deviceKey};
+    await runtime.queue.enqueue(original);
+    api.rejectNextPush={code:"INSUFFICIENT_STOCK",message:"Private server detail"};
+    await runtime.flush(true);
+    const preserved=await runtime.queue.getSnapshot();
+    const local=await runtime.getHeldReceiptEvidence(false);
+    expect(local).toMatchObject({total:1,items:[],serverStatus:"OFFLINE",rejections:[{clientMutationId:"review-original",errorCode:"INSUFFICIENT_STOCK"}]});
+    expect(JSON.stringify(local)).not.toContain("Private server detail");
+    const unavailable=await runtime.getHeldReceiptEvidence(true);
+    expect(unavailable).toEqual({...local,serverStatus:"UNAVAILABLE"});
+    expect(await runtime.queue.getSnapshot()).toEqual(preserved);
+    expect(api.pushes).toHaveLength(1);
+  });
+
   it("flushes only ready mutations belonging to the active business and no-ops offline", async () => {
     const { runtime, persistence, api } = createHarness();
     await persistence.saveSession(session);
