@@ -385,7 +385,7 @@ function MobileWorkspace() {
                 onChanged={()=>{if(!checkoutLock.current){checkoutLock.current=true;void model.start().then(setSnapshot).finally(()=>{checkoutLock.current=false;});}}}
                 onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="providers"&&ready?<ProviderSettingsScreen
-                key={ready.user.id+":"+ready.business.id+":"+ready.branch.id+":"+ready.membership.role}
+                key={JSON.stringify([ready.user.id,ready.membership.id,ready.business.id,ready.branch.id,ready.membership.role,ready.membership.staffId])}
                 api={api} businessId={ready.business.id} role={ready.membership.role} online={snapshot.online===true}
                 onFeedback={setFeedback} onBack={()=>setScreen("more")}/>:null}
               {activeScreen==="workspaceSwitch"&&ready?<WorkspaceSwitchScreen
