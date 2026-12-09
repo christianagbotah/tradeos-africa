@@ -39,7 +39,7 @@ describe("fast-queue POS risk controls",()=>{
     expect(checkout).toContain('locallyPersisted:stored');
   });
   it("does not fake MoMo or credit confirmations; full checkout is still accessible",()=>{
-    expect(checkout).toContain("Customer gave different cash / MoMo / credit / print receipt");
+    expect(checkout).toContain("Different cash / MoMo / Electronic / credit / print receipt");
     expect(checkout).toContain("setQuickManual(true)");
     expect(checkout).toContain("hubtelSelected");
     expect(checkout).toContain("AWAITING_PAYMENT");

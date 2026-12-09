@@ -219,7 +219,7 @@ export function CheckoutSheet({
           initialPaymentMethod:"CASH";
       // A spoken direct MoMo payment still requires receipt confirmation.
       // Never reinterpret a bank transfer as a hosted MoMo request.
-      const needsTenderReview=voiceMethod==="BANK"||voiceMethod==="OTHER";
+      const needsTenderReview=voiceMethod==="BANK";
       setTenderReviewRequired(needsTenderReview);
       setPaymentMethod(needsTenderReview?"CASH":voiceMethod);
       setHubtelSelected(voiceMethod==="CARD");
