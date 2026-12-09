@@ -571,8 +571,13 @@ jobs:
               console.log("Programme equipment registration, independent approval and beneficiary handover verified at "+width);
               await assertFit();
               await p.screenshot({path:EVIDENCE+"/programme-participant-"+width+".png",fullPage:true});screenshotCount++;
-              p.once("dialog",d=>d.accept());
               await p.getByRole("button",{name:"Withdraw consent",exact:true}).click();
+              const withdrawDialog=p.getByRole("dialog",{name:"Withdraw participation consent",exact:true});
+              await withdrawDialog.getByRole("button",{name:"Keep consent",exact:true}).click();
+              await withdrawDialog.waitFor({state:"hidden"});
+              await p.getByRole("button",{name:"Withdraw consent",exact:true}).waitFor({state:"visible"});
+              await p.getByRole("button",{name:"Withdraw consent",exact:true}).click();
+              await withdrawDialog.getByRole("button",{name:"Withdraw consent",exact:true}).click();
               await p.getByRole("status").filter({hasText:"Consent withdrawn."}).waitFor();
               await p.getByText("No active enrolments.",{exact:true}).waitFor();
               await p.getByRole("button",{name:"Sign out",exact:true}).click();
